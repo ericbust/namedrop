@@ -19,7 +19,7 @@ pub(crate) mod tailscale;
 mod thread_controls;
 
 pub(crate) use images::DIRECTORY as CHANNEL_IMAGES_DIRECTORY;
-pub(crate) use server_files::current_operator_session;
+pub(crate) use server_files::{current_operator_session, outdated_runtime};
 
 /// Internal child entry point. A private stdin pipe ties an observer to its
 /// dashboard's lifetime, including a quiet terminal after dashboard SIGKILL.
@@ -32,10 +32,12 @@ pub fn run_observer_guard(
     observer_guard::run(terminal, rows, cols)
 }
 
-use crate::{Clock, HerdrCommandExecutor, IdGenerator, LifecycleRuntime, StateNamespace};
-use serde::Deserialize;
+use crate::{
+    Clock, IdGenerator, LifecycleRuntime, StateNamespace,
+    mux::{Connector, Depth, MuxConnector, MuxRead, Scope},
+};
 use serde_json::{Value, json};
-use server_files::{ServerFiles, ServerInfo, Token, UiSource};
+use server_files::{RunningServerFiles, ServerFiles, ServerInfo, Token, UiSource};
 use snapshot::{RepoRef, SpaceKey};
 use std::{
     fs::File,
@@ -53,7 +55,7 @@ use std::{
 };
 
 pub fn open(
-    runtime: &LifecycleRuntime<'_, impl HerdrCommandExecutor, impl Clock, impl IdGenerator>,
+    runtime: &LifecycleRuntime<'_, impl MuxRead, impl Clock, impl IdGenerator>,
     open_browser: bool,
     ui_directory: Option<&Path>,
     tailscale: Option<bool>,
@@ -72,19 +74,26 @@ pub fn open(
     let ui = UiSource::from_directory(ui_directory)?;
     let workspace_id = match runtime.workspace_id {
         Some(id) => id.to_owned(),
-        None => crate::discover_worktree(runtime.herdr, runtime.cwd)?.workspace_id,
+        None => crate::discover_worktree(runtime.mux, runtime.cwd)?.workspace_id,
     };
     let key = SpaceKey::of(&StateNamespace::for_space(
         runtime.session_socket_id,
         &workspace_id,
     ));
-    if let Some(workspace) = herdr_workspace(runtime.herdr, &workspace_id) {
+    let space = crate::SpaceId::new(&workspace_id);
+    if let Some(workspace) = runtime
+        .mux
+        .survey(Scope::Space(&space), Depth::Spaces)
+        .ok()
+        .and_then(|survey| survey.spaces.into_iter().next())
+    {
         if let Some(label) = workspace.label.filter(|label| !label.trim().is_empty())
             && let Err(error) = files.record_label(key.as_str(), &label)
         {
             eprintln!("Could not save the workspace label: {error}");
         }
-        if let Err(error) = files.record_repo(key.as_str(), workspace.repo.as_ref()) {
+        let repo = RepoRef::of_checkout(workspace.checkout.as_ref());
+        if let Err(error) = files.record_repo(key.as_str(), repo.as_ref()) {
             eprintln!("Could not save the workspace repository: {error}");
         }
     }
@@ -271,12 +280,14 @@ enum ServerPhase {
     Restarting,
 }
 
-/// Liveness is the claim plus this instance answering on its port; a stale
-/// `server.json` from a crashed server never matches.
+/// Checks that the recorded instance answers on its port.
 fn answers(info: &ServerInfo, token: &Token) -> Option<ServerPhase> {
     let probe = || -> std::io::Result<String> {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, info.port))?;
-        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let timeout = Duration::from_secs(1);
+        let addr = (Ipv4Addr::LOCALHOST, info.port).into();
+        let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         write!(
             stream,
             "GET /healthz?t={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
@@ -301,37 +312,6 @@ fn answers(info: &ServerInfo, token: &Token) -> Option<ServerPhase> {
     } else {
         ServerPhase::Running
     })
-}
-
-#[derive(Deserialize)]
-struct HerdrWorkspaceGet {
-    result: HerdrWorkspaceGetResult,
-}
-
-#[derive(Deserialize)]
-struct HerdrWorkspaceGetResult {
-    workspace: HerdrWorkspace,
-}
-
-#[derive(Deserialize)]
-struct HerdrWorkspace {
-    label: Option<String>,
-    #[serde(
-        default,
-        rename = "worktree",
-        deserialize_with = "RepoRef::from_herdr_worktree"
-    )]
-    repo: Option<RepoRef>,
-}
-
-fn herdr_workspace(
-    herdr: &impl HerdrCommandExecutor,
-    workspace_id: &str,
-) -> Option<HerdrWorkspace> {
-    let output = herdr.execute(&["workspace", "get", workspace_id]).ok()?;
-    serde_json::from_str::<HerdrWorkspaceGet>(&output.stdout)
-        .ok()
-        .map(|get| get.result.workspace)
 }
 
 fn launch_browser(url: &str) -> bool {
@@ -377,7 +357,7 @@ fn run_server(
     ui: UiSource,
     inherit_claim: bool,
 ) -> Result<(), String> {
-    let files = ServerFiles::at(state)?;
+    let files = RunningServerFiles::at(state)?;
     let claim = if inherit_claim {
         files.inherit_claim()?
     } else {
@@ -408,7 +388,8 @@ fn run_server(
     files.clear_bind_failure();
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let instance = server_files::random_hex(16)?;
-    let mut channel_service = channel_service::ChannelService::start(state)?;
+    let mux: Arc<dyn MuxConnector> = Arc::new(Connector::new(state));
+    let mut channel_service = channel_service::ChannelService::start(state, mux.clone())?;
     files.publish(
         &claim,
         &ServerInfo {
@@ -416,6 +397,7 @@ fn run_server(
             port,
             instance: instance.clone(),
             started_at_ms: hub::now_ms(),
+            executable: files.recorded_executable(),
             ui: ui.clone(),
         },
     )?;
@@ -425,8 +407,9 @@ fn run_server(
     let control_effects = thread_controls::ControlEffects::default();
     let launches = launches::Launches::default();
     let front = Arc::new(http::Front {
+        mux: mux.clone(),
         port,
-        files: ServerFiles::at(state)?,
+        files: files.clone(),
         token: files.token()?,
         session,
         instance: instance.clone(),
@@ -449,7 +432,14 @@ fn run_server(
         .map_err(|error| format!("could not start the agent launch watcher: {error}"))?;
     let acceptor = thread::spawn(move || http::accept_loop(listener, front, accept_stop));
     eprintln!("dashboard: serving 127.0.0.1:{port}");
-    let verdict = hub::run(&files, &instance, idle::environment(), commands, launches);
+    let verdict = hub::run(
+        &files,
+        &instance,
+        idle::environment(),
+        commands,
+        mux,
+        launches,
+    );
     eprintln!("dashboard: stopping: {}", verdict.reason());
     restarting.store(true, Ordering::Release);
     {

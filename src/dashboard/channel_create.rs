@@ -1,24 +1,29 @@
 //! New channels and new agents from the page. A channel is a Herdr workspace
 //! with Namedrop active in it; an agent is a named pane in a new tab, started
 //! with the plain `claude` or `codex` command. Herdr is only ever reached on
-//! the socket of a space Namedrop already knows.
+//! the socket of a space Namedrop already knows, through the multiplexer port.
+//! A Rex session refuses both before anything is read, since Namedrop opens
+//! no Rex session or tab yet.
 use super::super::channel_folders::ChannelFolders;
 use super::super::hub::{HubCommand, now_ms};
 use super::super::launches::{Launch, run_lifecycle};
 use super::super::snapshot::{SpaceKey, StartedAgent};
 use super::{Front, Request, read_json_body, respond, respond_status};
+use crate::mux::{
+    Budget, Closing, Depth, Endpoint, InputOutcome, Mux, MuxError, MuxKind, NewPane, NewSpace,
+    NewTab, Scope, SpaceView,
+};
+use crate::pane_effects::DashboardPane;
 use crate::store::AliasClaim;
 use crate::store::dashboard::SpaceRow;
-use crate::{
-    ActorKind, HerdrCommandExecutor, MutationAttribution, ProcessHerdr, StateNamespace, StateStore,
-    WorkspaceLabel,
-};
+use crate::{ActorKind, MutationAttribution, SpaceId, StateNamespace, StateStore, WorkspaceLabel};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
     io::{self, Read},
     net::TcpStream,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -29,6 +34,10 @@ const UNKNOWN_CHANNEL: &str =
     "Namedrop doesn't know this channel. Reload the page, then try again.";
 const RESTARTING: &str = "Channels is restarting. Try again in a moment.";
 const STATE_UNAVAILABLE: &str = "Namedrop couldn't read its state. Try again.";
+const NO_REX_CHANNELS: &str = "Channels can't create a channel in Rex yet. Start a Rex session, activate Namedrop in it, and it shows here as a channel.";
+const NO_REX_AGENTS: &str =
+    "Channels can't add an agent in Rex yet. Start the agent in a Rex pane, then name it there.";
+const NOT_IMPLEMENTED: &str = "501 Not Implemented";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,14 +96,48 @@ impl AgentKind {
         }
     }
 
-    /// The whole command typed into the new pane: fixed text, never input.
-    fn command(self) -> Option<&'static str> {
-        match self {
-            Self::Claude => Some("claude"),
-            Self::Codex => Some("codex"),
+    /// The whole command typed into the new pane, never request input:
+    /// fixed text, or for Claude Code the program that `claude_command` in
+    /// Namedrop's settings names, so a new agent uses the account it selects.
+    /// A setting that cannot be used refuses, rather than typing `claude`.
+    fn command(self, state: &Path) -> Result<Option<String>, AgentRefusal> {
+        Ok(match self {
+            Self::Claude => {
+                let setting = crate::update_check::claude_command(
+                    state,
+                    &crate::update_check::ConfigRoots::environment(),
+                )
+                .map_err(|fault| AgentRefusal::ClaudeCommand(fault.reason))?;
+                Some(match setting.command {
+                    None => "claude".to_owned(),
+                    Some(command) => typed_program(
+                        &crate::agent_status_model::locate("claude_command", &command)
+                            .map_err(AgentRefusal::ClaudeCommand)?,
+                    )
+                    .map_err(AgentRefusal::ClaudeCommand)?,
+                })
+            }
+            Self::Codex => Some("codex".to_owned()),
             Self::Terminal => None,
-        }
+        })
     }
+}
+
+/// `program` as a shell line types it: bare when it is an ordinary path,
+/// which every shell runs, else single-quoted. A path that is not UTF-8, or
+/// that holds a control character, cannot be typed faithfully, so it is
+/// refused.
+fn typed_program(program: &Path) -> Result<String, String> {
+    program
+        .to_str()
+        .filter(|text| !text.chars().any(char::is_control))
+        .map(crate::integration::shell_argument)
+        .ok_or_else(|| {
+            format!(
+                "claude_command leads to {}, which a shell line cannot hold",
+                program.display()
+            )
+        })
 }
 
 struct NewAgent {
@@ -107,6 +150,7 @@ struct NewAgent {
 enum FoldersRefusal {
     UnknownChannel,
     StateUnavailable,
+    InRex,
     HerdrUnreachable,
 }
 
@@ -115,6 +159,7 @@ impl FoldersRefusal {
         match self {
             Self::UnknownChannel => ("404 Not Found", UNKNOWN_CHANNEL.into()),
             Self::StateUnavailable => ("503 Service Unavailable", STATE_UNAVAILABLE.into()),
+            Self::InRex => (NOT_IMPLEMENTED, NO_REX_CHANNELS.into()),
             Self::HerdrUnreachable => ("503 Service Unavailable", UNREACHABLE.into()),
         }
     }
@@ -133,6 +178,7 @@ enum ChannelRefusal {
     UnknownChannel,
     StateUnavailable,
     Restarting,
+    InRex,
     HerdrUnreachable,
     CreateFailed,
     FolderNotUsed,
@@ -169,6 +215,7 @@ impl ChannelRefusal {
             Self::UnknownChannel => ("404 Not Found", UNKNOWN_CHANNEL.into()),
             Self::StateUnavailable => ("503 Service Unavailable", STATE_UNAVAILABLE.into()),
             Self::Restarting => ("503 Service Unavailable", RESTARTING.into()),
+            Self::InRex => (NOT_IMPLEMENTED, NO_REX_CHANNELS.into()),
             Self::HerdrUnreachable => ("503 Service Unavailable", UNREACHABLE.into()),
             Self::CreateFailed => (
                 "500 Internal Server Error",
@@ -203,11 +250,14 @@ enum AgentRefusal {
     WorkspaceClosed,
     StateUnavailable,
     Restarting,
+    InRex,
     HerdrUnreachable,
     TabFailed,
     FolderNotUsed,
     NameFailed,
     NameUnconfirmed(String),
+    /// Why the Claude Code program cannot be named.
+    ClaudeCommand(String),
 }
 
 impl AgentRefusal {
@@ -268,6 +318,7 @@ impl AgentRefusal {
             ),
             Self::StateUnavailable => ("503 Service Unavailable", STATE_UNAVAILABLE.into()),
             Self::Restarting => ("503 Service Unavailable", RESTARTING.into()),
+            Self::InRex => (NOT_IMPLEMENTED, NO_REX_AGENTS.into()),
             Self::HerdrUnreachable => ("503 Service Unavailable", UNREACHABLE.into()),
             Self::TabFailed => (
                 "500 Internal Server Error",
@@ -277,6 +328,12 @@ impl AgentRefusal {
                 "500 Internal Server Error",
                 "Herdr didn't open the tab in this channel's folder, so it was closed again. Try again."
                     .into(),
+            ),
+            Self::ClaudeCommand(reason) => (
+                CONFLICT,
+                format!(
+                    "Namedrop can't tell which Claude Code program to start: {reason}. Fix claude_command in Namedrop's settings.json, then add the agent again."
+                ),
             ),
             Self::NameFailed => (
                 "500 Internal Server Error",
@@ -378,79 +435,14 @@ impl NewAgent {
     }
 }
 
-#[derive(Deserialize)]
-struct Listed<T> {
-    result: T,
-}
-
-#[derive(Deserialize)]
-struct Workspaces {
-    workspaces: Vec<Workspace>,
-}
-
-#[derive(Deserialize)]
-struct Workspace {
-    workspace_id: String,
-    label: Option<String>,
-    worktree: Option<Worktree>,
-}
-
-#[derive(Deserialize)]
-struct Worktree {
-    checkout_path: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Panes {
-    panes: Vec<Pane>,
-}
-
-#[derive(Deserialize)]
-struct Pane {
-    workspace_id: String,
-    cwd: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CreatedWorkspace {
-    workspace: WorkspaceId,
-    root_pane: RootPane,
-}
-
-#[derive(Deserialize)]
-struct WorkspaceId {
-    workspace_id: String,
-}
-
-#[derive(Deserialize)]
-struct CreatedTab {
-    tab: TabId,
-    root_pane: RootPane,
-}
-
-#[derive(Deserialize)]
-struct TabId {
-    tab_id: String,
-}
-
-/// The pane Herdr opened with a new workspace or tab, and where it opened.
-#[derive(Deserialize)]
-struct RootPane {
-    pane_id: String,
-    #[serde(default)]
-    cwd: Option<String>,
-}
-
-impl RootPane {
-    /// Herdr opens in the home folder when it can't use the folder it was
-    /// given, and says so only through where the pane is.
-    fn opened_in(&self, folder: &str) -> bool {
-        let same = |path: &str| std::fs::canonicalize(path).ok();
-        self.cwd
-            .as_deref()
-            .and_then(same)
-            .is_some_and(|opened| Some(opened) == same(folder))
-    }
+/// Herdr opens in the home folder when it can't use the folder it was given,
+/// and says so only through where the pane is.
+fn opened_in(pane: &NewPane, folder: &str) -> bool {
+    let same = |path: &str| std::fs::canonicalize(path).ok();
+    pane.cwd
+        .as_deref()
+        .and_then(same)
+        .is_some_and(|opened| Some(opened) == same(folder))
 }
 
 /// Where a channel's new agents open.
@@ -477,58 +469,55 @@ impl ChannelFolder {
 fn fixed_folder(
     kept: &ChannelFolders,
     namespace: &StateNamespace,
-    workspace: &Workspace,
+    workspace: &SpaceView,
 ) -> Option<String> {
     kept.of(namespace).map(str::to_owned).or_else(|| {
         workspace
-            .worktree
+            .checkout
             .as_ref()
-            .and_then(|worktree| worktree.checkout_path.clone())
+            .and_then(|checkout| checkout.path.to_str())
+            .map(str::to_owned)
     })
 }
 
-/// What a failed request closes again, so it leaves nothing it created.
-#[derive(Debug, Eq, PartialEq)]
-enum Undo {
-    Workspace(String),
-    Tab(String),
-}
-
-impl Undo {
-    fn args(&self) -> [&str; 3] {
-        match self {
-            Self::Workspace(id) => ["workspace", "close", id],
-            Self::Tab(id) => ["tab", "close", id],
-        }
-    }
+/// Whether the space is in a Rex session, where Namedrop opens nothing yet.
+fn in_rex(namespace: &StateNamespace) -> bool {
+    Endpoint::parse(&namespace.session_socket_id).kind == MuxKind::Rex
 }
 
 /// One Herdr session, reached on the socket of a space Namedrop knows.
-struct Herdr(ProcessHerdr);
+struct Herdr(Arc<dyn Mux>);
 
 impl Herdr {
-    fn of(namespace: &StateNamespace) -> Self {
-        Self(ProcessHerdr::default().with_socket(Some(namespace.session_socket_id.clone())))
-    }
-
-    fn workspaces(&self) -> Result<Vec<Workspace>, ()> {
-        let output = self.0.execute(&["workspace", "list"]).map_err(|_| ())?;
-        serde_json::from_str::<Listed<Workspaces>>(&output.stdout)
-            .map(|listed| listed.result.workspaces)
+    fn of(front: &Front, namespace: &StateNamespace) -> Result<Self, ()> {
+        front
+            .mux
+            .connect(
+                &namespace.session_socket_id,
+                Budget::ADAPTER_DEFAULT,
+                Arc::default(),
+            )
+            .map(Self)
             .map_err(|_| ())
     }
 
-    fn first_pane_cwd(&self, workspace_id: &str) -> Result<Option<String>, ()> {
-        let output = self
+    fn workspaces(&self) -> Result<Vec<SpaceView>, ()> {
+        self.0
+            .survey(Scope::All, Depth::Spaces)
+            .map(|survey| survey.spaces)
+            .map_err(|_| ())
+    }
+
+    fn first_pane_cwd(&self, workspace: &SpaceId) -> Result<Option<String>, ()> {
+        let panes = self
             .0
-            .execute(&["pane", "list", "--workspace", workspace_id])
+            .survey(Scope::PanesOf(workspace), Depth::Panes)
             .map_err(|_| ())?;
-        let panes = serde_json::from_str::<Listed<Panes>>(&output.stdout).map_err(|_| ())?;
         Ok(panes
-            .result
-            .panes
+            .spaces
             .into_iter()
-            .find(|pane| pane.workspace_id == workspace_id)
+            .flat_map(|space| space.panes)
+            .find(|pane| pane.space == *workspace)
             .and_then(|pane| pane.cwd))
     }
 
@@ -538,65 +527,42 @@ impl Herdr {
         &self,
         kept: &ChannelFolders,
         socket: &str,
-        workspace: &Workspace,
+        workspace: &SpaceView,
     ) -> Result<Option<ChannelFolder>, ()> {
-        let namespace = StateNamespace::for_space(socket, workspace.workspace_id.clone());
+        let namespace = StateNamespace::for_space(socket, workspace.id.as_str());
         match fixed_folder(kept, &namespace, workspace) {
             Some(fixed) => Ok(Some(ChannelFolder::Fixed(fixed))),
             None => Ok(self
-                .first_pane_cwd(&workspace.workspace_id)?
+                .first_pane_cwd(&workspace.id)?
                 .map(ChannelFolder::FirstPane)),
         }
     }
 
     /// The live workspace of a space, which closing it in Herdr takes away.
-    fn workspace(&self, namespace: &StateNamespace) -> Result<Workspace, AgentRefusal> {
+    fn workspace(&self, namespace: &StateNamespace) -> Result<SpaceView, AgentRefusal> {
         self.workspaces()
             .map_err(|()| AgentRefusal::HerdrUnreachable)?
             .into_iter()
-            .find(|workspace| workspace.workspace_id == namespace.space_id.as_str())
+            .find(|workspace| workspace.id == namespace.space_id)
             .ok_or(AgentRefusal::WorkspaceClosed)
     }
 
-    fn create_workspace(&self, folder: &str, label: &str) -> Result<CreatedWorkspace, String> {
-        let output = self.0.execute(&[
-            "workspace",
-            "create",
-            "--cwd",
-            folder,
-            "--label",
-            label,
-            "--no-focus",
-        ])?;
-        serde_json::from_str::<Listed<CreatedWorkspace>>(&output.stdout)
-            .map(|created| created.result)
-            .map_err(|error| error.to_string())
+    fn create_workspace(&self, folder: &str, label: &str) -> Result<NewSpace, MuxError> {
+        self.0.open_space(folder, label)
     }
 
     fn create_tab(
         &self,
-        workspace_id: &str,
+        workspace: &SpaceId,
         folder: &str,
         label: &str,
-    ) -> Result<CreatedTab, String> {
-        let output = self.0.execute(&[
-            "tab",
-            "create",
-            "--workspace",
-            workspace_id,
-            "--cwd",
-            folder,
-            "--label",
-            label,
-            "--no-focus",
-        ])?;
-        serde_json::from_str::<Listed<CreatedTab>>(&output.stdout)
-            .map(|created| created.result)
-            .map_err(|error| error.to_string())
+    ) -> Result<NewTab, MuxError> {
+        self.0.open_tab(workspace, folder, label)
     }
 
-    fn undo(&self, undo: Undo) {
-        if let Err(error) = self.0.execute(&undo.args()) {
+    /// Closes what a failed request created, so it leaves nothing behind.
+    fn undo(&self, undo: Closing) {
+        if let Err(error) = self.0.close(&undo) {
             eprintln!(
                 "dashboard: could not close what a failed request created ({undo:?}): {error}"
             );
@@ -607,13 +573,14 @@ impl Herdr {
 /// Recent folders, newest workspace first: Herdr numbers workspaces as it
 /// opens them, so a higher id is newer.
 fn recent_folders<'a>(
-    workspaces: &'a [Workspace],
-    mut folder: impl FnMut(&'a Workspace) -> Result<Option<String>, ()>,
+    workspaces: &'a [SpaceView],
+    mut folder: impl FnMut(&'a SpaceView) -> Result<Option<String>, ()>,
 ) -> Result<Vec<String>, ()> {
-    let mut newest: Vec<(usize, &Workspace)> = workspaces.iter().enumerate().collect();
+    let mut newest: Vec<(usize, &SpaceView)> = workspaces.iter().enumerate().collect();
     newest.sort_by_key(|(index, workspace)| {
         let number = workspace
-            .workspace_id
+            .id
+            .as_str()
             .trim_start_matches(|c: char| !c.is_ascii_digit())
             .parse::<u64>()
             .unwrap_or(0);
@@ -706,7 +673,11 @@ pub(super) fn folders(writer: &mut TcpStream, front: &Front, key: &SpaceKey) -> 
         let space = known_space(front.files.state(), key)
             .map_err(|()| FoldersRefusal::StateUnavailable)?
             .ok_or(FoldersRefusal::UnknownChannel)?;
-        let herdr = Herdr::of(&space.namespace);
+        if in_rex(&space.namespace) {
+            return Err(FoldersRefusal::InRex);
+        }
+        let herdr =
+            Herdr::of(front, &space.namespace).map_err(|()| FoldersRefusal::HerdrUnreachable)?;
         let workspaces = herdr
             .workspaces()
             .map_err(|()| FoldersRefusal::HerdrUnreachable)?;
@@ -736,7 +707,11 @@ pub(super) fn channel_folder(
         let space = known_space(state, key)
             .map_err(|()| AgentRefusal::StateUnavailable)?
             .ok_or(AgentRefusal::UnknownChannel)?;
-        let herdr = Herdr::of(&space.namespace);
+        if in_rex(&space.namespace) {
+            return Err(AgentRefusal::InRex);
+        }
+        let herdr =
+            Herdr::of(front, &space.namespace).map_err(|()| AgentRefusal::HerdrUnreachable)?;
         let workspace = herdr.workspace(&space.namespace)?;
         herdr
             .folder(
@@ -788,12 +763,12 @@ fn undo_activation(state: &Path, namespace: &StateNamespace) {
 
 /// Keeps a channel's folder, and lets go of the folders of this Herdr
 /// session's closed workspaces.
-fn keep_folder(front: &Front, namespace: &StateNamespace, folder: &str, live: &[Workspace]) {
+fn keep_folder(front: &Front, namespace: &StateNamespace, folder: &str, live: &[SpaceView]) {
     let mut kept = ChannelFolders::read(front.files.state());
     kept.keep_live(
         &namespace.session_socket_id,
         live.iter()
-            .map(|workspace| workspace.workspace_id.as_str())
+            .map(|workspace| workspace.id.as_str())
             .chain([namespace.space_id.as_str()]),
     );
     kept.record(namespace, folder);
@@ -842,7 +817,11 @@ fn create(
     let space = known_space(front.files.state(), key)
         .map_err(|()| ChannelRefusal::StateUnavailable)?
         .ok_or(ChannelRefusal::UnknownChannel)?;
-    let herdr = Herdr::of(&space.namespace);
+    if in_rex(&space.namespace) {
+        return Err(ChannelRefusal::InRex);
+    }
+    let herdr =
+        Herdr::of(front, &space.namespace).map_err(|()| ChannelRefusal::HerdrUnreachable)?;
     let live = herdr
         .workspaces()
         .map_err(|()| ChannelRefusal::HerdrUnreachable)?;
@@ -862,29 +841,35 @@ fn create(
             eprintln!("dashboard: Herdr could not create a workspace: {error}");
             ChannelRefusal::CreateFailed
         })?;
-    let workspace_id = created.workspace.workspace_id;
-    if !created.root_pane.opened_in(&channel.folder) {
+    let workspace_id = created.space;
+    if !opened_in(&created.pane, &channel.folder) {
         eprintln!(
-            "dashboard: Herdr opened {workspace_id} in {:?}, not in {}",
-            created.root_pane.cwd, channel.folder
+            "dashboard: Herdr opened {} in {:?}, not in {}",
+            workspace_id.as_str(),
+            created.pane.cwd,
+            channel.folder
         );
-        herdr.undo(Undo::Workspace(workspace_id));
+        herdr.undo(Closing::Space(workspace_id));
         return Err(ChannelRefusal::FolderNotUsed);
     }
-    let namespace = StateNamespace::for_space(
+    let namespace = StateNamespace::new(
         space.namespace.session_socket_id.clone(),
         workspace_id.clone(),
     );
     if let Err(error) = run_lifecycle(
+        &*front.mux,
         front.files.state(),
         &namespace,
         None,
         "activate",
         json!({"confirmed": true}),
     ) {
-        eprintln!("dashboard: could not activate the new workspace {workspace_id}: {error}");
+        eprintln!(
+            "dashboard: could not activate the new workspace {}: {error}",
+            workspace_id.as_str()
+        );
         undo_activation(front.files.state(), &namespace);
-        herdr.undo(Undo::Workspace(workspace_id));
+        herdr.undo(Closing::Space(workspace_id));
         return Err(ChannelRefusal::ActivateFailed);
     }
     keep_folder(front, &namespace, &channel.folder, &live);
@@ -931,13 +916,16 @@ fn add(front: &Front, key: &SpaceKey, agent: NewAgent) -> Result<(String, String
         return Err(AgentRefusal::Paused);
     }
     let namespace = space.namespace;
-    let herdr = Herdr::of(&namespace);
+    if in_rex(&namespace) {
+        return Err(AgentRefusal::InRex);
+    }
+    let herdr = Herdr::of(front, &namespace).map_err(|()| AgentRefusal::HerdrUnreachable)?;
     let live = herdr
         .workspaces()
         .map_err(|()| AgentRefusal::HerdrUnreachable)?;
     let workspace = live
         .iter()
-        .find(|workspace| workspace.workspace_id == namespace.space_id.as_str())
+        .find(|workspace| workspace.id == namespace.space_id)
         .ok_or(AgentRefusal::WorkspaceClosed)?;
     let claim = |alias: &str| read_state(state, |tx| tx.alias_claim(&namespace, alias));
     if let Some(claim) = claim(&agent.alias).map_err(|()| AgentRefusal::StateUnavailable)? {
@@ -954,28 +942,26 @@ fn add(front: &Front, key: &SpaceKey, agent: NewAgent) -> Result<(String, String
     if !Path::new(folder.path()).is_dir() {
         return Err(AgentRefusal::FolderGone(folder.path().to_owned()));
     }
+    let command = agent.kind.command(state)?;
     let tab = herdr
-        .create_tab(
-            &workspace.workspace_id,
-            folder.path(),
-            &format!("@{}", agent.alias),
-        )
+        .create_tab(&workspace.id, folder.path(), &format!("@{}", agent.alias))
         .map_err(|error| {
             eprintln!("dashboard: Herdr could not open a tab: {error}");
             AgentRefusal::TabFailed
         })?;
-    if !tab.root_pane.opened_in(folder.path()) {
+    if !opened_in(&tab.pane, folder.path()) {
         eprintln!(
             "dashboard: Herdr opened {} in {:?}, not in {}",
-            tab.tab.tab_id,
-            tab.root_pane.cwd,
+            tab.tab.as_str(),
+            tab.pane.cwd,
             folder.path()
         );
-        herdr.undo(Undo::Tab(tab.tab.tab_id));
+        herdr.undo(Closing::Tab(tab.tab));
         return Err(AgentRefusal::FolderNotUsed);
     }
-    let pane = tab.root_pane.pane_id;
+    let pane = tab.pane.id.as_str().to_owned();
     if let Err(error) = run_lifecycle(
+        &*front.mux,
         state,
         &namespace,
         Some(&pane),
@@ -994,7 +980,7 @@ fn add(front: &Front, key: &SpaceKey, agent: NewAgent) -> Result<(String, String
     let address_id = match named_address(state, &namespace, &pane) {
         Ok(Some(address_id)) => address_id,
         Ok(None) => {
-            herdr.undo(Undo::Tab(tab.tab.tab_id));
+            herdr.undo(Closing::Tab(tab.tab));
             return Err(match claim(&agent.alias) {
                 Ok(Some(claim)) => AgentRefusal::NameTaken(agent.alias, claim),
                 _ => AgentRefusal::NameFailed,
@@ -1007,13 +993,17 @@ fn add(front: &Front, key: &SpaceKey, agent: NewAgent) -> Result<(String, String
     if let ChannelFolder::FirstPane(path) = &folder {
         keep_folder(front, &namespace, path, &live);
     }
-    if let (Some(command), Some(program)) = (agent.kind.command(), agent.kind.started()) {
+    if let (Some(command), Some(program)) = (command, agent.kind.started()) {
         // A pane that didn't start still shows as needing the person, who can
         // start the agent by hand in Herdr, so this is not a refusal.
-        let started =
-            crate::pane_effects::PaneEffects::acquire(state, &namespace.session_socket_id, &pane)
-                .map_err(|error| error.to_string())
-                .and_then(|effects| effects.start_agent(&herdr.0, command));
+        let started = DashboardPane::acquire_new(state, &namespace.session_socket_id, &pane)
+            .map_err(|error| error.to_string())
+            .and_then(|effects| match effects.start_agent(&herdr.0, &command) {
+                InputOutcome::Delivered => Ok(()),
+                InputOutcome::Declined(_, error)
+                | InputOutcome::Refused(error)
+                | InputOutcome::Ambiguous(error) => Err(error),
+            });
         if let Err(error) = started {
             eprintln!("dashboard: could not start {command} in {pane}: {error}");
         }
@@ -1032,13 +1022,46 @@ fn add(front: &Front, key: &SpaceKey, agent: NewAgent) -> Result<(String, String
 mod tests {
     use super::*;
 
-    fn workspace(id: &str, checkout: Option<&str>) -> Workspace {
-        Workspace {
-            workspace_id: id.into(),
+    /// A program is typed bare when every shell runs it so, quoted when it
+    /// must be, and refused when a shell line cannot hold it.
+    #[test]
+    fn the_claude_program_is_typed_as_a_shell_runs_it_or_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            typed_program(Path::new("/Users/me/.local/bin/claude-launcher")),
+            Ok("/Users/me/.local/bin/claude-launcher".to_owned())
+        );
+        assert_eq!(
+            typed_program(Path::new("/Users/me/my bin/it's claude")),
+            Ok("'/Users/me/my bin/it'\"'\"'s claude'".to_owned())
+        );
+        for refused in [
+            Path::new("/Users/me/bin/claude\tlauncher"),
+            Path::new("/Users/me/bin/claude\nlauncher"),
+            Path::new(std::ffi::OsStr::from_bytes(b"/Users/me/bin/claude\xff")),
+        ] {
+            let reason = typed_program(refused).unwrap_err();
+            assert!(
+                reason.contains("which a shell line cannot hold"),
+                "{reason}"
+            );
+        }
+    }
+
+    fn workspace(id: &str, checkout: Option<&str>) -> SpaceView {
+        SpaceView {
+            id: SpaceId::new(id),
             label: None,
-            worktree: checkout.map(|path| Worktree {
-                checkout_path: Some(path.into()),
+            number: None,
+            checkout: checkout.map(|path| crate::mux::Checkout {
+                path: path.into(),
+                label: None,
+                branch: None,
+                repo_key: None,
+                repo_name: None,
             }),
+            worktree: None,
+            panes: Vec::new(),
         }
     }
 
@@ -1060,17 +1083,23 @@ mod tests {
             Some("/kept".to_owned())
         );
         let here = std::env::temp_dir();
-        let pane = |cwd: Option<&Path>| RootPane {
-            pane_id: "p".into(),
+        let pane = |cwd: Option<&Path>| NewPane {
+            id: crate::mux::PaneId::new("p"),
             cwd: cwd.map(|cwd| cwd.to_str().unwrap().to_owned()),
         };
-        assert!(pane(Some(&here)).opened_in(here.to_str().unwrap()));
-        assert!(!pane(Some(Path::new("/"))).opened_in(here.to_str().unwrap()));
+        assert!(opened_in(&pane(Some(&here)), here.to_str().unwrap()));
+        assert!(!opened_in(
+            &pane(Some(Path::new("/"))),
+            here.to_str().unwrap()
+        ));
         assert!(
-            !pane(None).opened_in(here.to_str().unwrap()),
+            !opened_in(&pane(None), here.to_str().unwrap()),
             "an unreported folder is not confirmed"
         );
-        assert!(!pane(Some(&here.join("no-such-folder"))).opened_in(here.to_str().unwrap()));
+        assert!(!opened_in(
+            &pane(Some(&here.join("no-such-folder"))),
+            here.to_str().unwrap()
+        ));
     }
 
     #[test]
@@ -1081,10 +1110,10 @@ mod tests {
             workspace("w3", Some("/repo/two")),
             workspace("w1", Some("/repo/one")),
         ];
-        let cwd = |workspace: &Workspace| -> Result<Option<String>, ()> {
-            Ok(match workspace.worktree.as_ref() {
-                Some(worktree) => worktree.checkout_path.clone(),
-                None => Some(format!("/cwd/{}", workspace.workspace_id)),
+        let cwd = |workspace: &SpaceView| -> Result<Option<String>, ()> {
+            Ok(match workspace.checkout.as_ref() {
+                Some(checkout) => checkout.path.to_str().map(str::to_owned),
+                None => Some(format!("/cwd/{}", workspace.id.as_str())),
             })
         };
         assert_eq!(
@@ -1182,13 +1211,19 @@ mod tests {
         );
         assert_eq!(parse("codex", "x", Some("   ")).unwrap().persona, None);
         assert_eq!(
-            [AgentKind::Claude, AgentKind::Codex, AgentKind::Terminal]
-                .map(|kind| (kind.pane_type(), kind.command())),
+            [AgentKind::Claude, AgentKind::Codex, AgentKind::Terminal].map(AgentKind::pane_type),
             [
-                (crate::PaneType::Agent, Some("claude")),
-                (crate::PaneType::Agent, Some("codex")),
-                (crate::PaneType::Terminal, None),
+                crate::PaneType::Agent,
+                crate::PaneType::Agent,
+                crate::PaneType::Terminal,
             ]
+        );
+        // Claude Code's command depends on the settings, so the server test
+        // covers it with its own HOME; these two read none.
+        let nowhere = Path::new("/nonexistent/state");
+        assert_eq!(
+            [AgentKind::Codex, AgentKind::Terminal].map(|kind| kind.command(nowhere).unwrap()),
+            [Some("codex".to_owned()), None]
         );
         let long = "p".repeat(1_001);
         for (kind, name, persona, refusal) in [
@@ -1217,15 +1252,6 @@ mod tests {
     }
 
     #[test]
-    fn undo_closes_exactly_what_was_created() {
-        assert_eq!(
-            Undo::Workspace("w7".into()).args(),
-            ["workspace", "close", "w7"]
-        );
-        assert_eq!(Undo::Tab("w7:t2".into()).args(), ["tab", "close", "w7:t2"]);
-    }
-
-    #[test]
     fn every_refusal_reads_as_a_sentence_without_operator_wording() {
         let channel = [
             ChannelRefusal::NoName,
@@ -1239,6 +1265,7 @@ mod tests {
             ChannelRefusal::UnknownChannel,
             ChannelRefusal::StateUnavailable,
             ChannelRefusal::Restarting,
+            ChannelRefusal::InRex,
             ChannelRefusal::HerdrUnreachable,
             ChannelRefusal::CreateFailed,
             ChannelRefusal::FolderNotUsed,
@@ -1262,6 +1289,7 @@ mod tests {
             AgentRefusal::WorkspaceClosed,
             AgentRefusal::StateUnavailable,
             AgentRefusal::Restarting,
+            AgentRefusal::InRex,
             AgentRefusal::HerdrUnreachable,
             AgentRefusal::TabFailed,
             AgentRefusal::FolderNotUsed,
@@ -1272,6 +1300,7 @@ mod tests {
         let folders = [
             FoldersRefusal::UnknownChannel,
             FoldersRefusal::StateUnavailable,
+            FoldersRefusal::InRex,
             FoldersRefusal::HerdrUnreachable,
         ]
         .map(|refusal| refusal.reply());
@@ -1280,6 +1309,18 @@ mod tests {
             assert!(sentence.ends_with('.'), "{sentence}");
             assert!(!sentence.to_lowercase().contains("operator"), "{sentence}");
             assert!(!sentence.contains('\u{2014}'), "{sentence}");
+        }
+        // A Rex session's refusals name Rex and none of Herdr's words.
+        for (status, sentence) in [
+            ChannelRefusal::InRex.reply(),
+            AgentRefusal::InRex.reply(),
+            FoldersRefusal::InRex.reply(),
+        ] {
+            assert_eq!(status, NOT_IMPLEMENTED);
+            assert!(sentence.contains("Rex"), "{sentence}");
+            for word in ["Herdr", "workspace", "space ", "tab"] {
+                assert!(!sentence.contains(word), "{sentence}");
+            }
         }
     }
 }

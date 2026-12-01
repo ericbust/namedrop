@@ -1,6 +1,7 @@
 use super::{
     ReplacementError, claude_allow_rules, conflict, replace_if_changed, replace_with_status,
 };
+use crate::installed_runtime::PackageLease;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
@@ -62,6 +63,71 @@ pub(super) fn settings_path(directory: &Path) -> Result<PathBuf, String> {
     }
     Ok(directory.join("settings.json"))
 }
+/// The file the permissions are read from and written to. `settings.json`, or
+/// the directory that holds it, may be a symbolic link to a place inside
+/// `home`, as when one Claude Code account's directory links its settings to
+/// another's. The link is followed to a regular file, and that file is
+/// replaced in place, so the link itself stays. A link that leads outside
+/// `home` or to nothing is refused, as is any other link `verify_path` finds.
+fn target(directory: &Path, home: &Path) -> Result<PathBuf, String> {
+    followed(settings_path(directory)?, Some(home))
+}
+/// The file `path` names, by its resolved path, so that two names for one
+/// file, such as one through a `HOME` that is itself a link, compare equal.
+/// When `path` or its directory is a symbolic link, it must lead where
+/// [`target`] allows.
+fn followed(path: PathBuf, home: Option<&Path>) -> Result<PathBuf, String> {
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok(path);
+    };
+    let linked = [path.as_path(), directory]
+        .into_iter()
+        .any(|entry| fs::symlink_metadata(entry).is_ok_and(|metadata| metadata.is_symlink()));
+    if !linked {
+        // Resolving only the directories above cannot reach a link that
+        // `verify_path` refuses; a directory not yet created keeps the name.
+        return Ok(path
+            .canonicalize()
+            .or_else(|_| directory.canonicalize().map(|real| real.join(name)))
+            .unwrap_or(path));
+    }
+    let home = home
+        .ok_or_else(|| "no user home directory is available".to_owned())
+        .and_then(|home| home.canonicalize().map_err(|error| error.to_string()))
+        .map_err(|error| {
+            conflict(
+                &path,
+                &format!(
+                    "is reached through a symbolic link, and HOME cannot be resolved: {error}"
+                ),
+            )
+        })?;
+    let resolved = match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            directory.canonicalize().map(|real| real.join(name))
+        }
+        _ => path.canonicalize(),
+    }
+    .map_err(|error| {
+        conflict(
+            &path,
+            &format!("is reached through a symbolic link that leads nowhere: {error}"),
+        )
+    })?;
+    if !resolved.starts_with(&home) {
+        return Err(conflict(
+            &path,
+            "is reached through a symbolic link that leads outside HOME",
+        ));
+    }
+    verify_path(&resolved).map_err(|error| {
+        conflict(
+            &path,
+            &format!("is reached through a symbolic link, and {error}"),
+        )
+    })?;
+    Ok(resolved)
+}
 fn verify_path(path: &Path) -> Result<(), String> {
     for parent in path.ancestors().take(2) {
         match fs::symlink_metadata(parent) {
@@ -112,8 +178,13 @@ fn read_record(state: &Path) -> Result<OwnedPermissions, String> {
     }
     Ok(record)
 }
-fn write_record(state: &Path, record: &OwnedPermissions) -> Result<(), String> {
+fn write_record(
+    lease: &PackageLease,
+    state: &Path,
+    record: &OwnedPermissions,
+) -> Result<(), String> {
     replace_if_changed(
+        lease,
         &state.join(RECORD_FILE),
         &format!(
             "{}\n",
@@ -214,9 +285,9 @@ impl Settings {
         })
     }
     #[cfg(test)]
-    fn publish(&self) -> Result<(), String> {
+    fn publish(&self, lease: &PackageLease) -> Result<(), String> {
         self.update()?
-            .publish()
+            .publish(lease)
             .map(|_| ())
             .map_err(|error| error.message)
     }
@@ -232,7 +303,7 @@ impl SettingsUpdate {
             mode: self.mode,
         }
     }
-    fn publish(&self) -> Result<bool, ReplacementError> {
+    fn publish(&self, lease: &PackageLease) -> Result<bool, ReplacementError> {
         let actual = read_text(&self.path)?;
         if actual != self.before {
             return Err(
@@ -242,15 +313,16 @@ impl SettingsUpdate {
         if self.before == self.after {
             return Ok(false);
         }
-        self.write(&self.after)?;
+        self.write(lease, &self.after)?;
         Ok(true)
     }
-    fn write(&self, text: &Option<String>) -> Result<(), ReplacementError> {
+    fn write(&self, lease: &PackageLease, text: &Option<String>) -> Result<(), ReplacementError> {
+        lease.require_write().map_err(ReplacementError::from)?;
         match text {
             Some(text) => {
                 fs::create_dir_all(self.path.parent().expect("settings parent"))
                     .map_err(|error| conflict(&self.path, &error.to_string()))?;
-                replace_with_status(&self.path, text, Some(self.mode))
+                replace_with_status(lease, &self.path, text, Some(self.mode))
             }
             None => match fs::remove_file(&self.path) {
                 Ok(()) => Ok(()),
@@ -259,7 +331,7 @@ impl SettingsUpdate {
             },
         }
     }
-    fn rollback(&self) -> Result<(), String> {
+    fn rollback(&self, lease: &PackageLease) -> Result<(), String> {
         let actual = read_text(&self.path)?;
         if actual == self.before {
             return Ok(());
@@ -270,7 +342,8 @@ impl SettingsUpdate {
                 "changed before rollback; the pending record was retained",
             ));
         }
-        self.write(&self.before).map_err(|error| error.message)
+        self.write(lease, &self.before)
+            .map_err(|error| error.message)
     }
 }
 fn lock(state: &Path) -> Result<fs::File, String> {
@@ -289,24 +362,31 @@ fn lock(state: &Path) -> Result<fs::File, String> {
         .map_err(|error| conflict(&path, &error.to_string()))?;
     Ok(file)
 }
-fn recover(state: &Path) -> Result<OwnedPermissions, String> {
+/// `home` is where a recorded settings file that has since become a link may
+/// lead; see [`followed`].
+fn recover(
+    lease: &PackageLease,
+    state: &Path,
+    home: Option<&Path>,
+) -> Result<OwnedPermissions, String> {
     let record = read_record(state)?;
     let Some(pending) = &record.pending else {
         return Ok(record);
     };
     let mut changed = false;
     for update in &pending.updates {
-        let hash = snapshot_hash(&read_text(&update.path)?);
+        let hash = snapshot_hash(&read_text(&followed(update.path.clone(), home)?)?);
         changed |= hash != update.before_hash && hash != update.after_hash;
     }
     if changed {
-        return discard_pending(state, record);
+        return discard_pending(lease, state, home, record);
     }
     for update in &pending.updates {
-        if snapshot_hash(&read_text(&update.path)?) == update.after_hash {
+        let path = followed(update.path.clone(), home)?;
+        if snapshot_hash(&read_text(&path)?) == update.after_hash {
             continue;
         }
-        let mut settings = Settings::read(&update.path)?;
+        let mut settings = Settings::read(&path)?;
         for entry in &update.removed {
             settings.remove(entry);
         }
@@ -316,20 +396,25 @@ fn recover(state: &Path) -> Result<OwnedPermissions, String> {
         let mut replacement = settings.update()?;
         replacement.mode = update.mode;
         if snapshot_hash(&replacement.after) != update.after_hash {
-            return discard_pending(state, record);
+            return discard_pending(lease, state, home, record);
         }
-        replacement.publish().map_err(|error| error.message)?;
+        replacement.publish(lease).map_err(|error| error.message)?;
     }
-    write_record(state, &pending.next)?;
+    write_record(lease, state, &pending.next)?;
     Ok(*pending.next.clone())
 }
-fn discard_pending(state: &Path, mut record: OwnedPermissions) -> Result<OwnedPermissions, String> {
+fn discard_pending(
+    lease: &PackageLease,
+    state: &Path,
+    home: Option<&Path>,
+    mut record: OwnedPermissions,
+) -> Result<OwnedPermissions, String> {
     record.pending = None;
     if !record.entries.is_empty() {
-        let settings = Settings::read(&record.settings_path)?;
+        let settings = Settings::read(&followed(record.settings_path.clone(), home)?)?;
         record.entries.retain(|entry| settings.contains(entry));
     }
-    write_record(state, &record)?;
+    write_record(lease, state, &record)?;
     eprintln!(
         "Namedrop discarded a pending Claude permissions update that cannot be replayed; leftover rules may need review."
     );
@@ -337,6 +422,7 @@ fn discard_pending(state: &Path, mut record: OwnedPermissions) -> Result<OwnedPe
 }
 
 fn publish(
+    lease: &PackageLease,
     state: &Path,
     next: OwnedPermissions,
     updates: Vec<SettingsUpdate>,
@@ -355,10 +441,10 @@ fn publish(
         next: Box::new(next.clone()),
         updates: updates.iter().map(SettingsUpdate::journal).collect(),
     });
-    write_record(state, &pending)?;
+    write_record(lease, state, &pending)?;
     let mut applied: Vec<&SettingsUpdate> = Vec::new();
     for update in &updates {
-        match update.publish() {
+        match update.publish(lease) {
             Ok(true) => applied.push(update),
             Ok(false) => {}
             Err(error) => {
@@ -366,29 +452,43 @@ fn publish(
                     return Err(error.message);
                 }
                 for previous in applied.into_iter().rev() {
-                    if let Err(rollback) = previous.rollback() {
+                    if let Err(rollback) = previous.rollback(lease) {
                         return Err(format!("{error}; rollback also failed: {rollback}"));
                     }
                 }
-                write_record(state, &old)?;
+                write_record(lease, state, &old)?;
                 return Err(error.message);
             }
         }
     }
     // If this rename fails or the process stops, the durable pending record
     // still owns the intended inserted occurrences and refresh can finish it.
-    write_record(state, &next)
+    write_record(lease, state, &next)
 }
-pub(super) fn refresh(directory: &Path, executable: &Path, state: &Path) -> Result<(), String> {
+pub(super) fn refresh(
+    lease: &PackageLease,
+    home: &Path,
+    directory: &Path,
+    executable: &Path,
+    state: &Path,
+) -> Result<(), String> {
+    lease.require_write()?;
     let desired = claude_allow_rules(executable, state)?;
-    let path = settings_path(directory)?;
+    let path = target(directory, home)?;
     let _guard = lock(state)?;
-    let owned = recover(state)?;
+    let owned = recover(lease, state, Some(home))?;
     let mut settings = Settings::read(&path)?;
     let mut updates = Vec::new();
     let mut entries = Vec::new();
-    if !owned.entries.is_empty() && owned.settings_path != path {
-        let mut previous = Settings::read(&owned.settings_path)?;
+    // A recorded file that has since been replaced by a link is the file the
+    // link leads to.
+    let previous_path = if owned.entries.is_empty() {
+        owned.settings_path.clone()
+    } else {
+        followed(owned.settings_path.clone(), Some(home))?
+    };
+    if !owned.entries.is_empty() && previous_path != path {
+        let mut previous = Settings::read(&previous_path)?;
         for entry in &owned.entries {
             previous.remove(entry);
         }
@@ -410,6 +510,7 @@ pub(super) fn refresh(directory: &Path, executable: &Path, state: &Path) -> Resu
     }
     updates.push(settings.update()?);
     publish(
+        lease,
         state,
         OwnedPermissions {
             settings_path: path,
@@ -419,39 +520,57 @@ pub(super) fn refresh(directory: &Path, executable: &Path, state: &Path) -> Resu
         updates,
     )
 }
-pub(crate) fn remove_claude_permissions(state: &Path) -> Result<usize, String> {
-    let (_package_guard, current) = crate::installed_runtime::package_guard()?;
-    if !current {
+/// `home` is where a recorded settings file that has since become a link may
+/// lead; see [`followed`].
+pub(crate) fn remove_claude_permissions(
+    lease: &PackageLease,
+    home: Option<&Path>,
+    state: &Path,
+) -> Result<usize, String> {
+    if !lease.writable()? {
         return Ok(0);
     }
     let _guard = lock(state)?;
-    if crate::StateStore::open(state)
+    if !matches!(
+        crate::installed_runtime::retirement(state)?,
+        Some(crate::installed_runtime::Retirement::Removed { .. })
+    ) && crate::StateStore::open(state)
         .map_err(|error| error.to_string())?
         .transaction(|tx| tx.any_activated_worktrees())
         .map_err(|error| error.to_string())?
     {
         return Ok(0);
     }
-    let mut owned = recover(state)?;
+    let mut owned = recover(lease, state, home)?;
     if owned.entries.is_empty() {
         return Ok(0);
     }
-    let mut settings = Settings::read(&owned.settings_path)?;
+    let mut settings = Settings::read(&followed(owned.settings_path.clone(), home)?)?;
     let mut removed = 0;
     for entry in &owned.entries {
         removed += usize::from(settings.remove(entry));
     }
     owned.entries.clear();
-    publish(state, owned, vec![settings.update()?])?;
+    publish(lease, state, owned, vec![settings.update()?])?;
     Ok(removed)
 }
-pub(super) fn inspect(directory: &Path, executable: &Path, state: &Path) -> Result<(), String> {
-    inspect_rules(directory, executable, state)
+pub(super) fn inspect(
+    home: &Path,
+    directory: &Path,
+    executable: &Path,
+    state: &Path,
+) -> Result<(), String> {
+    inspect_rules(home, directory, executable, state)
         .map_err(|error| format!("{error}; {REPAIR_GUIDANCE}"))
 }
 
-fn inspect_rules(directory: &Path, executable: &Path, state: &Path) -> Result<(), String> {
-    let path = settings_path(directory)?;
+fn inspect_rules(
+    home: &Path,
+    directory: &Path,
+    executable: &Path,
+    state: &Path,
+) -> Result<(), String> {
+    let path = target(directory, home)?;
     let desired = claude_allow_rules(executable, state)?;
     let owned = read_record(state)?;
     if owned.pending.is_some() {
@@ -461,7 +580,7 @@ fn inspect_rules(directory: &Path, executable: &Path, state: &Path) -> Result<()
         ));
     }
     let settings = Settings::read(&path)?;
-    if (!owned.entries.is_empty() && owned.settings_path != path)
+    if (!owned.entries.is_empty() && followed(owned.settings_path.clone(), Some(home))? != path)
         || owned.entries.iter().any(|entry| !desired.contains(entry))
     {
         return Err(conflict(
@@ -505,7 +624,12 @@ mod tests {
             }),
             ..OwnedPermissions::default()
         };
-        write_record(&root, &record).unwrap();
+        write_record(
+            &crate::installed_runtime::test_package_lease(),
+            &root,
+            &record,
+        )
+        .unwrap();
         let text = fs::read_to_string(root.join(RECORD_FILE)).unwrap();
         fs::remove_dir_all(&root).unwrap();
         for secret in ["PRIVATE_TOKEN", "PRIVATE_HELPER", "apiKeyHelper"] {
@@ -516,6 +640,9 @@ mod tests {
     fn post_rename_sync_failure_retains_a_private_recoverable_journal() {
         let root = std::env::temp_dir().join(format!("nd21-sync-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
+        // Settings paths are resolved, so the fault names the resolved file,
+        // as on macOS, where the temporary directory is reached through /var.
+        let root = root.canonicalize().unwrap();
         let directory = root.join("claude");
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("settings.json");
@@ -525,7 +652,13 @@ mod tests {
         )
         .unwrap();
         super::super::FAIL_DIRECTORY_SYNC.with(|fault| *fault.borrow_mut() = Some(path.clone()));
-        let result = refresh(&directory, Path::new("/opt/namedrop"), &root);
+        let result = refresh(
+            &crate::installed_runtime::test_package_lease(),
+            &root,
+            &directory,
+            Path::new("/opt/namedrop"),
+            &root,
+        );
         super::super::FAIL_DIRECTORY_SYNC.with(|fault| *fault.borrow_mut() = None);
         assert!(result.is_err());
         assert!(fs::read_to_string(&path).unwrap().contains("Bash("));
@@ -540,7 +673,12 @@ mod tests {
         for secret in ["PRIVATE_TOKEN", "PRIVATE_HELPER", "apiKeyHelper"] {
             assert!(!record.contains(secret), "{record}");
         }
-        let recovered = recover(&root).unwrap();
+        let recovered = recover(
+            &crate::installed_runtime::test_package_lease(),
+            &root,
+            Some(&root),
+        )
+        .unwrap();
         assert!(!recovered.entries.is_empty());
         assert!(recovered.pending.is_none());
         fs::remove_dir_all(root).unwrap();
@@ -552,7 +690,11 @@ mod tests {
             .unwrap()
             .join(format!("nd21-never-created-{}.json", std::process::id()));
         let settings = Settings::read(&path).unwrap();
-        settings.update().unwrap().rollback().unwrap();
+        settings
+            .update()
+            .unwrap()
+            .rollback(&crate::installed_runtime::test_package_lease())
+            .unwrap();
     }
     #[test]
     fn atomic_settings_replacement_preserves_mode_under_a_restrictive_umask() {
@@ -565,7 +707,9 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
             let mut settings = Settings::read(&path).unwrap();
             settings.add("Read").unwrap();
-            settings.publish().unwrap();
+            settings
+                .publish(&crate::installed_runtime::test_package_lease())
+                .unwrap();
             assert_eq!(
                 fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
                 0o664

@@ -1,10 +1,12 @@
 use super::snapshot::RepoRef;
+use crate::installed_runtime::{self, ExecutableIdentity};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     ffi::CString,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
+    ops::Deref,
     os::{
         fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
         unix::{
@@ -193,8 +195,36 @@ pub(crate) struct ServerInfo {
     pub port: u16,
     pub instance: String,
     pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<PathBuf>,
     #[serde(default)]
     pub ui: UiSource,
+}
+
+pub(crate) fn outdated_runtime(state: &Path) -> Option<(ServerInfo, PathBuf)> {
+    let installed = fs::canonicalize(state.join("runtime/current/namedrop")).ok()?;
+    let files = ServerFiles {
+        state: state.to_path_buf(),
+        dir: state.join("dashboard"),
+    };
+    let info = files.info()?;
+    let identity = ExecutableIdentity::read(&installed).ok()?;
+    if identity.matches(
+        info.executable
+            .as_deref()
+            .and_then(|path| ExecutableIdentity::read(path).ok()),
+    ) {
+        return None;
+    }
+    let token = fs::read_to_string(files.dir.join("token")).ok()?;
+    if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    matches!(
+        super::answers(&info, &Token(token)),
+        Some(super::ServerPhase::Running)
+    )
+    .then_some((info, installed))
 }
 
 /// Held for the server's lifetime; the kernel releases it on any exit, so a
@@ -217,9 +247,57 @@ impl Token {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ServerFiles {
     state: PathBuf,
     dir: PathBuf,
+}
+
+#[derive(Clone)]
+pub(crate) struct RunningServerFiles {
+    files: ServerFiles,
+    startup_executable: Option<PathBuf>,
+    startup_identity: Option<ExecutableIdentity>,
+}
+
+impl RunningServerFiles {
+    pub fn at(state: &Path) -> Result<Self, String> {
+        let startup_executable = installed_runtime::executable_image().ok();
+        let startup_identity = ExecutableIdentity::running().ok();
+        Ok(Self {
+            files: ServerFiles::at(state)?,
+            startup_executable,
+            startup_identity,
+        })
+    }
+
+    pub fn recorded_executable(&self) -> Option<PathBuf> {
+        self.startup_executable
+            .as_ref()
+            .filter(|path| path.to_str().is_some())
+            .cloned()
+    }
+
+    pub fn runtime_changed(&self) -> bool {
+        let runtime = self.state().join("runtime");
+        runtime.join("namedrop").exists()
+            && self.startup_identity.is_some_and(|image| {
+                !image.matches(ExecutableIdentity::read(&runtime.join("current/namedrop")).ok())
+            })
+    }
+
+    pub fn restarting(&self) -> bool {
+        fs::symlink_metadata(self.state().join("runtime/migration.json")).is_ok()
+            || self.runtime_changed()
+    }
+}
+
+impl Deref for RunningServerFiles {
+    type Target = ServerFiles;
+
+    fn deref(&self) -> &Self::Target {
+        &self.files
+    }
 }
 
 impl ServerFiles {
@@ -469,14 +547,6 @@ impl ServerFiles {
         let _ = fs::remove_file(self.dir.join(BIND_FAILURE));
     }
 
-    pub fn restarting(&self) -> bool {
-        let runtime = self.state.join("runtime");
-        fs::symlink_metadata(runtime.join("migration.json")).is_ok()
-            || (runtime.join("namedrop").exists()
-                && fs::canonicalize(runtime.join("current/namedrop")).ok()
-                    != std::env::current_exe().and_then(fs::canonicalize).ok())
-    }
-
     pub fn handoff(
         &self,
         ui: &UiSource,
@@ -591,9 +661,12 @@ impl ServerFiles {
         ui: &UiSource,
         claim: Option<&SingletonLock>,
     ) -> Result<std::process::Child, String> {
-        use std::os::unix::process::CommandExt;
         let log = self.server_log()?;
-        let mut command = Command::new(executable);
+        let mut command = crate::daemon::command(
+            executable,
+            crate::daemon::Scope::None,
+            crate::daemon::Starter::Caller,
+        );
         command
             .arg("--plugin-state")
             .arg(&self.state)
@@ -609,15 +682,33 @@ impl ServerFiles {
             None => Stdio::null(),
         };
         command
-            .process_group(0)
-            .env_remove("HERDR_PANE_ID")
-            .env_remove("HERDR_WORKSPACE_ID")
-            .env_remove("HERDR_SOCKET_PATH")
             .stdin(stdin)
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log)
+            .stderr(log);
+        close_inherited_descriptors_on_exec();
+        command
             .spawn()
             .map_err(|e| format!("could not start the dashboard server: {e}"))
+    }
+}
+
+/// The server outlives the process that starts it, so it must not keep a
+/// descriptor that process inherited without close-on-exec, such as its
+/// caller's output pipe leaked by another thread's concurrent spawn: that
+/// caller would wait on the pipe until the server exits. This process opens
+/// every descriptor of its own with close-on-exec, so marking all of them is
+/// harmless here.
+fn close_inherited_descriptors_on_exec() {
+    let Ok(entries) = fs::read_dir("/dev/fd") else {
+        return;
+    };
+    let descriptors: Vec<i32> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|&fd| fd > libc::STDERR_FILENO)
+        .collect();
+    for fd in descriptors {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
 }
 

@@ -1,3 +1,8 @@
+#![cfg(feature = "test-support")]
+
+#[path = "support/binary.rs"]
+mod binary;
+
 #[path = "support/cleanup.rs"]
 mod cleanup;
 #[path = "support/delivered.rs"]
@@ -1130,17 +1135,69 @@ fn conflicting_operator_pane_receives_ordinary_alias_send_without_silent_settlem
 
 #[test]
 fn synchronous_terminal_completion_keeps_the_queued_successor_retryable() {
-    use namedrop::{HerdrCommandExecutor, HerdrCommandOutput, LifecycleRuntime};
-    use std::sync::atomic::Ordering;
+    use namedrop::{
+        LifecycleRuntime,
+        mux::{
+            Allowance, Applied, Closing, Depth, Effect, Endpoint, InputKind, InputOutcome, MuxAct,
+            MuxError, MuxInput, MuxRead, NewSpace, NewTab, PaneId, PaneInput, PaneProcess, Scope,
+            Screen, ScreenRequest, Survey, TabId,
+        },
+    };
+    use std::{path::PathBuf, sync::atomic::Ordering};
 
+    /// The fixture's space, whose every line typed into a pane runs that
+    /// pane's terminal command to its end before the delivery returns.
     struct CompletingTerminal<'a>(&'a Fixture);
-    impl HerdrCommandExecutor for CompletingTerminal<'_> {
-        fn execute(&self, args: &[&str]) -> Result<HerdrCommandOutput, String> {
-            let output = self.0.herdr.execute(args)?;
-            if let ["pane", "run", pane, _] = args {
-                assert_eq!(self.0.run_terminal("w1", pane)?, 0);
+    impl MuxRead for CompletingTerminal<'_> {
+        fn endpoint(&self) -> &Endpoint {
+            self.0.herdr.space.endpoint()
+        }
+        fn survey(&self, scope: Scope<'_>, depth: Depth) -> Result<Survey, MuxError> {
+            self.0.herdr.space.survey(scope, depth)
+        }
+        fn screen(&self, pane: &PaneId, request: ScreenRequest) -> Result<Screen, MuxError> {
+            self.0.herdr.space.screen(pane, request)
+        }
+        fn process(&self, pane: &PaneId) -> Result<PaneProcess, MuxError> {
+            self.0.herdr.space.process(pane)
+        }
+        fn tab_label(&self, tab: &TabId) -> Result<Option<String>, MuxError> {
+            self.0.herdr.space.tab_label(tab)
+        }
+        fn integration_root(&self) -> Result<Option<PathBuf>, MuxError> {
+            self.0.herdr.space.integration_root()
+        }
+        fn within<'a>(&'a self, allowance: Allowance<'a>) -> Box<dyn MuxRead + 'a> {
+            self.0.herdr.space.within(allowance)
+        }
+    }
+    impl MuxAct for CompletingTerminal<'_> {
+        fn apply(&self, effect: &Effect) -> Result<Applied, MuxError> {
+            self.0.herdr.space.apply(effect)
+        }
+        fn open_space(&self, cwd: &str, label: &str) -> Result<NewSpace, MuxError> {
+            self.0.herdr.space.open_space(cwd, label)
+        }
+        fn open_tab(
+            &self,
+            space: &namedrop::SpaceId,
+            cwd: &str,
+            label: &str,
+        ) -> Result<NewTab, MuxError> {
+            self.0.herdr.space.open_tab(space, cwd, label)
+        }
+        fn close(&self, closing: &Closing) -> Result<(), MuxError> {
+            self.0.herdr.space.close(closing)
+        }
+    }
+    impl MuxInput for CompletingTerminal<'_> {
+        fn deliver(&self, input: PaneInput<'_>) -> InputOutcome {
+            let ran = matches!(input.kind(), InputKind::Line(_)).then(|| input.pane().clone());
+            let outcome = self.0.herdr.space.deliver(input);
+            if let Some(pane) = ran {
+                assert_eq!(self.0.run_terminal("w1", pane.as_str()), Ok(0));
             }
-            Ok(output)
+            outcome
         }
     }
 
@@ -1160,7 +1217,7 @@ fn synchronous_terminal_completion_keeps_the_queued_successor_retryable() {
         workspace_id: Some("w1"),
         current_pane_id: None,
         session_socket_id: "socket-a",
-        herdr: &executor,
+        mux: &executor,
         clock: &f.clock,
         ids: &f.ids,
     };
@@ -1203,7 +1260,6 @@ fn terminal_retry_excludes_stale_and_disabled_heads() {
 
 mod http {
     use super::*;
-    use namedrop::HerdrCommandExecutor;
     use namedrop::dashboard::snapshot::SpaceKey;
     use serde_json::Value;
     use std::{
@@ -1212,7 +1268,7 @@ mod http {
         net::{Shutdown, TcpStream},
         os::unix::fs::PermissionsExt,
         path::Path,
-        process::{Child, Command, Stdio},
+        process::{Child, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -1334,10 +1390,7 @@ mod http {
                 vec!["pane", "list", "--workspace", "w2"],
                 vec!["pane", "list", "--workspace", "w3"],
             ] {
-                responses.insert(
-                    args.join(" "),
-                    json!(f.herdr.execute(&args).unwrap().stdout),
-                );
+                responses.insert(args.join(" "), json!(f.herdr.reply(&args).unwrap()));
             }
             let responses_file = f.root.join("http-herdr-responses.json");
             fs::write(&responses_file, serde_json::to_vec(&responses).unwrap()).unwrap();
@@ -1403,7 +1456,7 @@ else:
     sys.exit(1)
 "#,
             );
-            let mut command = Command::new(env!("CARGO_BIN_EXE_namedrop"));
+            let mut command = crate::binary::namedrop();
             command
                 .arg("--plugin-state")
                 .arg(&f.state)
@@ -1634,7 +1687,7 @@ else:
             server.port,
             key.as_str()
         );
-        let output = Command::new("python3")
+        let output = crate::binary::command("python3")
             .arg(script)
             .arg(entry)
             .arg(key.as_str())
@@ -2054,7 +2107,7 @@ else:
     }
 
     fn cli(f: &Fixture, args: &[&str], input: Value) -> Value {
-        let output = Command::new(env!("CARGO_BIN_EXE_namedrop"))
+        let output = crate::binary::namedrop()
             .args(["--herdr-pane", "pane-1-lead"])
             .args(args)
             .arg("--input-json")
@@ -2479,7 +2532,7 @@ else:
         let local = Gate::new(&f, "pane-local");
         let _server = Server::start(&f, None);
         let _hook = Hook(
-            Command::new(env!("CARGO_BIN_EXE_namedrop"))
+            crate::binary::namedrop()
                 .args(["hook", "mailbox-wake", "--state-directory"])
                 .arg(&f.state)
                 .env("TMPDIR", &f.root)

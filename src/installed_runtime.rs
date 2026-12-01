@@ -1,6 +1,23 @@
 //! Stable command paths and shared-package ownership across compatible updates.
+pub(crate) mod helpers;
+pub(crate) mod packages;
+pub(crate) mod retirement;
+pub(crate) use packages::{PackageLease, Writer, package_guard};
+pub use retirement::{Retirement, begin_removal, retirement, standalone};
+#[cfg(test)]
+pub(crate) fn test_package_lease() -> PackageLease {
+    PackageLease::development()
+}
 use sha2::Digest;
-use std::{fs, os::unix::fs::OpenOptionsExt, path::PathBuf};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Mutex, OnceLock},
+};
 
 /// Hold across the command, including dispatch and shared package writes. The
 /// updater takes the exclusive lock while old commands drain and state migrates.
@@ -9,6 +26,22 @@ pub fn command_guard(
     state: &std::path::Path,
     wait: Option<std::time::Duration>,
 ) -> Result<Option<fs::File>, String> {
+    command_guard_inner(state, wait, false)
+}
+
+pub fn command_guard_allow_removed(
+    state: &std::path::Path,
+    wait: Option<std::time::Duration>,
+) -> Result<Option<fs::File>, String> {
+    command_guard_inner(state, wait, true)
+}
+
+fn command_guard_inner(
+    state: &std::path::Path,
+    wait: Option<std::time::Duration>,
+    allow_removed: bool,
+) -> Result<Option<fs::File>, String> {
+    retirement::check(state, allow_removed)?;
     let runtime = state.join("runtime");
     if !runtime.is_dir() {
         return Ok(None);
@@ -62,10 +95,21 @@ pub fn command_guard(
             }
         }
     }
+    retirement::check(state, allow_removed)?;
     if fs::symlink_metadata(runtime.join("migration.json")).is_ok() {
-        return Err("Namedrop activation was interrupted. Reopen Update Namedrop to finish; this command made no changes.".into());
+        return Err(interrupted(state));
     }
     Ok(Some(guard))
+}
+
+/// The refusal while `migration.json` waits for the next runtime.py run,
+/// worded for the host whose install that run is.
+fn interrupted(state: &std::path::Path) -> String {
+    if retirement::standalone(state).unwrap_or(false) {
+        "Namedrop installation was interrupted. Run sh scripts/install.sh again to finish; this command made no changes.".into()
+    } else {
+        "Namedrop activation was interrupted. Reopen Update Namedrop to finish; this command made no changes.".into()
+    }
 }
 
 /// A long-lived process that holds the command gate calls this right after
@@ -75,23 +119,148 @@ pub fn command_guard(
 /// reason the selected one could not start.
 pub fn reexec_if_replaced(state: &std::path::Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let launcher = state.join("runtime/namedrop");
-    if launcher.is_file()
-        && fs::canonicalize(state.join("runtime/current/namedrop")).ok()
-            != std::env::current_exe().and_then(fs::canonicalize).ok()
-    {
-        return Err(std::process::Command::new(launcher)
-            .args(std::env::args_os().skip(1))
-            .exec()
-            .to_string());
+    match replacement(state)? {
+        Some(mut command) => Err(command.exec().to_string()),
+        None => Ok(()),
     }
-    Ok(())
+}
+
+/// The command that runs the selected runtime with this process's own
+/// arguments, once an update has selected another runtime.
+pub(crate) fn replacement(state: &Path) -> Result<Option<Command>, String> {
+    let launcher = state.join("runtime/namedrop");
+    if !launcher.exists() {
+        forget_reexec_attempt();
+        return Ok(None);
+    }
+    Ok(
+        reexec_command(&launcher, &state.join("runtime/current/namedrop"))?.map(|mut command| {
+            command.args(env::args_os().skip(1));
+            command
+        }),
+    )
+}
+
+pub(crate) fn reexec_command(launcher: &Path, selected: &Path) -> Result<Option<Command>, String> {
+    let identity = ExecutableIdentity::read(selected).map_err(|error| {
+        format!(
+            "Could not read the selected runtime {}: {error}",
+            selected.display()
+        )
+    })?;
+    let mut previous = incoming_reexec().lock().unwrap();
+    if identity.is_running() {
+        previous.take();
+        return Ok(None);
+    }
+
+    // A retry of a rejected hop must wait for a different selection.
+    let attempt = reexec_attempt_marker(identity);
+    if previous.as_ref() == Some(&attempt) {
+        let selected = fs::canonicalize(selected).unwrap_or_else(|_| selected.to_path_buf());
+        return Err(format!(
+            "The launcher did not select {}. The previous executable is still running.",
+            selected.display()
+        ));
+    }
+    previous.take();
+    let mut command = Command::new(launcher);
+    command.env(REEXEC_ATTEMPT, attempt);
+    Ok(Some(command))
+}
+
+pub const REEXEC_ATTEMPT: &str = "NAMEDROP_RUNTIME_REEXEC";
+static INCOMING_REEXEC: OnceLock<Mutex<Option<OsString>>> = OnceLock::new();
+
+pub fn remember_reexec_attempt(attempt: Option<OsString>) {
+    let _ = INCOMING_REEXEC.set(Mutex::new(attempt));
+}
+
+fn incoming_reexec() -> &'static Mutex<Option<OsString>> {
+    INCOMING_REEXEC.get_or_init(|| Mutex::new(env::var_os(REEXEC_ATTEMPT)))
+}
+
+pub(crate) fn forget_reexec_attempt() {
+    incoming_reexec().lock().unwrap().take();
+}
+
+fn reexec_attempt_marker(identity: ExecutableIdentity) -> OsString {
+    format!(
+        "{}:{}:{}",
+        std::process::id(),
+        identity.device,
+        identity.inode
+    )
+    .into()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ExecutableIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl ExecutableIdentity {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    pub(crate) fn running() -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            // The kernel link can still be statted after its file is unlinked.
+            Self::read(Path::new("/proc/self/exe"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self::read(&executable_image()?)
+        }
+    }
+
+    pub(crate) fn matches(self, other: Option<Self>) -> bool {
+        other == Some(self)
+    }
+
+    fn is_running(self) -> bool {
+        self.matches(Self::running().ok())
+    }
+}
+
+pub fn running_executable_matches(path: &Path) -> io::Result<bool> {
+    Ok(ExecutableIdentity::read(path)?.is_running())
+}
+
+/// The running executable image. On macOS current_exe can point through the
+/// movable runtime/current link, whereas libproc reports the executable vnode.
+pub fn executable_image() -> io::Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::mux::processes::{LocalProcesses, ThisMachine};
+        ThisMachine
+            .executable(std::process::id())
+            .ok_or_else(|| io::Error::other("could not read the running executable image"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        env::current_exe().and_then(fs::canonicalize)
+    }
+}
+
+/// The state directory this installed runtime belongs to, or `None` for a
+/// build that runs outside a runtime directory.
+pub fn own_state() -> Option<PathBuf> {
+    directory()
+        .ok()
+        .flatten()
+        .and_then(|runtime| runtime.parent().map(std::path::Path::to_path_buf))
 }
 
 pub(crate) fn directory() -> Result<Option<PathBuf>, String> {
-    let executable = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(|error| error.to_string())?;
+    let executable = executable_image().map_err(|error| error.to_string())?;
     let Some(release) = executable.parent() else {
         return Ok(None);
     };
@@ -189,34 +358,6 @@ pub fn executable() -> Result<PathBuf, String> {
     }
 }
 
-/// Serialize pointer publication with package refresh. A command already running
-/// from an older compatible snapshot may finish its work, but cannot overwrite
-/// the current runtime's shared integration packages afterwards.
-pub(crate) fn package_guard() -> Result<(Option<fs::File>, bool), String> {
-    let Some(runtime) = directory()? else {
-        return Ok((None, true));
-    };
-    let path = runtime.join("packages.lock");
-    if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
-        return Err("runtime package lock is not a regular file".into());
-    }
-    let guard = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|error| error.to_string())?;
-    guard.lock().map_err(|error| error.to_string())?;
-    let active =
-        fs::canonicalize(runtime.join("current/namedrop")).map_err(|error| error.to_string())?;
-    let running = std::env::current_exe()
-        .and_then(fs::canonicalize)
-        .map_err(|error| error.to_string())?;
-    Ok((Some(guard), active == running))
-}
-
 /// A live update must keep every host entrypoint behind the stable launcher.
 pub fn validate_update_manifest(path: &std::path::Path) -> Result<(), String> {
     let manifest = fs::read_to_string(path)
@@ -255,3 +396,12 @@ pub fn validate_update_manifest(path: &std::path::Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The `ND-INSTALL-002` refusal this runtime's package refresh would report,
+/// read without a lock or a write, for the status hook to print.
+pub fn package_refusal(home: Option<&std::path::Path>, state: &std::path::Path) -> Option<String> {
+    packages::refusal_notice(home, state)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod image_tests;

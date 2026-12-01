@@ -1,10 +1,12 @@
 //! The one thread that owns the SQLite connection and every subscriber.
 //! HTTP threads reach it only through `HubCommand`, so nothing is shared and
 //! no read transaction outlives a single snapshot build.
-use super::server_files::ServerFiles;
+use super::server_files::RunningServerFiles;
 use super::snapshot::{self, DashboardSnapshot, RepoRef, SpaceKey, SpaceSummary};
-use crate::{HerdrCommandExecutor, ProcessHerdr, StateNamespace, StateStore, StoreErrorKind};
-use serde::Deserialize;
+use crate::{
+    StateNamespace, StateStore, StoreErrorKind,
+    mux::{Budget, Depth, MuxConnector, MuxError, PaneFacts, Scope, SpaceView, Survey},
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -67,27 +69,11 @@ struct LiveSpace {
     repo: Option<RepoRef>,
 }
 
-#[derive(Deserialize)]
-struct HerdrWorkspaceList {
-    result: HerdrWorkspaces,
-}
-
-#[derive(Deserialize)]
-struct HerdrWorkspaces {
-    workspaces: Vec<HerdrSpace>,
-}
-
-#[derive(Deserialize)]
-struct HerdrSpace {
-    workspace_id: String,
-    label: Option<String>,
-    #[serde(
-        default,
-        rename = "worktree",
-        deserialize_with = "RepoRef::from_herdr_worktree"
-    )]
-    repo: Option<RepoRef>,
-}
+/// The limits on each Herdr read the hub makes.
+const HERDR_BUDGET: Budget = Budget {
+    timeout: HERDR_TIMEOUT,
+    max_output_bytes: 8 * 1024 * 1024,
+};
 
 struct Discovery {
     cancel: Arc<AtomicBool>,
@@ -97,14 +83,14 @@ struct Discovery {
 
 struct DiscoveryMailbox {
     sockets: BTreeSet<String>,
-    latest: HashMap<String, Vec<HerdrSpace>>,
+    latest: HashMap<String, Vec<SpaceView>>,
     answered: HashSet<String>,
     failed: HashSet<String>,
     notified: bool,
 }
 
 enum DiscoveryAnswer {
-    Snapshot(Vec<HerdrSpace>),
+    Snapshot(Vec<SpaceView>),
     Failed,
     Retired,
 }
@@ -146,6 +132,7 @@ impl Discovery {
         sockets: BTreeSet<String>,
         states: Arc<Mutex<HashMap<String, SocketState>>>,
         notify: Sender<HubCommand>,
+        mux: Arc<dyn MuxConnector>,
     ) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let mailbox = Arc::new(Mutex::new(DiscoveryMailbox {
@@ -158,7 +145,7 @@ impl Discovery {
         let worker_cancel = cancel.clone();
         let worker_mailbox = mailbox.clone();
         let thread =
-            thread::spawn(move || Self::run(worker_cancel, worker_mailbox, states, notify));
+            thread::spawn(move || Self::run(worker_cancel, worker_mailbox, states, notify, &*mux));
         Self {
             cancel,
             mailbox,
@@ -182,6 +169,7 @@ impl Discovery {
         mailbox: Arc<Mutex<DiscoveryMailbox>>,
         states: Arc<Mutex<HashMap<String, SocketState>>>,
         notify: Sender<HubCommand>,
+        mux: &dyn MuxConnector,
     ) {
         while !cancel.load(Ordering::Relaxed) {
             let started = Instant::now();
@@ -207,18 +195,10 @@ impl Discovery {
                         },
                     );
                 }
-                let result = ProcessHerdr::default()
-                    .with_socket(Some(socket.clone()))
-                    .execute_bounded(
-                        &["workspace", "list"],
-                        HERDR_TIMEOUT,
-                        &cancel,
-                        8 * 1024 * 1024,
-                    )
-                    .and_then(|output| {
-                        serde_json::from_str::<HerdrWorkspaceList>(&output.stdout)
-                            .map_err(|error| error.to_string())
-                    });
+                let result = mux
+                    .connect(&socket, HERDR_BUDGET, cancel.clone())
+                    .and_then(|herdr| herdr.survey(Scope::All, Depth::Spaces))
+                    .map_err(|error| error.to_string());
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
@@ -231,7 +211,7 @@ impl Discovery {
                             .lock()
                             .unwrap()
                             .insert(socket.clone(), SocketState::Healthy);
-                        DiscoveryAnswer::Snapshot(list.result.workspaces)
+                        DiscoveryAnswer::Snapshot(list.spaces)
                     }
                     Err(error) => {
                         if matches!(state, SocketState::Healthy) {
@@ -341,26 +321,35 @@ enum NativeSubagentSession {
 type SubagentPaneSessions = HashMap<String, NativeSubagentSession>;
 type NativeSubagentPanes = HashMap<(String, String), Option<SubagentPaneSessions>>;
 
-fn native_subagent_panes(input: &str) -> Option<SubagentPaneSessions> {
-    let value: serde_json::Value = serde_json::from_str(input).ok()?;
-    value["result"]["panes"]
-        .as_array()?
-        .iter()
-        .map(|pane| {
-            Some((
-                pane["pane_id"].as_str()?.to_owned(),
-                match pane.get("agent_session") {
-                    Some(serde_json::Value::Null) => NativeSubagentSession::Ended,
-                    Some(session) => session["value"]
-                        .as_str()
-                        .filter(|session| !session.is_empty())
-                        .map(|session| NativeSubagentSession::Active(session.to_owned()))
-                        .unwrap_or(NativeSubagentSession::Unknown),
-                    None => NativeSubagentSession::Unknown,
-                },
-            ))
-        })
-        .collect()
+/// `None` when the read failed, so nothing is known about any pane.
+fn native_subagent_panes(survey: Result<Survey, MuxError>) -> Option<SubagentPaneSessions> {
+    let survey = survey.ok()?;
+    Some(
+        survey
+            .spaces
+            .into_iter()
+            .flat_map(|space| space.panes)
+            .map(|pane| {
+                let session = native_subagent_session(&pane);
+                (pane.id.as_str().to_owned(), session)
+            })
+            .collect(),
+    )
+}
+
+fn native_subagent_session(pane: &PaneFacts) -> NativeSubagentSession {
+    match pane
+        .agent
+        .as_ref()
+        .and_then(|agent| crate::mux::resolve_session(&agent.session))
+    {
+        Some(session) if !session.as_str().is_empty() => {
+            NativeSubagentSession::Active(session.as_str().to_owned())
+        }
+        Some(_) => NativeSubagentSession::Unknown,
+        None if pane.reports_session => NativeSubagentSession::Ended,
+        None => NativeSubagentSession::Unknown,
+    }
 }
 
 fn subagent_presence(
@@ -396,7 +385,8 @@ fn subagent_presence(
 }
 
 struct Hub<'a> {
-    files: &'a ServerFiles,
+    mux: Arc<dyn MuxConnector>,
+    files: &'a RunningServerFiles,
     instance: &'a str,
     /// The test override; without one the saved setting decides, read as it changes.
     idle: Option<Duration>,
@@ -426,13 +416,15 @@ struct Hub<'a> {
 }
 
 pub(crate) fn run(
-    files: &ServerFiles,
+    files: &RunningServerFiles,
     instance: &str,
     idle: Option<Duration>,
     commands: Receiver<HubCommand>,
+    mux: Arc<dyn MuxConnector>,
     launches: super::launches::Launches,
 ) -> Verdict {
     let mut hub = Hub {
+        mux,
         files,
         instance,
         idle,
@@ -466,15 +458,9 @@ pub(crate) fn run(
         } else {
             TICK
         };
-        match commands.recv_timeout(wait) {
-            Ok(command) => hub.handle(command),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break Verdict::Exit("listener stopped"),
-        }
-        if let Some(verdict) = hub.verdict() {
+        if let Some(verdict) = hub.step(commands.recv_timeout(wait)) {
             break verdict;
         }
-        hub.refresh(None);
     };
     if matches!(verdict, Verdict::Handoff(_)) {
         for subscriber in hub.subscribers.values() {
@@ -487,6 +473,19 @@ pub(crate) fn run(
 }
 
 impl Hub<'_> {
+    fn step(&mut self, next: Result<HubCommand, RecvTimeoutError>) -> Option<Verdict> {
+        match next {
+            Ok(command) => self.handle(command),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Some(Verdict::Exit("listener stopped")),
+        }
+        if let Some(verdict) = self.verdict() {
+            return Some(verdict);
+        }
+        self.refresh(None);
+        None
+    }
+
     fn handle(&mut self, command: HubCommand) {
         match command {
             HubCommand::Subscribe {
@@ -569,10 +568,7 @@ impl Hub<'_> {
         let runtime = self.files.state().join("runtime");
         let wants_handoff = if fs::symlink_metadata(runtime.join("migration.json")).is_ok() {
             Some("an update is migrating state")
-        } else if runtime.join("namedrop").exists()
-            && fs::canonicalize(runtime.join("current/namedrop")).ok()
-                != std::env::current_exe().and_then(fs::canonicalize).ok()
-        {
+        } else if self.files.runtime_changed() {
             Some("a newer release is current")
         } else if self
             .store
@@ -663,24 +659,21 @@ impl Hub<'_> {
             return;
         };
         let state = self.files.state().to_owned();
+        let mux = self.mux.clone();
         self.subagent_maintenance = thread::Builder::new()
             .name("subagent-maintenance".to_owned())
             .spawn(move || {
                 let mut native = HashMap::new();
-                let cancel = AtomicBool::new(false);
                 for binding in &bindings {
                     let key = (binding.socket.clone(), binding.workspace.clone());
                     native.entry(key).or_insert_with(|| {
-                        ProcessHerdr::default()
-                            .with_socket(Some(binding.socket.clone()))
-                            .execute_bounded(
-                                &["pane", "list", "--workspace", &binding.workspace],
-                                HERDR_TIMEOUT,
-                                &cancel,
-                                8 * 1024 * 1024,
-                            )
-                            .ok()
-                            .and_then(|output| native_subagent_panes(&output.stdout))
+                        let space = crate::SpaceId::new(&binding.workspace);
+                        native_subagent_panes(
+                            mux.connect(&binding.socket, HERDR_BUDGET, Arc::default())
+                                .and_then(|herdr| {
+                                    herdr.survey(Scope::PanesOf(&space), Depth::Panes)
+                                }),
+                        )
                     });
                 }
                 let _ = crate::subagent::maintain(&state, now_ms(), |parent| {
@@ -993,6 +986,7 @@ impl Hub<'_> {
                     sockets,
                     self.socket_states.clone(),
                     notify,
+                    self.mux.clone(),
                 ));
             }
             Some(discovery) if !discovery.cancel.load(Ordering::Relaxed) => {
@@ -1038,13 +1032,14 @@ impl Hub<'_> {
             self.live_spaces
                 .retain(|_, space| space.namespace.session_socket_id != socket);
             for workspace in workspaces {
-                let namespace = StateNamespace::for_space(&socket, workspace.workspace_id);
+                let repo = RepoRef::of_checkout(workspace.checkout.as_ref());
+                let namespace = StateNamespace::for_space(&socket, workspace.id.as_str());
                 self.live_spaces.insert(
                     SpaceKey::of(&namespace),
                     LiveSpace {
                         namespace,
                         label: workspace.label,
-                        repo: workspace.repo,
+                        repo,
                     },
                 );
             }
@@ -1271,7 +1266,11 @@ impl Hub<'_> {
             .position(|entry| entry.space == target.namespace.space_id)
             .ok_or(Reason::Unavailable)?;
         let here = others.swap_remove(index);
-        let directory = SpaceDirectory::new(here, others);
+        let directory = SpaceDirectory::new(
+            crate::mux::Endpoint::parse(&target.namespace.session_socket_id).kind,
+            here,
+            others,
+        );
         names_in_scope(&crate::SpaceScope::Named(vec![token.clone()]), &directory).map_err(
             |refusal| match refusal {
                 crate::spaces::RouteRefusal::DuplicateLabel { .. } => collision_reason,
@@ -1384,8 +1383,9 @@ mod tests {
             .unwrap();
     }
 
-    fn test_hub(files: &ServerFiles) -> Hub<'_> {
+    fn test_hub(files: &RunningServerFiles) -> Hub<'_> {
         Hub {
+            mux: Arc::new(crate::mux::Connector::new(std::path::Path::new(""))),
             files,
             instance: "test",
             idle: Some(Duration::from_secs(60)),
@@ -1429,7 +1429,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let key = SpaceKey::of(&namespace);
         files.record_label(key.as_str(), "repo").unwrap();
         let mut hub = test_hub(&files);
@@ -1459,7 +1459,7 @@ mod tests {
             "namedrop-hub-fallback-tokens-{}",
             std::process::id()
         ));
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let mut hub = test_hub(&files);
         for label in [None, Some(""), Some("all")] {
             let namespace = StateNamespace::for_space("socket-a", "w1");
@@ -1507,12 +1507,12 @@ mod tests {
         });
     }
 
-    fn schema_test_files(name: &str) -> ServerFiles {
+    fn schema_test_files(name: &str) -> RunningServerFiles {
         let state =
             std::env::temp_dir().join(format!("namedrop-hub-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         StateStore::open(&state).unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let claim = files.claim().unwrap().unwrap();
         files
             .publish(
@@ -1522,6 +1522,7 @@ mod tests {
                     port: 0,
                     instance: "test".to_owned(),
                     started_at_ms: now_ms(),
+                    executable: files.recorded_executable(),
                     ui: Default::default(),
                 },
             )
@@ -1529,7 +1530,166 @@ mod tests {
         files
     }
 
-    fn schema_test_hub(files: &ServerFiles) -> Hub<'_> {
+    const DISCOVERY_WATCHDOG: Duration = Duration::from_secs(10);
+
+    fn discovery_fixture(
+        name: &str,
+    ) -> (
+        RunningServerFiles,
+        StateNamespace,
+        crate::mux::fake::FakeMux,
+    ) {
+        let files = schema_test_files(name);
+        let namespace = StateNamespace::for_space("socket-a", "w1");
+        StateStore::open(files.state())
+            .unwrap()
+            .transaction(|tx| {
+                tx.activate_worktree(
+                    &namespace,
+                    &MutationAttribution::new(ActorKind::Plugin, "test", 1),
+                )
+            })
+            .unwrap();
+        let mux = crate::mux::fake::FakeMux::world()
+            .endpoint("socket-a")
+            .space("w1")
+            .build();
+        (files, namespace, mux)
+    }
+
+    fn hold_next_discovery_read(mux: &crate::mux::fake::FakeMux) -> (Receiver<()>, Sender<()>) {
+        use crate::mux::fake::Read;
+        let (started, reading) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let waiting = Mutex::new(Some(blocked));
+        mux.on_read(move |_, read| {
+            if matches!(
+                read,
+                Read::Survey {
+                    depth: Depth::Spaces,
+                    ..
+                }
+            ) {
+                // Keep the lock while blocked so an inline read on the hub
+                // thread cannot slip past the one-shot gate.
+                let mut waiting = waiting.lock().unwrap();
+                if let Some(blocked) = waiting.take() {
+                    let _ = started.send(());
+                    let _ = blocked.recv_timeout(DISCOVERY_WATCHDOG);
+                }
+            }
+            Ok(())
+        });
+        (reading, release)
+    }
+
+    fn discovery_subscription(
+        hub: &mut Hub<'_>,
+        subscription: Subscription,
+        id: u64,
+        notify: &Sender<HubCommand>,
+    ) -> Receiver<Frame> {
+        let (frames, inbox) = sync_channel(8);
+        assert!(
+            hub.step(Ok(HubCommand::Subscribe {
+                id,
+                subscription,
+                frames,
+                notify: notify.clone(),
+            }))
+            .is_none()
+        );
+        inbox
+    }
+
+    #[test]
+    fn cold_ready_with_fast_discovery_does_not_wait_for_a_hub_tick() {
+        let (files, namespace, mux) = discovery_fixture("cold-ready-wake");
+        let mut hub = test_hub(&files);
+        let (reading, release) = hold_next_discovery_read(&mux);
+        hub.mux = Arc::new(mux);
+        let (notify, commands) = std::sync::mpsc::channel();
+        let all = discovery_subscription(&mut hub, Subscription::All, 1, &notify);
+
+        reading
+            .recv_timeout(DISCOVERY_WATCHDOG)
+            .expect("first discovery read did not start");
+        assert!(
+            all.try_recv().is_err(),
+            "replay finished before discovery answered"
+        );
+        release.send(()).unwrap();
+        let wake = commands
+            .recv_timeout(DISCOVERY_WATCHDOG)
+            .expect("discovery did not wake the hub");
+        assert!(matches!(wake, HubCommand::DiscoveryReady));
+        // Drive the wake through the production loop's step without sending a tick.
+        assert!(hub.step(Ok(wake)).is_none());
+        let Frame::Spaces(events) = all
+            .try_recv()
+            .expect("discovery wake did not publish replay")
+        else {
+            panic!("expected an initial all-space replay");
+        };
+        let key = SpaceKey::of(&namespace);
+        assert!(matches!(
+            events.as_ref(),
+            [SpaceEvent::Space { key: discovered, .. }, SpaceEvent::Ready { keys }]
+                if discovered == &key && keys == std::slice::from_ref(&key)
+        ));
+        drop(hub);
+        fs::remove_dir_all(files.state()).unwrap();
+    }
+
+    #[test]
+    fn both_routes_publish_database_changes_while_a_herdr_read_is_still_blocked() {
+        let (files, namespace, mux) = discovery_fixture("publication-during-discovery");
+        let mut hub = test_hub(&files);
+        hub.mux = Arc::new(mux.clone());
+        let key = SpaceKey::of(&namespace);
+        let (notify, commands) = std::sync::mpsc::channel();
+        let all = discovery_subscription(&mut hub, Subscription::All, 1, &notify);
+        let wake = commands
+            .recv_timeout(DISCOVERY_WATCHDOG)
+            .expect("initial discovery did not wake the hub");
+        assert!(hub.step(Ok(wake)).is_none());
+        assert!(matches!(all.try_recv(), Ok(Frame::Spaces(_))));
+        let legacy = discovery_subscription(&mut hub, Subscription::Space(key.clone()), 2, &notify);
+        assert!(matches!(legacy.try_recv(), Ok(Frame::Snapshot(_))));
+
+        let (reading, release) = hold_next_discovery_read(&mux);
+        reading
+            .recv_timeout(DISCOVERY_WATCHDOG)
+            .expect("next discovery read did not start");
+        add_address(files.state(), &namespace, "during-read");
+        assert!(hub.step(Err(RecvTimeoutError::Timeout)).is_none());
+
+        let Frame::Snapshot(frame) = legacy
+            .try_recv()
+            .expect("legacy publication waited for discovery")
+        else {
+            panic!("expected a legacy snapshot");
+        };
+        assert!(frame.contains("@during-read"), "{frame}");
+        let Frame::Spaces(events) = all
+            .try_recv()
+            .expect("all-space publication waited for discovery")
+        else {
+            panic!("expected an all-space update");
+        };
+        assert!(matches!(
+            events.as_ref(),
+            [SpaceEvent::Space { key: observed, frame }]
+                if observed == &key && frame.contains("@during-read")
+        ));
+        release
+            .send(())
+            .expect("discovery read ended before both frames were published");
+        drop(hub);
+        fs::remove_dir_all(files.state()).unwrap();
+    }
+
+    fn schema_test_hub(files: &RunningServerFiles) -> Hub<'_> {
         let mut hub = test_hub(files);
         assert!(hub.open_store());
         hub.store
@@ -1929,7 +2089,7 @@ mod tests {
             std::env::temp_dir().join(format!("namedrop-hub-schema-busy-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
         StateStore::open(&state).unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let claim = files.claim().unwrap().unwrap();
         files
             .publish(
@@ -1939,6 +2099,7 @@ mod tests {
                     port: 0,
                     instance: "test".to_owned(),
                     started_at_ms: now_ms(),
+                    executable: None,
                     ui: Default::default(),
                 },
             )
@@ -1980,7 +2141,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&state);
         StateStore::open(&state).unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let mut hub = test_hub(&files);
         assert!(hub.open_store());
         let writer = rusqlite::Connection::open(state.join("namedrop.sqlite3")).unwrap();
@@ -2070,7 +2231,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let mut hub = test_hub(&files);
         let (frames, inbox) = sync_channel(8);
         hub.handle(HubCommand::Subscribe {
@@ -2135,7 +2296,7 @@ mod tests {
                 .map(|_| ())
             })
             .unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let mut hub = test_hub(&files);
         let (frames, inbox) = sync_channel(8);
         hub.handle(HubCommand::Subscribe {
@@ -2192,7 +2353,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let mut hub = test_hub(&files);
         let key = SpaceKey::of(&namespace);
         let (frames, legacy) = sync_channel(8);
@@ -2277,7 +2438,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let files = ServerFiles::at(&state).unwrap();
+        let files = RunningServerFiles::at(&state).unwrap();
         let mut hub = test_hub(&files);
         let key = SpaceKey::of(&namespace);
         let (frames, legacy) = sync_channel(8);
@@ -2380,27 +2541,65 @@ mod tests {
             subagent_presence(&parent, &bindings, &native),
             ParentPresence::Unknown
         );
-        native.insert(
-            ("socket".into(), "space".into()),
-            native_subagent_panes(
-                r#"{"result":{"panes":[{"pane_id":"pane","agent_session":null}]}}"#,
-            ),
-        );
+        // What Herdr's `pane list` says of the pane's session: `null`, a
+        // value, or nothing at all.
+        let listed = |session: Option<Option<&str>>| {
+            native_subagent_panes(Ok(Survey {
+                spaces: vec![SpaceView {
+                    id: crate::SpaceId::new("space"),
+                    label: None,
+                    number: None,
+                    checkout: None,
+                    worktree: None,
+                    panes: vec![PaneFacts {
+                        id: crate::mux::PaneId::new("pane"),
+                        terminal: crate::mux::TerminalId::new("terminal"),
+                        tab: crate::mux::TabId::new("tab"),
+                        space: crate::SpaceId::new("space"),
+                        cwd: None,
+                        title: None,
+                        agent: session.flatten().map(|session| crate::mux::AgentIdentity {
+                            kind: crate::mux::AgentKind::Unreported,
+                            label: None,
+                            session: crate::mux::SessionClaim::Reported(
+                                crate::AgentSessionId::new(session),
+                            ),
+                        }),
+                        state: None,
+                        idle_label: None,
+                        viewport_rows: None,
+                        reports_session: session.is_some(),
+                    }],
+                }],
+            }))
+        };
+        native.insert(("socket".into(), "space".into()), listed(Some(None)));
         assert_eq!(
             subagent_presence(&parent, &bindings, &native),
             ParentPresence::Absent
         );
+        native.insert(("socket".into(), "space".into()), listed(None));
+        assert_eq!(
+            subagent_presence(&parent, &bindings, &native),
+            ParentPresence::Unknown
+        );
+        native.insert(("socket".into(), "space".into()), listed(Some(Some(""))));
+        assert_eq!(
+            subagent_presence(&parent, &bindings, &native),
+            ParentPresence::Unknown
+        );
         native.insert(
             ("socket".into(), "space".into()),
-            native_subagent_panes(
-                r#"{"result":{"panes":[{"pane_id":"pane","agent_session":{"value":"session"}}]}}"#,
-            ),
+            listed(Some(Some("session"))),
         );
         assert_eq!(
             subagent_presence(&parent, &bindings, &native),
             ParentPresence::Present
         );
-        native.insert(("socket".into(), "space".into()), native_subagent_panes(r#"{"result":{"panes":[{"pane_id":"pane","agent_session":{"value":"new-session"}}]}}"#));
+        native.insert(
+            ("socket".into(), "space".into()),
+            listed(Some(Some("new-session"))),
+        );
         assert_eq!(
             subagent_presence(&parent, &bindings, &native),
             ParentPresence::Absent
@@ -2410,7 +2609,7 @@ mod tests {
             subagent_presence(&parent, &bindings, &native),
             ParentPresence::Absent
         );
-        assert!(native_subagent_panes(r#"{"result":{"panes":[{}]}}"#).is_none());
+        assert!(native_subagent_panes(Err(MuxError::Protocol("missing field".into()))).is_none());
     }
 
     #[test]

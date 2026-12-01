@@ -1,7 +1,14 @@
 use super::hub::{Frame, HubCommand, SpaceEvent, Subscription};
-use super::server_files::{ServerFiles, Token, UiSource, open_directory};
+#[cfg(test)]
+use super::server_files::ServerFiles;
+use super::server_files::{RunningServerFiles, Token, UiSource, open_directory};
 use super::snapshot::{self, SpaceKey};
-use crate::{HerdrCommandExecutor, ProcessHerdr, StateStore, store::dashboard::ScreenPane};
+use crate::{
+    StateStore,
+    locator::Locator,
+    mux::{Budget, Gone, MuxConnector, MuxError, ScreenRequest, Style, Wrap},
+    store::dashboard::ScreenPane,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,7 +22,6 @@ use std::{
         unix::fs::MetadataExt,
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -70,8 +76,10 @@ const HASHED_ASSET_HEADERS: &str = concat!(
 const MAX_IMAGE_UPLOADS: usize = super::images::MAX_PER_MESSAGE;
 
 pub(crate) struct Front {
+    /// Every multiplexer read the HTTP threads make connects through this.
+    pub mux: Arc<dyn MuxConnector>,
     pub port: u16,
-    pub files: ServerFiles,
+    pub files: RunningServerFiles,
     pub token: Token,
     pub session: Token,
     pub instance: String,
@@ -207,7 +215,7 @@ impl ScreenReads {
             .map_err(|_| Status::Unavailable)
     }
 
-    fn read(&self, target: ScreenTarget) -> ScreenResult {
+    fn read(&self, mux: &dyn MuxConnector, target: ScreenTarget) -> ScreenResult {
         let (flight, leader) = {
             let mut flights = self.flights.lock().map_err(|_| Status::Unavailable)?;
             match flights.get(&target) {
@@ -226,7 +234,7 @@ impl ScreenReads {
                 flight: &flight,
                 pending: true,
             };
-            let result = read_screen(&target);
+            let result = read_screen(mux, &target);
             completion.publish(result.clone());
             result
         } else {
@@ -302,37 +310,24 @@ fn resolve_screen(
     }
 }
 
-fn read_screen(target: &ScreenTarget) -> ScreenResult {
-    let output = ProcessHerdr::default()
-        .with_socket(Some(target.socket.clone()))
-        .execute_bounded(
-            &[
-                "pane",
-                "read",
-                &target.pane,
-                "--source",
-                "recent-unwrapped",
-                "--lines",
-                "200",
-            ],
-            Duration::from_secs(3),
-            &AtomicBool::new(false),
-            1024 * 1024,
-        )
-        .map_err(|error| {
-            if serde_json::from_str::<serde_json::Value>(&error)
-                .ok()
-                .is_some_and(|value| {
-                    value.pointer("/error/code").and_then(|code| code.as_str())
-                        == Some("pane_not_found")
-                })
-            {
-                Status::Gone
-            } else {
-                Status::Unavailable
-            }
+fn read_screen(mux: &dyn MuxConnector, target: &ScreenTarget) -> ScreenResult {
+    let budget = Budget {
+        timeout: Duration::from_secs(3),
+        max_output_bytes: 1024 * 1024,
+    };
+    let request = ScreenRequest {
+        lines: 200,
+        wrap: Wrap::Joined,
+        style: Style::Plain,
+    };
+    let output = mux
+        .connect(&target.socket, budget, Arc::default())
+        .and_then(|herdr| herdr.screen(&crate::mux::PaneId::new(&target.pane), request))
+        .map_err(|error| match error {
+            MuxError::Gone(Gone::Pane, _) => Status::Gone,
+            _ => Status::Unavailable,
         })?;
-    let clean = strip_terminal_sequences(&output.stdout);
+    let clean = strip_terminal_sequences(&output.text);
     let safe = snapshot::SafeText::from_untrusted(&clean, usize::MAX).text;
     Ok(newest_screen_text(&safe).into())
 }
@@ -458,8 +453,13 @@ pub(super) enum Status {
     Forbidden,
     NotFound,
     Gone,
+    /// Another owner holds the pane's input, so nothing was typed.
+    Busy,
     MethodNotAllowed,
     Unavailable,
+    /// A 503 whose only cause is SQLite busy. It comes before the send, so
+    /// the request sent nothing to the pane.
+    StoreBusy,
     PayloadTooLarge,
     UnsupportedMedia,
     TooManyRequests,
@@ -477,8 +477,9 @@ impl Status {
             Self::Forbidden => "403 Forbidden",
             Self::NotFound => "404 Not Found",
             Self::Gone => "410 Gone",
+            Self::Busy => "409 Conflict",
             Self::MethodNotAllowed => "405 Method Not Allowed",
-            Self::Unavailable => "503 Service Unavailable",
+            Self::Unavailable | Self::StoreBusy => "503 Service Unavailable",
         }
     }
 
@@ -495,8 +496,10 @@ impl Status {
             Self::Forbidden => "Forbidden.\n",
             Self::NotFound => "Not found.\n",
             Self::Gone => "This participant's pane is no longer available.\n",
+            Self::Busy => "Namedrop is typing into this pane right now, so nothing was sent.\n",
             Self::MethodNotAllowed => "Method not allowed.\n",
             Self::Unavailable => "History is temporarily unavailable.\n",
+            Self::StoreBusy => "Namedrop's state is busy, so nothing was sent.\n",
         }
     }
 }
@@ -1453,11 +1456,16 @@ fn serve_connection(
                             live_spaces
                                 .entry(peer.space_key.clone())
                                 .or_insert_with(|| {
-                                    let herdr = ProcessHerdr::default().with_socket(Some(
-                                        peer.namespace.session_socket_id.clone(),
-                                    ));
+                                    let herdr = front
+                                        .mux
+                                        .connect(
+                                            &peer.namespace.session_socket_id,
+                                            Budget::ADAPTER_DEFAULT,
+                                            Arc::default(),
+                                        )
+                                        .ok()?;
                                     crate::discover_worktree_for_workspace(
-                                        &herdr,
+                                        &*herdr,
                                         peer.namespace.space_id.as_str(),
                                     )
                                     .ok()
@@ -1482,10 +1490,7 @@ fn serve_connection(
                                 {
                                     peer.runtime = runtime.as_str().to_owned();
                                 }
-                                peer.presence = if matches!(
-                                    pane.agent_status.as_deref(),
-                                    Some("idle" | "done")
-                                ) {
+                                peer.presence = if pane.accepts_prompt() {
                                     "idle"
                                 } else {
                                     "working"
@@ -1635,7 +1640,7 @@ fn serve_connection(
                         receipt.to_string().as_bytes(),
                     );
                     drop(admitted);
-                    super::channel_service::drain(front.files.state(), &namespace);
+                    super::channel_service::drain(front.files.state(), &*front.mux, &namespace);
                     response
                 }
                 Err(error) => {
@@ -1743,6 +1748,7 @@ fn serve_connection(
                     drop(admitted);
                     committed.respond(
                         front.files.state(),
+                        &*front.mux,
                         completion,
                         |receipt| {
                             respond(
@@ -1753,7 +1759,9 @@ fn serve_connection(
                                 receipt.to_string().as_bytes(),
                             )
                         },
-                        |namespace| super::channel_service::drain(front.files.state(), namespace),
+                        |namespace| {
+                            super::channel_service::drain(front.files.state(), &*front.mux, namespace)
+                        },
                     )
                 }
                 Err(super::thread_controls::ControlError::NotFound) => {
@@ -1797,6 +1805,7 @@ fn serve_connection(
         }
         Ok(Route::Skills { key, address_id }) => {
             match skills_api::read(
+                &*front.mux,
                 history_store,
                 front.files.state(),
                 &key,
@@ -1831,7 +1840,7 @@ fn serve_connection(
                     let mut guard = history_store.lock().map_err(|_| Status::Unavailable)?;
                     resolve_screen(&mut guard, front.files.state(), &key, &address_id)?
                 };
-                screens.read(target)
+                screens.read(&*front.mux, target)
             })();
             match result {
                 Ok(text) => respond(
@@ -2068,7 +2077,13 @@ fn send_direct_post(
     let Some(namespace) = namespace else {
         return respond_status(writer, Status::NotFound);
     };
-    let herdr = ProcessHerdr::default().with_socket(Some(namespace.session_socket_id.clone()));
+    let Ok(herdr) = front.mux.connect(
+        &namespace.session_socket_id,
+        Budget::ADAPTER_DEFAULT,
+        Arc::default(),
+    ) else {
+        return respond_status(writer, Status::Unavailable);
+    };
     let ids = crate::ProcessIds::default();
     let runtime = crate::LifecycleRuntime {
         state_directory: front.files.state(),
@@ -2078,7 +2093,7 @@ fn send_direct_post(
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,
         session_socket_id: &namespace.session_socket_id,
-        herdr: &herdr,
+        mux: &herdr,
         clock: &crate::SystemClock,
         ids: &ids,
     };
@@ -2148,8 +2163,13 @@ fn send_operator_post(
     let Some(namespace) = namespace else {
         return respond_status(writer, Status::NotFound);
     };
-    let herdr =
-        crate::ProcessHerdr::default().with_socket(Some(namespace.session_socket_id.clone()));
+    let Ok(herdr) = front.mux.connect(
+        &namespace.session_socket_id,
+        Budget::ADAPTER_DEFAULT,
+        Arc::default(),
+    ) else {
+        return respond_status(writer, Status::Unavailable);
+    };
     let ids = crate::ProcessIds::default();
     let runtime = crate::LifecycleRuntime {
         state_directory: front.files.state(),
@@ -2159,7 +2179,7 @@ fn send_operator_post(
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,
         session_socket_id: &namespace.session_socket_id,
-        herdr: &herdr,
+        mux: &herdr,
         clock: &crate::SystemClock,
         ids: &ids,
     };
@@ -2251,8 +2271,13 @@ fn send_coordination_review(
         }
     };
     let namespace = &draft.namespace;
-    let herdr =
-        crate::ProcessHerdr::default().with_socket(Some(namespace.session_socket_id.clone()));
+    let Ok(herdr) = front.mux.connect(
+        &namespace.session_socket_id,
+        Budget::ADAPTER_DEFAULT,
+        Arc::default(),
+    ) else {
+        return respond_status(writer, Status::Unavailable);
+    };
     let ids = crate::ProcessIds::default();
     let runtime = crate::LifecycleRuntime {
         state_directory: front.files.state(),
@@ -2262,7 +2287,7 @@ fn send_coordination_review(
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,
         session_socket_id: &namespace.session_socket_id,
-        herdr: &herdr,
+        mux: &herdr,
         clock: &crate::SystemClock,
         ids: &ids,
     };
@@ -2321,8 +2346,6 @@ pub(super) fn wake_mailboxes_after_send(
     namespace: &crate::StateNamespace,
     receipt: &serde_json::Value,
 ) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
-
     let pending = crate::drain_reports(receipt)
         .filter(|(_, report)| report.needs_mailbox_worker())
         .map(|(workspace, _)| workspace)
@@ -2347,18 +2370,17 @@ pub(super) fn wake_mailboxes_after_send(
                 .then_some(copy.space)
         }));
     }
+    let endpoint = crate::mux::Endpoint::parse(&namespace.session_socket_id);
     for space in spaces {
-        let mut child = Command::new(crate::runtime_executable()?)
+        let mut command = crate::daemon::command(
+            &crate::runtime_executable()?,
+            crate::daemon::Scope::Space(&endpoint, &space),
+            crate::daemon::Starter::Caller,
+        );
+        Locator::StateDir.pass(&mut command, crate::locator::Name::of(endpoint.kind), state);
+        let mut child = command
             .args(["hook", "mailbox-wake", "--state-directory"])
             .arg(state)
-            .env("HERDR_PLUGIN_STATE_DIR", state)
-            .env("HERDR_SOCKET_PATH", &namespace.session_socket_id)
-            .env("HERDR_WORKSPACE_ID", space.as_str())
-            .env_remove("HERDR_PANE_ID")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
             .spawn()
             .map_err(|error| error.to_string())?;
         thread::spawn(move || {
@@ -2968,7 +2990,14 @@ mod screen_regression_tests {
         let follower = {
             let reads = reads.clone();
             let target = target.clone();
-            thread::spawn(move || sender.send(reads.read(target)).unwrap())
+            thread::spawn(move || {
+                sender
+                    .send(reads.read(
+                        &crate::mux::Connector::new(std::path::Path::new("")),
+                        target,
+                    ))
+                    .unwrap()
+            })
         };
         let outcome = receiver.recv_timeout(Duration::from_secs(5));
         let elapsed = started.elapsed();

@@ -1,8 +1,17 @@
+#![cfg(feature = "test-support")]
+
+#[path = "support/binary.rs"]
+mod binary;
+
 #[path = "support/cleanup.rs"]
 mod cleanup;
 #[path = "support/executable.rs"]
 mod executable;
 
+use namedrop::mux::{
+    Effect, InputOutcome, MuxError,
+    fake::{EVERY_LISTING, FakeMux, StrictSpace, Takes},
+};
 use namedrop::*;
 use serde_json::{Value, json};
 use std::{
@@ -29,6 +38,8 @@ struct Fixture {
     home: PathBuf,
     claude: PathBuf,
     ids: Ids,
+    /// Last, so it judges the world after `Drop` removed the fixture.
+    host: StrictSpace,
 }
 impl Fixture {
     fn new() -> Self {
@@ -62,13 +73,14 @@ print(json.dumps({'result':result}))
             home,
             claude,
             ids: Ids(AtomicU64::new(0)),
+            host: host(),
         }
     }
     fn settings(&self) -> PathBuf {
         self.claude.join("settings.json")
     }
     fn command_for(&self, workspace: &str) -> std::process::Command {
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_namedrop"));
+        let mut command = crate::binary::namedrop();
         command
             .args([
                 "--plugin-state",
@@ -107,19 +119,20 @@ print(json.dumps({'result':result}))
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         serde_json::from_value(report["data"].clone()).unwrap_or_else(|_| panic!("{output:?}"))
     }
-    fn runtime(&self) -> LifecycleRuntime<'_, Host, Time, Ids> {
+    fn runtime(&self) -> LifecycleRuntime<'_, mux::fake::FakeMux, Time, Ids> {
         LifecycleRuntime {
             state_directory: &self.root,
             home_directory: Some(&self.home),
             agent_config: namedrop::AgentConfigDirectories {
                 claude: Some(&self.claude),
                 codex: None,
+                config: None,
             },
             cwd: Path::new("/repo"),
             workspace_id: None,
             current_pane_id: Some("pane-1"),
             session_socket_id: "socket-a",
-            herdr: &Host,
+            mux: &self.host,
             clock: &Time,
             ids: &self.ids,
         }
@@ -134,7 +147,7 @@ print(json.dumps({'result':result}))
         serde_json::from_slice(&fs::read(self.settings()).unwrap()).unwrap()
     }
     fn expected(&self) -> Vec<Value> {
-        self.expected_for(Path::new(env!("CARGO_BIN_EXE_namedrop")))
+        self.expected_for(Path::new(crate::binary::namedrop_path()))
     }
     fn expected_for(&self, executable: &Path) -> Vec<Value> {
         [
@@ -183,7 +196,7 @@ print(json.dumps({'result':result}))
         ))
     }
     fn bootstrap_rule(&self) -> Value {
-        self.bootstrap_rule_for(Path::new(env!("CARGO_BIN_EXE_namedrop")))
+        self.bootstrap_rule_for(Path::new(crate::binary::namedrop_path()))
     }
 }
 impl Drop for Fixture {
@@ -191,26 +204,38 @@ impl Drop for Fixture {
         cleanup::remove_fixture(&self.root).unwrap();
     }
 }
-struct Host;
-impl HerdrCommandExecutor for Host {
-    fn execute(&self, args: &[&str]) -> Result<HerdrCommandOutput, String> {
-        let stdout = match args {
-            ["workspace", "list"] => {
-                json!({"result":{"workspaces":[{"workspace_id":"workspace-1"}]}})
-            }
-            ["worktree", "list", ..] => {
-                json!({"result":{"worktrees":[{"path":"/repo", "open_workspace_id":"workspace-1"}]}})
-            }
-            ["pane", "list", ..] => {
-                json!({"result":{"panes":[{"pane_id":"pane-1", "terminal_id":"terminal-1", "tab_id":"tab-1", "workspace_id":"workspace-1", "agent":"claude", "agent_session":{"value":"session-1"}, "agent_status":"idle"}]}})
-            }
-            ["pane", "report-metadata", ..] | ["agent", "prompt", ..] => json!({}),
-            _ => return Err(format!("unexpected command: {args:?}")),
-        };
-        Ok(HerdrCommandOutput {
-            stdout: stdout.to_string(),
-        })
-    }
+/// Every listing of `workspace-1`, which holds `/repo` and one idle Claude
+/// pane, `pane-1`. It takes any prompt, which it answers `Delivered`
+/// whatever the pane's state, and any `pane report-metadata`, as the old
+/// fake did. The old fake failed `server reload-config` and the tour's
+/// `plugin pane open`, which activation moves past, so both are taken and
+/// fail.
+fn host() -> StrictSpace {
+    let mux = FakeMux::world()
+        .endpoint("socket-a")
+        .space("workspace-1")
+        .checkout("/repo")
+        .unstamped()
+        .pane("pane-1")
+        .terminal("terminal-1")
+        .tab("tab-1")
+        .claude()
+        .session("session-1")
+        .idle()
+        .build();
+    mux.answer("pane-1", InputOutcome::Delivered);
+    mux.on_apply(|_, effect| match effect {
+        Effect::ReloadKeybindings => Err(MuxError::Unavailable(
+            r#"unexpected command: ["server", "reload-config"]"#.to_owned(),
+        )),
+        Effect::OpenPopup(_) => Err(MuxError::Unavailable(
+            r#"unexpected command: ["plugin", "pane", "open", ..]"#.to_owned(),
+        )),
+        _ => Ok(()),
+    });
+    let takes = Takes::prompts_and_metadata()
+        .effect(|effect| matches!(effect, Effect::ReloadKeybindings | Effect::OpenPopup(_)));
+    StrictSpace::new(mux, EVERY_LISTING, takes)
 }
 struct Time;
 impl Clock for Time {
@@ -282,7 +307,7 @@ fn reactivation_is_idempotent_and_deactivation_keeps_identical_user_rules() {
     install_integration_package(
         &f.home,
         AgentRuntime::ClaudeCode,
-        &fs::canonicalize(env!("CARGO_BIN_EXE_namedrop")).unwrap(),
+        &fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
         &f.root,
     )
     .unwrap();
@@ -388,7 +413,7 @@ fn doctor_reports_missing_claude_rules_with_activation_repair_without_writing() 
     let issue = report
         .issues
         .iter()
-        .find(|issue| issue.explanation.contains("settings.json"))
+        .find(|issue| issue.code != "ND-MODEL-002" && issue.explanation.contains("settings.json"))
         .expect("doctor must diagnose missing Claude rules");
     let serialized = serde_json::to_value(issue).unwrap();
     assert_eq!(serialized["repair"]["operation"], "activate");
@@ -396,7 +421,7 @@ fn doctor_reports_missing_claude_rules_with_activation_repair_without_writing() 
     assert_eq!(
         serialized["repair"]["command"],
         json!([
-            fs::canonicalize(env!("CARGO_BIN_EXE_namedrop")).unwrap(),
+            fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
             "--plugin-state",
             f.root,
             "activate",
@@ -475,6 +500,249 @@ fn settings_symlinks_and_invalid_ownership_are_refused_untouched() {
     .unwrap();
     f.activate();
     assert_eq!(fs::read_to_string(f.settings()).unwrap(), "{}\n");
+}
+
+/// A Claude Code account whose directory links its settings, or is itself a
+/// link, into the default account's `~/.claude`.
+#[test]
+fn settings_linked_inside_home_are_written_through_and_the_link_is_kept() {
+    for linked_directory in [false, true] {
+        let mut f = Fixture::new();
+        let real = f.home.join(".claude/settings.json");
+        fs::write(&real, json!({"permissions":{"allow":["Read"]}}).to_string()).unwrap();
+        let link = if linked_directory {
+            f.claude = f.home.join("linked-account");
+            std::os::unix::fs::symlink(f.home.join(".claude"), &f.claude).unwrap();
+            f.claude.clone()
+        } else {
+            f.claude = f.home.join(".config/accounts/personal");
+            fs::create_dir_all(&f.claude).unwrap();
+            std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+            f.settings()
+        };
+        let link_target = fs::read_link(&link).unwrap();
+        let result = f.activate();
+        let permissions = &result["integration_packages"]["claude-code"]["permissions"];
+        assert_eq!(permissions["current"], true, "{linked_directory}: {result}");
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            link_target,
+            "{linked_directory}"
+        );
+        let written: Value = serde_json::from_str(&fs::read_to_string(&real).unwrap()).unwrap();
+        let allow = written["permissions"]["allow"].as_array().unwrap();
+        assert_eq!(allow[0], "Read", "{linked_directory}");
+        assert_eq!(&allow[1..], f.expected(), "{linked_directory}");
+        assert!(
+            !f.doctor()
+                .issues
+                .iter()
+                .any(|issue| issue.code != "ND-MODEL-002"
+                    && issue.explanation.contains("settings.json")),
+            "{linked_directory}"
+        );
+        f.deactivate();
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            link_target,
+            "{linked_directory}"
+        );
+        assert_eq!(f.read()["permissions"]["allow"], json!(["Read"]));
+    }
+}
+
+/// The rules were written to a real `settings.json`, which was then moved
+/// into `~/.claude` and replaced by a link to it.
+#[test]
+fn a_settings_file_replaced_by_a_link_after_activation_is_refreshed_through_it() {
+    let mut f = Fixture::new();
+    f.claude = f.home.join(".config/accounts/personal");
+    fs::create_dir_all(&f.claude).unwrap();
+    fs::write(
+        f.settings(),
+        json!({"permissions":{"allow":["Read"]}}).to_string(),
+    )
+    .unwrap();
+    f.activate();
+    let real = f.home.join(".claude/settings.json");
+    fs::rename(f.settings(), &real).unwrap();
+    std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+    let result = f.activate();
+    let permissions = &result["integration_packages"]["claude-code"]["permissions"];
+    assert_eq!(permissions["current"], true, "{result}");
+    assert!(fs::symlink_metadata(f.settings()).unwrap().is_symlink());
+    let mut expected = vec![json!("Read")];
+    expected.extend(f.expected());
+    assert_eq!(f.read()["permissions"]["allow"], json!(expected));
+    f.deactivate();
+    assert_eq!(f.read()["permissions"]["allow"], json!(["Read"]));
+    assert!(fs::symlink_metadata(f.settings()).unwrap().is_symlink());
+}
+
+/// Deactivation, with no activation in between, after the recorded file
+/// was moved into `~/.claude` and replaced by a link to it.
+#[test]
+fn deactivation_removes_rules_through_a_link_that_replaced_the_recorded_file() {
+    let mut f = Fixture::new();
+    f.claude = f.home.join(".config/accounts/personal");
+    fs::create_dir_all(&f.claude).unwrap();
+    fs::write(
+        f.settings(),
+        json!({"permissions":{"allow":["Read"]}}).to_string(),
+    )
+    .unwrap();
+    f.activate();
+    let real = f.home.join(".claude/settings.json");
+    fs::rename(f.settings(), &real).unwrap();
+    std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+    let report = f.run_for("workspace-1", "deactivate", json!({}));
+    assert_eq!(report["claude_permissions"]["removed"], true, "{report}");
+    assert_eq!(f.read()["permissions"]["allow"], json!(["Read"]));
+    assert!(fs::symlink_metadata(f.settings()).unwrap().is_symlink());
+}
+
+/// `HOME` is itself reached through a link, as a macOS temporary directory
+/// is through `/var`, and two Claude Code accounts share one state: one reads
+/// `~/.claude` directly, the other links its settings there.
+#[test]
+fn a_direct_and_a_linked_account_through_a_linked_home_share_one_file() {
+    for linked_first in [false, true] {
+        let mut f = Fixture::new();
+        let linked_home = f.root.join("linked-home");
+        std::os::unix::fs::symlink(&f.home, &linked_home).unwrap();
+        f.home = linked_home;
+        let direct = f.home.join(".claude");
+        let personal = f.home.join(".config/accounts/personal");
+        fs::create_dir_all(&personal).unwrap();
+        fs::write(
+            direct.join("settings.json"),
+            json!({"permissions":{"allow":["Read"]}}).to_string(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(direct.join("settings.json"), personal.join("settings.json"))
+            .unwrap();
+        let order = if linked_first {
+            [personal.clone(), direct.clone()]
+        } else {
+            [direct.clone(), personal.clone()]
+        };
+        for account in order {
+            f.claude = account;
+            let result = f.activate();
+            let permissions = &result["integration_packages"]["claude-code"]["permissions"];
+            assert_eq!(permissions["current"], true, "{linked_first}: {result}");
+            assert!(
+                !f.doctor()
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code != "ND-MODEL-002"
+                        && issue.explanation.contains("settings.json")),
+                "{linked_first}"
+            );
+        }
+        let mut expected = vec![json!("Read")];
+        expected.extend(f.expected());
+        assert_eq!(
+            f.read()["permissions"]["allow"],
+            json!(expected),
+            "{linked_first}"
+        );
+        f.deactivate();
+        assert_eq!(
+            f.read()["permissions"]["allow"],
+            json!(["Read"]),
+            "{linked_first}"
+        );
+        assert!(
+            fs::symlink_metadata(personal.join("settings.json"))
+                .unwrap()
+                .is_symlink()
+        );
+    }
+}
+
+/// A record written before settings paths were resolved names the file
+/// through a `HOME` that is itself a link. Doctor and activation still take
+/// it for the same file.
+#[test]
+fn a_record_that_names_the_file_through_a_linked_home_still_matches() {
+    let mut f = Fixture::new();
+    let linked_home = f.root.join("linked-home");
+    std::os::unix::fs::symlink(&f.home, &linked_home).unwrap();
+    f.home = linked_home;
+    f.claude = f.home.join(".claude");
+    fs::write(
+        f.settings(),
+        json!({"permissions":{"allow":["Read"]}}).to_string(),
+    )
+    .unwrap();
+    f.activate();
+    let record_path = f.root.join("claude-permissions.json");
+    let mut record: Value =
+        serde_json::from_str(&fs::read_to_string(&record_path).unwrap()).unwrap();
+    assert_ne!(record["settings_path"], json!(f.settings()), "{record}");
+    record["settings_path"] = json!(f.settings());
+    fs::write(&record_path, record.to_string()).unwrap();
+    assert!(
+        !f.doctor().issues.iter().any(
+            |issue| issue.code != "ND-MODEL-002" && issue.explanation.contains("settings.json")
+        ),
+        "Doctor must take the recorded path for the same file"
+    );
+    let result = f.activate();
+    let permissions = &result["integration_packages"]["claude-code"]["permissions"];
+    assert_eq!(permissions["current"], true, "{result}");
+    let mut expected = vec![json!("Read")];
+    expected.extend(f.expected());
+    assert_eq!(f.read()["permissions"]["allow"], json!(expected));
+}
+
+#[test]
+fn settings_links_outside_home_dangling_or_to_a_directory_are_refused_untouched() {
+    for case in ["directory outside HOME", "dangling", "to a directory"] {
+        let mut f = Fixture::new();
+        let link = match case {
+            "directory outside HOME" => {
+                let outside = f.root.join("outside");
+                fs::create_dir(&outside).unwrap();
+                fs::write(outside.join("settings.json"), "{}\n").unwrap();
+                f.claude = f.home.join("linked-account");
+                std::os::unix::fs::symlink(&outside, &f.claude).unwrap();
+                f.claude.clone()
+            }
+            "dangling" => {
+                std::os::unix::fs::symlink(f.home.join(".claude/missing.json"), f.settings())
+                    .unwrap();
+                f.settings()
+            }
+            _ => {
+                fs::create_dir(f.home.join(".claude/a-directory")).unwrap();
+                std::os::unix::fs::symlink(f.home.join(".claude/a-directory"), f.settings())
+                    .unwrap();
+                f.settings()
+            }
+        };
+        let link_target = fs::read_link(&link).unwrap();
+        let result = f.activate();
+        assert_eq!(result["activated"], true, "{case}");
+        let permissions = &result["integration_packages"]["claude-code"]["permissions"];
+        assert_eq!(permissions["current"], false, "{case}: {result}");
+        assert_eq!(fs::read_link(&link).unwrap(), link_target, "{case}");
+        match case {
+            "directory outside HOME" => assert_eq!(
+                fs::read_to_string(f.root.join("outside/settings.json")).unwrap(),
+                "{}\n"
+            ),
+            "dangling" => assert!(!f.home.join(".claude/missing.json").exists()),
+            _ => assert_eq!(
+                fs::read_dir(f.home.join(".claude/a-directory"))
+                    .unwrap()
+                    .count(),
+                0
+            ),
+        }
+        assert_permission_fallback(&f, &result);
+    }
 }
 
 #[test]
@@ -623,7 +891,7 @@ fn input_file_errors_never_echo_unknown_keys_or_values() {
             vec!["register"],
             vec!["handoff", "begin"],
         ] {
-            let output = std::process::Command::new(env!("CARGO_BIN_EXE_namedrop"))
+            let output = crate::binary::namedrop()
                 .args(["--plugin-state", f.root.to_str().unwrap()])
                 .args(command)
                 .args([
@@ -690,7 +958,7 @@ fn an_inherited_claude_config_directory_is_not_used_by_in_process_helpers() {
     let parent = f.root.join("parent-profile");
     fs::create_dir(&parent).unwrap();
     fs::write(parent.join("settings.json"), "{\"parent\":true}\n").unwrap();
-    let result = std::process::Command::new(std::env::current_exe().unwrap())
+    let result = crate::binary::command(std::env::current_exe().unwrap())
         .args([
             "--exact",
             "an_inherited_claude_config_directory_is_not_used_by_in_process_helpers",
@@ -869,7 +1137,7 @@ fn input_file_operational_errors_match_inline_errors() {
         .output()
         .unwrap();
     assert!(named.status.success(), "{named:?}");
-    let peer = std::process::Command::new(env!("CARGO_BIN_EXE_namedrop"))
+    let peer = crate::binary::namedrop()
         .args([
             "--plugin-state",
             f.root.to_str().unwrap(),
@@ -957,7 +1225,7 @@ fn assert_permission_fallback(f: &Fixture, activation: &Value) {
     let issue = report
         .issues
         .iter()
-        .find(|issue| issue.explanation.contains("settings.json"))
+        .find(|issue| issue.code != "ND-MODEL-002" && issue.explanation.contains("settings.json"))
         .unwrap();
     assert!(
         issue.explanation.contains("Claude agents will be prompted"),
@@ -1083,7 +1351,7 @@ fn registration_flags_override_every_inherited_transport_value() {
         .remove(0);
     let challenge =
         issue_registration_challenge(&address.id, AgentRuntime::ClaudeCode, &runtime).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_namedrop"))
+    let output = crate::binary::namedrop()
         .args(["--plugin-state", f.root.to_str().unwrap(), "register", "--herdr-socket", "socket-a", "--herdr-workspace", "workspace-1", "--herdr-pane", "pane-1", "--input-json", &json!({"runtime":"claude-code", "protocol_version":"collab/v1", "nonce":challenge.nonce, "capabilities":complete_capability_profile()}).to_string()])
         .env("HOME", &f.home).env("CLAUDE_CONFIG_DIR", &f.claude).env("CODEX_HOME", f.home.join(".codex"))
         .env("HERDR_BIN_PATH", f.root.join("herdr")).env("TEST_WORKSPACE", "workspace-1")

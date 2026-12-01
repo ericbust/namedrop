@@ -1,13 +1,22 @@
 //! Shared wiring and conflict-safe shortcut installation acceptance.
+
+#[path = "support/binary.rs"]
+mod binary;
+
 #[path = "support/cleanup.rs"]
 mod cleanup;
 
 use std::{
     fs,
-    path::PathBuf,
-    process::Command,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+/// A state directory no test creates. The synthetic probe requires
+/// `NAMEDROP_AGENT_STATUS_CLAUDE_BIN` for Claude Code, which then takes the
+/// place of every settings file, so it bills only the account that program
+/// selects.
+const STATE: &str = "/nonexistent/namedrop-test-state";
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[test]
@@ -36,10 +45,11 @@ mod popup_input;
 #[allow(dead_code)]
 fn with_runtime_options<T>(
     _options: &namedrop::cli::RuntimeOptions,
+    _inherited: &dyn namedrop::mux::home::Inherited,
     _action: impl FnOnce(
         &namedrop::LifecycleRuntime<
             '_,
-            namedrop::ProcessHerdr,
+            std::sync::Arc<dyn namedrop::mux::Mux>,
             namedrop::SystemClock,
             namedrop::ProcessIds,
         >,
@@ -166,8 +176,8 @@ struct Fixture(PathBuf);
 #[ignore = "requires explicit live acceptance and authenticated model usage"]
 fn live_origin_probe() {
     use namedrop::{
-        LifecycleRuntime, ProcessHerdr, ProcessIds, SystemClock, collect_agent_status,
-        discover_worktree_for_workspace, summarize_agent_status,
+        LifecycleRuntime, ProcessIds, SystemClock, collect_agent_status,
+        discover_worktree_for_workspace, mux, summarize_agent_status,
     };
     use serde_json::json;
     use std::{env, sync::atomic::AtomicBool, time::Instant};
@@ -178,14 +188,18 @@ fn live_origin_probe() {
     let state = PathBuf::from(env::var("HERDR_PLUGIN_STATE_DIR").expect("state required"));
     let home = env::var_os("HOME").map(PathBuf::from);
     let cwd = env::current_dir().unwrap();
-    let herdr = ProcessHerdr::default().with_socket(Some(socket.clone()));
+    let herdr = mux::herdr::connect(
+        Some(&socket),
+        mux::Budget::ADAPTER_DEFAULT,
+        Default::default(),
+    );
     let before = discover_worktree_for_workspace(&herdr, &workspace).unwrap();
     let origin = before
         .panes
         .iter()
         .find(|p| p.pane_id == pane_id)
         .expect("origin gone");
-    let session = origin.agent_session_id.as_ref().map(|id| id.as_str());
+    let session = origin.agent_session_id().map(|id| id.as_str());
     let clock = SystemClock;
     let ids = ProcessIds::default();
     let runtime = LifecycleRuntime {
@@ -196,14 +210,20 @@ fn live_origin_probe() {
         workspace_id: Some(&workspace),
         current_pane_id: Some(&pane_id),
         session_socket_id: &socket,
-        herdr: &herdr,
+        mux: &herdr,
         clock: &clock,
         ids: &ids,
     };
     let cancelled = AtomicBool::new(false);
     let started = Instant::now();
-    let mut snapshot =
-        collect_agent_status(&runtime, &origin.terminal_id, session, &cancelled).unwrap();
+    let mut snapshot = collect_agent_status(
+        &runtime,
+        &origin.terminal_id,
+        session,
+        env::var("HERDR_PANE_ID").ok().as_deref(),
+        &cancelled,
+    )
+    .unwrap();
     let facts_ms = started.elapsed().as_millis();
     if env::var("NAMEDROP_VERIFY_FACTS_ONLY").as_deref() == Ok("1") {
         assert_eq!(snapshot["handoffs_available"], true, "{snapshot}");
@@ -235,13 +255,13 @@ fn live_origin_probe() {
         wait["description"] = json!("Review the status popup before integration.");
     }
     let cold_started = Instant::now();
-    let cold = summarize_agent_status(&snapshot, &cancelled);
+    let cold = summarize_agent_status(&state, &snapshot, &cancelled);
     let cold_ms = cold_started.elapsed().as_millis();
     let mut warm_ms = None;
     let mut cache_reused = false;
     if let Ok(summary) = &cold {
         let warm_started = Instant::now();
-        let warm = summarize_agent_status(&snapshot, &cancelled).unwrap();
+        let warm = summarize_agent_status(&state, &snapshot, &cancelled).unwrap();
         warm_ms = Some(warm_started.elapsed().as_millis());
         cache_reused = &warm == summary;
     }
@@ -249,7 +269,7 @@ fn live_origin_probe() {
     let unchanged = after.panes.iter().any(|p| {
         p.pane_id == pane_id
             && p.terminal_id == origin.terminal_id
-            && p.agent_session_id == origin.agent_session_id
+            && p.agent_session_id() == origin.agent_session_id()
     });
     let observation = json!({
         "pane":pane_id,"host":snapshot["origin"]["host"],"facts_ms":facts_ms,
@@ -275,7 +295,7 @@ impl Fixture {
         Self(root)
     }
     fn install(&self) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_namedrop"))
+        crate::binary::namedrop()
             .args(["--json", "ui", "install-shortcuts", "--config"])
             .arg(self.0.join("config.toml"))
             .env("TMPDIR", &self.0)
@@ -409,6 +429,10 @@ fn synthetic_worker_reliability_probe() {
     assert_eq!(env::var("NAMEDROP_VERIFY_LIVE").as_deref(), Ok("1"));
     let host = env::var("NAMEDROP_VERIFY_HOST").unwrap();
     assert!(matches!(host.as_str(), "claude" | "codex"));
+    assert!(
+        host == "codex" || env::var_os("NAMEDROP_AGENT_STATUS_CLAUDE_BIN").is_some(),
+        "name the Claude Code program to run, and so its account, in NAMEDROP_AGENT_STATUS_CLAUDE_BIN"
+    );
     let dense = env::var("NAMEDROP_VERIFY_DENSE").as_deref() == Ok("1");
     let mut panes = Vec::new();
     for index in 0..4 {
@@ -428,13 +452,13 @@ fn synthetic_worker_reliability_probe() {
         "panes":panes,"waits":[],"handoffs_available":true,"warnings":[],"omitted_panes":0,"observed_at_ms":0});
     let cancel = AtomicBool::new(false);
     let start = Instant::now();
-    let result = summarize_agent_status(&snapshot, &cancel);
+    let result = summarize_agent_status(Path::new(STATE), &snapshot, &cancel);
     let elapsed_ms = start.elapsed().as_millis();
     let mut warm_ms = None;
     let mut reused = false;
     if let Ok(summary) = &result {
         let start = Instant::now();
-        let warm = summarize_agent_status(&snapshot, &cancel).unwrap();
+        let warm = summarize_agent_status(Path::new(STATE), &snapshot, &cancel).unwrap();
         warm_ms = Some(start.elapsed().as_millis());
         reused = warm == *summary;
     }

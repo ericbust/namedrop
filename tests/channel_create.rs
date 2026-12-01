@@ -1,3 +1,5 @@
+#[path = "support/binary.rs"]
+mod binary;
 #[path = "support/cleanup.rs"]
 mod cleanup;
 #[path = "support/delivered.rs"]
@@ -14,7 +16,7 @@ use std::{
     io::{Read, Write},
     net::{Shutdown, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -252,7 +254,7 @@ impl Server {
         executable::write_executable(&shim, FAKE_HERDR);
         let home = f.root.join("home");
         let stderr = fs::File::create(f.root.join("dashboard.stderr")).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_namedrop"))
+        let child = crate::binary::namedrop()
             .arg("--plugin-state")
             .arg(&f.state)
             .arg("dashboard-server")
@@ -471,6 +473,51 @@ fn every_new_channel_and_agent_request_needs_the_session_csrf_and_same_origin() 
         200
     );
     assert_eq!(server.folders("w9").status, 404);
+}
+
+/// Namedrop opens no Rex session or tab yet, so a Rex session refuses each
+/// form at once, in Rex's words, and nothing is created or typed anywhere.
+#[test]
+fn a_rex_session_refuses_new_channels_and_agents_before_reaching_a_multiplexer() {
+    let f = fixture();
+    let socket = "rex:/nonexistent-namedrop-rex.sock";
+    f.sql(&format!(
+        "INSERT INTO worktrees (session_socket_id, worktree_id, activated, paused, deactivated, created_at_ms)
+         VALUES ('{socket}', 'session:s1', 1, 0, 0, 0);"
+    ));
+    let server = Server::start(&f);
+    let key = SpaceKey::of(&StateNamespace::for_space(socket, "session:s1"))
+        .as_str()
+        .to_owned();
+    let get = |path: &str| server.request("GET", path, &[("Cookie", &server.cookie)], "");
+    let channel = "Channels can't create a channel in Rex yet. Start a Rex session, activate Namedrop in it, and it shows here as a channel.";
+    let agent = "Channels can't add an agent in Rex yet. Start the agent in a Rex pane, then name it there.";
+    for (what, response, sentence) in [
+        (
+            "new channel",
+            server.post_with(
+                &format!("/w/{key}/channels"),
+                &json!({"name": "Proto", "folder": f.root.join("home/project")}),
+                &[],
+            ),
+            channel,
+        ),
+        ("recent folders", get(&format!("/w/{key}/folders")), channel),
+        (
+            "add agent",
+            server.post_with(
+                &format!("/w/{key}/agents"),
+                &json!({"kind": "claude", "name": "coder"}),
+                &[],
+            ),
+            agent,
+        ),
+        ("agent folder", get(&format!("/w/{key}/folder")), agent),
+    ] {
+        assert_eq!(response.status, 501, "{what}: {}", response.body);
+        assert_eq!(response.error(), sentence, "{what}");
+    }
+    assert_eq!(creations(&f), Vec::<Vec<String>>::new());
 }
 
 #[test]
@@ -814,6 +861,80 @@ fn a_new_agent_gets_its_own_tab_its_name_and_only_the_plain_command() {
             .all(|call| call.len() == 4 && matches!(call[3].as_str(), "claude" | "codex")),
         "no request text reaches a command"
     );
+}
+
+/// With `claude_command` set, a new Claude Code agent starts that program,
+/// so it uses the account the program selects. A setting that cannot be
+/// used refuses before any tab opens, rather than typing `claude`.
+#[test]
+fn a_new_claude_agent_starts_the_program_claude_command_names() {
+    let f = fixture();
+    let server = Server::start(&f);
+    let settings = f
+        .root
+        .join("home/.config/herdr/plugins/config/namedrop/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let last_run = || {
+        calls(&f)
+            .into_iter()
+            .rev()
+            .find(|call| call[..2] == ["pane", "run"])
+            .map(|call| call[3].clone())
+    };
+    // An ordinary path is typed bare, which every shell runs; one that needs
+    // quoting is single-quoted, a quote inside it included.
+    let plain = f.root.join("bin/claude-launcher");
+    let quoted = f.root.join("bin dir/it's claude");
+    for (name, launcher, typed) in [
+        ("coder", &plain, plain.display().to_string()),
+        (
+            "reviewer",
+            &quoted,
+            format!(
+                "'{}'",
+                quoted.display().to_string().replace('\'', "'\"'\"'")
+            ),
+        ),
+    ] {
+        fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        executable::write_executable(launcher, "#!/bin/sh\n");
+        fs::write(&settings, json!({"claude_command": launcher}).to_string()).unwrap();
+        let response = server.add_agent(
+            "w1",
+            json!({"kind": "claude", "name": name, "persona": null}),
+        );
+        assert_eq!(response.status, 201, "{}", response.body);
+        assert_eq!(last_run(), Some(typed), "{name}");
+    }
+
+    // A setting that cannot be used, or a program a shell line cannot hold,
+    // refuses before any tab opens.
+    let tabbed = f.root.join("bin/claude\tlauncher");
+    executable::write_executable(&tabbed, "#!/bin/sh\n");
+    for (settings_text, reason) in [
+        (
+            r#"{"claude_command":"missing-launcher"}"#.to_owned(),
+            "claude_command missing-launcher is not on PATH",
+        ),
+        (
+            json!({"claude_command": tabbed}).to_string(),
+            "which a shell line cannot hold",
+        ),
+    ] {
+        fs::write(&settings, &settings_text).unwrap();
+        let before = creations(&f).len();
+        let response = server.add_agent(
+            "w1",
+            json!({"kind": "claude", "name": "other", "persona": null}),
+        );
+        assert_eq!(response.status, 409, "{settings_text}: {}", response.body);
+        assert!(
+            response.error().contains(reason),
+            "{settings_text}: {}",
+            response.body
+        );
+        assert_eq!(creations(&f).len(), before, "a refused agent opens no tab");
+    }
 }
 
 #[test]

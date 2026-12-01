@@ -4,8 +4,8 @@ pub(super) fn get(path: &str) -> Option<&'static [u8]> {
         "/assets/index-BKRdYyCQ.css" => {
             Some(include_bytes!("channels/assets/index-BKRdYyCQ.css").as_slice())
         }
-        "/assets/index-DM6-Dbhq.js" => {
-            Some(include_bytes!("channels/assets/index-DM6-Dbhq.js").as_slice())
+        "/assets/index-DLV9r10L.js" => {
+            Some(include_bytes!("channels/assets/index-DLV9r10L.js").as_slice())
         }
         "/diagram/abnfDiagram-S7VZAUFO-CZIyLsnL.js" => {
             Some(include_bytes!("channels/diagram/abnfDiagram-S7VZAUFO-CZIyLsnL.js").as_slice())

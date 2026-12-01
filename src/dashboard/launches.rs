@@ -1,12 +1,15 @@
 //! Agents Channels started, remembered in memory until their session connects
 //! or their pane goes away. Claude and Codex give no reliable signal on their
 //! first-run screens, so while one is remembered the space asks the person to
-//! look at its pane, and a session Herdr reports is connected by naming the
-//! pane again.
+//! look at its pane, and a session the multiplexer reports is connected by
+//! naming the pane again.
 use super::http::Front;
 use super::snapshot::{SpaceKey, StartedAgent, StartingAgent};
 use crate::store::dashboard::LiveMember;
-use crate::{HerdrCommandExecutor, LifecycleRuntime, ProcessHerdr, StateNamespace, StateStore};
+use crate::{
+    LifecycleRuntime, StateNamespace, StateStore,
+    mux::{Budget, Depth, MuxConnector, Scope},
+};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -39,7 +42,7 @@ pub(crate) struct Launch {
     pub pane_id: String,
     pub started_at_ms: i64,
     next_check_ms: i64,
-    /// The Herdr session the pane was last named for; one session gets one try.
+    /// The agent session the pane was last named for; one session gets one try.
     named_for: Option<String>,
 }
 
@@ -228,7 +231,7 @@ pub(crate) fn watch(front: Arc<Front>) {
 
 fn check(front: &Front, launch: &Launch) {
     let next = || {
-        observe(front.files.state(), launch)
+        observe(&*front.mux, front.files.state(), launch)
             .map(|observed| step(observed, launch.named_for.as_deref()))
     };
     match next() {
@@ -244,6 +247,7 @@ fn check(front: &Front, launch: &Launch) {
                 return;
             };
             let named = run_lifecycle(
+                &*front.mux,
                 front.files.state(),
                 &launch.namespace,
                 Some(&launch.pane_id),
@@ -259,8 +263,8 @@ fn check(front: &Front, launch: &Launch) {
     }
 }
 
-/// `None` when the state or Herdr can't be read this time.
-fn observe(state: &Path, launch: &Launch) -> Option<Observed> {
+/// `None` when the state or the multiplexer can't be read this time.
+fn observe(mux: &dyn MuxConnector, state: &Path, launch: &Launch) -> Option<Observed> {
     let mut store = StateStore::open_read_only(state).ok()??;
     store.set_busy_timeout(Duration::from_millis(100)).ok()?;
     let (space, alias) = store
@@ -298,35 +302,37 @@ fn observe(state: &Path, launch: &Launch) -> Option<Observed> {
         }
         LiveMember::Bound { .. } => {}
     }
-    let output = ProcessHerdr::default()
-        .with_socket(Some(launch.namespace.session_socket_id.clone()))
-        .execute(&[
-            "pane",
-            "list",
-            "--workspace",
-            launch.namespace.space_id.as_str(),
-        ])
+    let survey = mux
+        .connect(
+            &launch.namespace.session_socket_id,
+            Budget::ADAPTER_DEFAULT,
+            Arc::default(),
+        )
+        .and_then(|host| host.survey(Scope::PanesOf(&launch.namespace.space_id), Depth::Panes))
         .ok()?;
-    let panes: Value = serde_json::from_str(&output.stdout).ok()?;
-    let pane = panes["result"]["panes"]
-        .as_array()?
-        .iter()
-        .find(|pane| pane["pane_id"] == launch.pane_id.as_str());
+    let pane = survey
+        .spaces
+        .into_iter()
+        .flat_map(|space| space.panes)
+        .find(|pane| pane.id.as_str() == launch.pane_id);
     Some(match pane {
         None => Observed::PaneGone,
         Some(pane) => Observed::Pane {
-            session: pane["agent_session"]["value"]
-                .as_str()
-                .filter(|session| !session.is_empty())
-                .map(str::to_owned),
+            session: pane
+                .agent
+                .as_ref()
+                .and_then(|agent| crate::mux::resolve_session(&agent.session))
+                .map(|session| session.as_str().to_owned())
+                .filter(|session| !session.is_empty()),
             alias,
         },
     })
 }
 
 /// Runs a lifecycle operation in one space as the person would from a pane
-/// there, against that space's own Herdr socket.
+/// there, against that space's own multiplexer.
 pub(crate) fn run_lifecycle(
+    mux: &dyn MuxConnector,
     state: &Path,
     namespace: &StateNamespace,
     pane: Option<&str>,
@@ -334,7 +340,13 @@ pub(crate) fn run_lifecycle(
     input: Value,
 ) -> Result<Value, String> {
     let directories = crate::InheritedDirectories::from_environment();
-    let herdr = ProcessHerdr::default().with_socket(Some(namespace.session_socket_id.clone()));
+    let host = mux
+        .connect(
+            &namespace.session_socket_id,
+            Budget::ADAPTER_DEFAULT,
+            Arc::default(),
+        )
+        .map_err(|error| error.to_string())?;
     let ids = crate::ProcessIds::default();
     crate::execute_lifecycle_operation(
         operation,
@@ -347,7 +359,7 @@ pub(crate) fn run_lifecycle(
             workspace_id: Some(namespace.space_id.as_str()),
             current_pane_id: pane,
             session_socket_id: &namespace.session_socket_id,
-            herdr: &herdr,
+            mux: &host,
             clock: &crate::SystemClock,
             ids: &ids,
         },

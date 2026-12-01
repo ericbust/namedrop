@@ -4,17 +4,17 @@ pub(crate) mod channel_router;
 use crate::MAX_PERSONA_CHARS;
 use crate::runtime::stop_process_group;
 use serde_json::{Map, Value, json};
-#[cfg(target_os = "macos")]
-use std::path::Path;
 use std::{
     collections::HashMap,
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::{Read, Seek, SeekFrom, Write},
     os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
+        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
         Mutex, OnceLock,
@@ -135,6 +135,32 @@ fn truncate_chars(value: &str, limit: usize) -> String {
         out.push(character);
     }
     out
+}
+
+/// What a failed worker's error output says: its last line that starts with
+/// "error", as a CLI states why it stopped before a usage hint, else its last
+/// line, which a CLI prints after its warnings. A line too long to show keeps
+/// its start and its end, where the cause is.
+fn failure_detail(stderr: &str) -> String {
+    const LIMIT: usize = 200;
+    let lines: Vec<String> = stderr
+        .split(['\n', '\r'])
+        .map(sanitize_text)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let line = lines
+        .iter()
+        .rfind(|line| line.trim_start().to_ascii_lowercase().starts_with("error"))
+        .or_else(|| lines.last())
+        .cloned()
+        .unwrap_or_default();
+    let length = line.chars().count();
+    if length <= LIMIT {
+        return line;
+    }
+    let head = truncate_chars(&line, LIMIT / 2 - 1);
+    let tail: String = line.chars().skip(length - LIMIT / 2).collect();
+    format!("{head}…{tail}")
 }
 
 fn string_field(object: &Map<String, Value>, key: &str) -> Option<String> {
@@ -312,14 +338,100 @@ fn digest(input: &WorkerInput, model: &str) -> String {
     crate::lower_hex(&hasher.finalize())
 }
 
-/// Resolves the worker binary, allowing tests to substitute a fake CLI the same
-/// way `HERDR_BIN_PATH` substitutes the Herdr binary.
-fn claude_binary() -> String {
-    env::var("NAMEDROP_AGENT_STATUS_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_owned())
+/// Names a fake Claude Code for tests, as `HERDR_BIN_PATH` names a fake Herdr.
+const CLAUDE_OVERRIDE: &str = "NAMEDROP_AGENT_STATUS_CLAUDE_BIN";
+
+/// Where the program for Namedrop's own Claude Code calls comes from.
+pub(crate) enum ClaudeSource {
+    /// `NAMEDROP_AGENT_STATUS_CLAUDE_BIN`.
+    Override,
+    /// `claude_command` in this settings file.
+    Setting(PathBuf),
+    /// The default Claude Code executable.
+    Default,
 }
 
-fn codex_binary() -> String {
-    env::var("NAMEDROP_AGENT_STATUS_CODEX_BIN").unwrap_or_else(|_| "codex".to_owned())
+/// The program for Namedrop's own Claude Code calls:
+/// `NAMEDROP_AGENT_STATUS_CLAUDE_BIN`, else the `claude_command` setting,
+/// else `claude` on `PATH` or in the native install directory. An unusable
+/// override or unreadable setting is an error to avoid using another account.
+///
+/// `roots` locate the settings files: this process's own for a worker, and
+/// the runtime's for Doctor.
+pub(crate) fn claude_program(
+    state: &Path,
+    roots: &crate::update_check::ConfigRoots,
+) -> Result<(OsString, ClaudeSource), crate::update_check::SettingsFault> {
+    use crate::update_check::SettingsFault;
+    let fault = |path: Option<PathBuf>| move |reason: String| SettingsFault { path, reason };
+    if let Some(value) = env::var_os(CLAUDE_OVERRIDE) {
+        let value = value
+            .into_string()
+            .map_err(|_| format!("{CLAUDE_OVERRIDE} is not valid UTF-8"))
+            .map_err(fault(None))?;
+        return locate(CLAUDE_OVERRIDE, &value)
+            .map(|program| (program.into_os_string(), ClaudeSource::Override))
+            .map_err(fault(None));
+    }
+    let setting = crate::update_check::claude_command(state, roots)?;
+    match setting.command {
+        Some(command) => locate("claude_command", &command)
+            .map_err(fault(Some(setting.file.clone())))
+            .map(|program| {
+                (
+                    program.into_os_string(),
+                    ClaudeSource::Setting(setting.file),
+                )
+            }),
+        None => Ok((
+            default_model_program("claude", roots.absolute_home())
+                .map(PathBuf::into_os_string)
+                .unwrap_or_else(|| "claude".into()),
+            ClaudeSource::Default,
+        )),
+    }
+}
+
+/// The executable `value` names, found as the worker will run it: an
+/// absolute path, or a name on `PATH`. `name` is where the value came from.
+pub(crate) fn locate(name: &str, value: &str) -> Result<PathBuf, String> {
+    if value.trim().is_empty() {
+        return Err(format!("{name} is empty"));
+    }
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        return if executable(&path) {
+            Ok(path)
+        } else {
+            Err(format!("{name} {value} is not an executable file"))
+        };
+    }
+    if value.contains('/') {
+        return Err(format!(
+            "{name} {value} must be a program name or an absolute path"
+        ));
+    }
+    find_on_path(value).ok_or_else(|| format!("{name} {value} is not on PATH"))
+}
+
+/// The first executable file named `name` in a directory of `PATH`.
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join(name))
+        .find(|candidate| candidate.is_absolute() && executable(candidate))
+}
+
+fn executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+fn default_model_program(name: &str, home: Option<&Path>) -> Option<PathBuf> {
+    find_on_path(name).or_else(|| {
+        // App-launched hosts can omit the native installer directory from PATH.
+        home.filter(|path| path.is_absolute())
+            .map(|path| path.join(".local/bin").join(name))
+            .filter(|path| executable(path))
+    })
 }
 
 /// The containment wrapper. Tests substitute a recorder to assert the exact
@@ -481,23 +593,23 @@ fn oversized(file: &fs::File) -> bool {
         .unwrap_or(false)
 }
 
-/// Resolves a CLI on `PATH` to a real path, which the sandbox profile needs in
-/// order to permit exactly one executable.
-fn resolve_executable(name: &str) -> Result<PathBuf, String> {
-    let candidate = PathBuf::from(name);
-    let found = if candidate.is_absolute() {
-        candidate
-    } else {
-        env::var_os("PATH")
+/// Resolves Codex to the real path that the sandbox can permit and execute.
+fn codex_program() -> Result<PathBuf, String> {
+    let override_name = env::var("NAMEDROP_AGENT_STATUS_CODEX_BIN").ok();
+    let found = match override_name.as_deref() {
+        None => default_model_program("codex", env::var_os("HOME").as_deref().map(Path::new)),
+        Some(name) if Path::new(name).is_absolute() => Some(PathBuf::from(name)),
+        Some(name) => env::var_os("PATH")
             .map(|path| {
                 env::split_paths(&path)
                     .map(|directory| directory.join(name))
                     .find(|entry| entry.is_file())
             })
-            .unwrap_or_default()
-            .ok_or_else(|| format!("{name} is not installed"))?
+            .unwrap_or_default(),
     };
+    let name = override_name.as_deref().unwrap_or("codex");
     found
+        .ok_or_else(|| format!("{name} is not installed"))?
         .canonicalize()
         .map_err(|error| format!("failed to resolve {name}: {error}"))
 }
@@ -555,11 +667,15 @@ fn codex_home() -> Result<PathBuf, String> {
 #[cfg(target_os = "linux")]
 pub(crate) fn codex_worker_support() -> Result<(), String> {
     crate::linux_sandbox::check_support()?;
-    crate::linux_sandbox::native_codex(&resolve_executable(&codex_binary())?).map(|_| ())
+    crate::linux_sandbox::native_codex(&codex_program()?).map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
-fn deny_exec_profile(allowed: &Path, directory: &WorkerDirectory) -> Result<String, String> {
+fn deny_exec_profile(
+    allowed: &Path,
+    directory: &WorkerDirectory,
+    codex_home: &Path,
+) -> Result<String, String> {
     let executable = sandbox_literal(allowed)?;
 
     let mut readable: Vec<String> = PLATFORM_READS
@@ -574,9 +690,6 @@ fn deny_exec_profile(allowed: &Path, directory: &WorkerDirectory) -> Result<Stri
     readable.push(sandbox_literal(&directory.0)?.to_owned());
 
     let home = env::var_os("HOME").map(PathBuf::from);
-    // Fail closed: without a credential home the worker cannot be contained
-    // and authenticated at the same time, so it is not run at all.
-    let codex_home = codex_home()?;
     for entry in CODEX_HOME_READS {
         readable.push(sandbox_literal(&codex_home.join(entry))?.to_owned());
     }
@@ -597,7 +710,7 @@ fn deny_exec_profile(allowed: &Path, directory: &WorkerDirectory) -> Result<Stri
     let mut traversal = vec![
         "/".to_owned(),
         "/var".to_owned(),
-        sandbox_literal(&codex_home)?.to_owned(),
+        sandbox_literal(codex_home)?.to_owned(),
     ];
     for credential in ["auth.json", "auth.lock"] {
         traversal.push(sandbox_literal(&codex_home.join(credential))?.to_owned());
@@ -608,11 +721,42 @@ fn deny_exec_profile(allowed: &Path, directory: &WorkerDirectory) -> Result<Stri
             traversal.push(sandbox_literal(parent)?.to_owned());
         }
     }
+    // A path the worker is given through a link, as macOS gives `/tmp`, is
+    // looked up through the link, which the sandbox checks by the link's
+    // own path, as it checks `/var`. Each link on the way to the temporary
+    // directory, `HOME` and Codex's home as given (`CODEX_HOME`, else
+    // `~/.codex`, which may itself be a link) is named, and only the link:
+    // what is behind it stays as the rules above allow.
+    let given = [Some(env::temp_dir()), home.clone(), self::codex_home().ok()];
+    for path in given.into_iter().flatten() {
+        for link in links_on_the_way(&path) {
+            let link = sandbox_literal(&link)?.to_owned();
+            if !traversal.contains(&link) {
+                traversal.push(link);
+            }
+        }
+    }
     let traversal = traversal
         .iter()
         .map(|path| format!("  (literal \"{path}\")"))
         .collect::<Vec<_>>()
         .join("\n");
+
+    // Codex resolves a `CODEX_HOME` it was given before it starts, and stops
+    // when it cannot, which looks up each directory above it. Their metadata
+    // is readable, never what they list.
+    let ancestors = codex_home
+        .ancestors()
+        .skip(1)
+        .filter(|path| path.is_absolute())
+        .map(|path| sandbox_literal(path).map(|path| format!("  (literal \"{path}\")")))
+        .collect::<Result<Vec<_>, _>>()?;
+    // An allowance that names no path would allow every one.
+    let ancestors = if ancestors.is_empty() {
+        String::new()
+    } else {
+        format!("(allow file-read-metadata\n{})\n", ancestors.join("\n"))
+    };
 
     Ok(format!(
         "(version 1)\n\
@@ -620,8 +764,28 @@ fn deny_exec_profile(allowed: &Path, directory: &WorkerDirectory) -> Result<Stri
          (deny process-exec*)\n\
          (allow process-exec (literal \"{executable}\"))\n\
          (deny file-read*)\n\
-         (allow file-read*\n{subpaths}\n{traversal})\n"
+         (allow file-read*\n{subpaths}\n{traversal})\n\
+         {ancestors}"
     ))
+}
+
+/// Each symbolic link a lookup of `path` passes through, by the path that
+/// reaches it, in order, following each link to what it names.
+#[cfg(target_os = "macos")]
+fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
+    let mut links = Vec::new();
+    let mut walked = PathBuf::new();
+    for component in path.components() {
+        walked.push(component);
+        if fs::symlink_metadata(&walked).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            links.push(walked.clone());
+            match walked.canonicalize() {
+                Ok(real) => walked = real,
+                Err(_) => break,
+            }
+        }
+    }
+    links
 }
 
 /// The fixed question one kind of worker asks. Only the payload varies per call.
@@ -666,7 +830,7 @@ fn codex_plan(
     payload: &str,
     structured: bool,
 ) -> Result<WorkerPlan, String> {
-    let binary = resolve_executable(&codex_binary())?;
+    let binary = codex_program()?;
 
     let directory = reserve_worker_directory()?;
     let schema_path = reserve_scratch(&directory, "schema.json")?;
@@ -675,10 +839,20 @@ fn codex_plan(
     let output_path = reserve_scratch(&directory, "message.txt")?;
     #[cfg(target_os = "macos")]
     let mut command = {
+        // Fail closed: without a credential home the worker cannot be
+        // contained and authenticated at the same time, so it is not run.
+        let given = codex_home()?;
+        // The sandbox matches real paths, so the profile names the real
+        // home. A home Codex was given reaches it by that path too, so
+        // Codex resolves no link the profile does not name.
+        let codex_home = given.canonicalize().unwrap_or(given);
         let mut command = Command::new(sandbox_binary());
         command
-            .args(["-p", &deny_exec_profile(&binary, &directory)?])
+            .args(["-p", &deny_exec_profile(&binary, &directory, &codex_home)?])
             .arg(&binary);
+        if env::var_os("CODEX_HOME").is_some() {
+            command.env("CODEX_HOME", &codex_home);
+        }
         command
     };
     #[cfg(target_os = "linux")]
@@ -722,12 +896,22 @@ fn codex_plan(
 }
 
 fn claude_plan(
+    state: &Path,
     prompt: &WorkerPrompt,
     payload: &str,
     structured: bool,
 ) -> Result<WorkerPlan, String> {
+    // A unit test that forgot its fake would otherwise run whatever this
+    // machine's settings name.
+    #[cfg(test)]
+    if env::var_os(CLAUDE_OVERRIDE).is_none() {
+        return Err(format!(
+            "a test must name its fake Claude Code in {CLAUDE_OVERRIDE}"
+        ));
+    }
+    let mut command =
+        Command::new(claude_program(state, &crate::update_check::ConfigRoots::environment())?.0);
     let directory = reserve_worker_directory()?;
-    let mut command = Command::new(claude_binary());
     command
         .args(["--print", "--model", CLAUDE_MODEL])
         // Verified against the real outbound request: an empty tool list.
@@ -766,12 +950,13 @@ fn claude_plan(
 }
 
 fn run_worker(
+    state: &Path,
     host: &str,
     prompt: &WorkerPrompt,
     payload: &str,
     cancelled: &AtomicBool,
 ) -> Result<String, String> {
-    capture_worker(host, prompt, payload, cancelled, None, true).result
+    capture_worker(state, host, prompt, payload, cancelled, None, true).result
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -817,6 +1002,7 @@ pub fn runs_in_agent_session() -> bool {
 }
 
 fn capture_worker(
+    state: &Path,
     host: &str,
     prompt: &WorkerPrompt,
     payload: &str,
@@ -829,7 +1015,7 @@ fn capture_worker(
     let result = (|| {
         let mut plan = match host {
             "codex" => codex_plan(prompt, payload, structured)?,
-            _ => claude_plan(prompt, payload, structured)?,
+            _ => claude_plan(state, prompt, payload, structured)?,
         };
         let worker_directory = plan.directory.0.clone();
         let command = &mut plan.command;
@@ -839,7 +1025,10 @@ fn capture_worker(
 
         for (key, _) in env::vars_os() {
             let name = key.to_string_lossy();
-            if name.starts_with("HERDR_") || name.starts_with("NAMEDROP_") {
+            if name.starts_with("HERDR_")
+                || name.starts_with("NAMEDROP_")
+                || name.starts_with("REX_")
+            {
                 command.env_remove(key);
             }
         }
@@ -893,9 +1082,7 @@ fn capture_worker(
                 Ok(Some(status)) => {
                     stop_process_group(&mut child);
                     if !status.success() {
-                        let detail = read_capture(stderr).unwrap_or_default();
-                        let detail = sanitize_text(&detail);
-                        let detail = truncate_chars(&detail, 200);
+                        let detail = failure_detail(&read_capture(stderr).unwrap_or_default());
                         return Err(if detail.is_empty() {
                             "the model worker failed".to_owned()
                         } else {
@@ -1166,8 +1353,14 @@ fn validate_summary(response: &Value, input: &WorkerInput, model: &str) -> Resul
 ///
 /// Returns the summary described by the agent status contract. Any failure is
 /// an `Err` carrying a short reason: callers render the snapshot's facts
-/// without descriptions rather than showing invented prose.
-pub fn summarize_agent_status(snapshot: &Value, cancelled: &AtomicBool) -> Result<Value, String> {
+/// without descriptions rather than showing invented prose. `state` is the
+/// state directory, whose install owns the settings that name the Claude Code
+/// program.
+pub fn summarize_agent_status(
+    state: &Path,
+    snapshot: &Value,
+    cancelled: &AtomicBool,
+) -> Result<Value, String> {
     if cancelled.load(Ordering::Relaxed) {
         return Err("agent status summary cancelled".to_owned());
     }
@@ -1214,6 +1407,7 @@ pub fn summarize_agent_status(snapshot: &Value, cancelled: &AtomicBool) -> Resul
     // One worker per origin and no automatic retry: a failure falls back to
     // facts rather than spending again.
     let raw = run_worker(
+        state,
         host.as_deref().unwrap_or_default(),
         &WorkerPrompt {
             instructions: STATUS_INSTRUCTIONS,
@@ -1262,8 +1456,10 @@ fn validate_suggestion(response: &Value) -> Result<String, String> {
 /// Only `alias` and `description` reach the model: no snapshot, no transcript,
 /// no context or Herdr identifier. The result is draft text for the user to
 /// accept or discard, so nothing is stored and nothing is cached; a failure is
-/// an `Err` carrying a short reason and is not retried.
+/// an `Err` carrying a short reason and is not retried. `state` is as for
+/// [`summarize_agent_status`].
 pub fn suggest_agent_persona(
+    state: &Path,
     alias: &str,
     description: &str,
     host: &str,
@@ -1283,6 +1479,7 @@ pub fn suggest_agent_persona(
 
     let payload = persona_payload(alias, description)?;
     let raw = run_worker(
+        state,
         host,
         &WorkerPrompt {
             instructions: PERSONA_INSTRUCTIONS,
@@ -1325,6 +1522,55 @@ fn store(key: String, summary: &Value) {
 #[cfg(test)]
 mod response_tests {
     use super::*;
+
+    /// A unit test's Claude Code worker never reads this machine's settings,
+    /// so it cannot run, or bill, the account they name.
+    #[test]
+    fn a_unit_test_worker_without_a_fake_claude_code_fails() {
+        if env::var_os(CLAUDE_OVERRIDE).is_some() {
+            return;
+        }
+        let prompt = WorkerPrompt {
+            instructions: STATUS_INSTRUCTIONS,
+            schema: status_schema(),
+        };
+        let error = claude_plan(Path::new("/nonexistent/state"), &prompt, "{}", true)
+            .err()
+            .expect("no plan without a fake Claude Code");
+        assert!(error.contains(CLAUDE_OVERRIDE), "{error}");
+    }
+
+    #[test]
+    fn a_failure_is_told_by_its_last_line() {
+        assert_eq!(
+            failure_detail("WARNING: proceeding\nError: stopped here\n\n"),
+            "Error: stopped here"
+        );
+        assert_eq!(
+            failure_detail("loading 10%\rloading 90%\rError:\tno\u{1b}[31m model\r\n"),
+            "Error: no\u{fffd}[31m model"
+        );
+        assert_eq!(failure_detail("\n \n"), "");
+        assert_eq!(
+            failure_detail(
+                "error: unexpected argument '--ignore-rules' found\n\nUsage: codex exec [OPTIONS]\n\nFor more information, try '--help'.\n"
+            ),
+            "error: unexpected argument '--ignore-rules' found"
+        );
+        assert_eq!(
+            failure_detail("warming up\nstill warming\n"),
+            "still warming"
+        );
+        let long = format!("Error: {}: Operation not permitted", "x".repeat(300));
+        let detail = failure_detail(&long);
+        assert_eq!(detail.chars().count(), 200);
+        assert!(detail.starts_with("Error: xxx"), "{detail}");
+        assert!(detail.ends_with(": Operation not permitted"), "{detail}");
+        assert_eq!(
+            detail.chars().filter(|character| *character == '…').count(),
+            1
+        );
+    }
 
     #[test]
     fn json_fenced_model_response_is_extracted() {
