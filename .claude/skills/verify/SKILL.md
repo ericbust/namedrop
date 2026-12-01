@@ -46,15 +46,16 @@ testbed/testbed test --link . --fresh --yes
 `--link` names the checkout to build; `.` is the one you are in. A fresh run takes about 3
 minutes and a rerun of a kept profile about 1.5; the two mention round trips take the
 longest and the build about a minute. After the build the run has 20 minutes, each
-mention round trip 5, and a pane blocked for 30 seconds fails its step. The default is
+mention round trip 5, and a pane blocked for 30 seconds while a mention or the terminal
+run is awaited fails its step. The default is
 plain `codex` on Namedrop 1.2.0 and later, which also proves the shared app-server
 warning (`ND-SESSION-003`), runs the two commands Doctor gives as the fix, and checks that
 the warning clears. `--codex no-daemon` skips that arc. `--keep` leaves the profile
 running after a pass so you can probe further.
 
 Claude Code signs in with the token in `~/.namedrop-testbed/claude-oauth-token`, never
-with this machine's default login. With no token file the run refuses before anything
-starts and prints how to make one (`claude setup-token` under the account to bill, saved
+with this machine's default login. With no token file the build step fails (after `--fresh`
+has already removed the old profile) and prints how to make one (`claude setup-token` under the account to bill, saved
 with `chmod 600`); [testbed/README.md](../../../testbed/README.md#the-claude-code-account)
 has the steps. Do not create the token yourself and do not pass `--claude-default-login`
 unless the user asks for it; report the refusal instead. The report's second line names
@@ -71,14 +72,15 @@ use the same token.
 
 What the run asserts, step by step: build and names; first-run screens cleared; the Codex
 server state (and the fix in plain mode); `namedrop address list` and `doctor` clean; the
-hooks loaded (the policy text once per session and the roster on the first turn, in both
-transcripts); Claude to Codex `pong` and Codex to Claude `ping`, each delivered once and
+hooks loaded (the policy text once per session, the roster on the first turn, and an
+unchanged roster never repeated, in both transcripts); Claude to Codex `pong` and Codex to Claude `ping`, each delivered once and
 replied once (one delivery, one attempt, no retries, one receipt, settled, two messages
 in the thread, the pointer seen exactly once by the recipient with its proof marker);
 `echo hello` on `@shell` with exit 0; nothing awaiting progress at the end. Each agent
 settles a delivery by its final message: the request hop ends `disposition reply` and the
-reply hop `no_reply`, each with `claim done:…`, `settle commands 0`, one model call per
-delivery turn, a reply body equal to the target's final answer, and no live claims left. It does not
+reply hop `no_reply`, each with `claim done:…`, `settle commands 0`, a reply body equal to
+the target's final answer, and no live claims left. Each delivery turn's model calls are
+reported, never judged. It does not
 show the update notice (Namedrop 1.3.0 and later): a `--link` install never checks for
 updates. Use the update notice probe under **Push on it** for that.
 
@@ -93,7 +95,7 @@ testbed/testbed test --link . --fresh --yes --daily-use
 ```
 
 It uses the same isolated profile, real Claude Code and Codex, report and evidence
-directories as `test`, with Codex always `--no-daemon`. A fresh run takes 25 to 30 minutes, about
+directories as `test`, with Codex always `--no-daemon` (it refuses `--codex plain`). A fresh run takes 20 to 30 minutes, about
 10 of them in session continuity, and has a 40-minute budget after the build. A failed setup step skips the rest. A
 failed check doesn't stop the next one, because a run on a buggy build should report
 everything it finds, and exit 1 means at least one check failed. After a failed check, a
@@ -106,7 +108,8 @@ Channels the way the page does: one person's session, the page's own routes, and
 over all its frames, because a person's next post clears a false item, and the rest of the
 run's stretches fail on any item a check doesn't name. Two false alarms the code raises today
 are named that way and printed at the end as `known false alarms`, so a passing reader still
-sees them. The lane reads what the page derives its banner, "Needs you" rows and label from;
+sees them: a tracked handoff's report reads as a red `coordination` item until its delivery
+settles, and a held answer raises `agent_disposition` while its session has ended. The lane reads what the page derives its banner, "Needs you" rows and label from;
 it doesn't render the page.
 
 | Step | What it asserts |
@@ -119,7 +122,7 @@ it doesn't render the page.
 | session continuity | `/compact` with a held delivery, exit and resume, and a crash mid-turn, on each agent. The lane sends each hold's `@shell` request during the turn. |
 | other routes | `second-workspace.py` and `cross-workspace-probe.py`, and two reminders. |
 | natural wording | A new session of each agent gets a natural question. One answer and no new attention are judged. Its model calls and settle commands are shown, not judged, and it runs last because a session that has run its reply line keeps doing so. A new Codex then takes a hold with no instructions on how to answer. The report says whether its answer landed, as a `FINDING` line if it didn't, without failing the lane. |
-| backlog | Both workspaces: nothing awaiting, no live claims, no open attention, coordinations or reminders, Doctor healthy. |
+| backlog | Both workspaces: nothing awaiting, no live claims, no open attention, coordinations or reminders, Channels calm, Doctor healthy with no issue to act on, agents idle. |
 
 A run on a different commit uses this kit against a detached worktree:
 `git worktree add --detach <path> <commit>`, then `--link <path>`. The lane handles the whole
@@ -132,12 +135,19 @@ testbed/testbed test --link . --fresh --yes --upgrade-check
 ```
 
 It installs the newest `v*` release below the checkout's version from GitHub, or
-`--upgrade-from REF`, in a profile named
-`test-upgrade-link-<checkout name>`. It leaves a delivery open on both agents mid-tool, links
-and activates the build under test, about 13 minutes in all, and checks the version rose, the agents stayed up, the
-open deliveries settle once and a fresh message works in the old sessions. The old sessions'
-model calls are reported and never fail it. A new Codex session then shows whether starting
-over recovers one the update stranded.
+`--upgrade-from REF`, in a new profile named `test-upgrade-link-<checkout name>`; it
+refuses an existing profile without `--fresh`. It leaves a 60-second tool call open on both
+agents, links and activates the build under test while both are open, within a 25-minute
+budget (one 1.12.0 run took about 4 minutes), and checks the version rose, the agents stayed up (same
+sessions and pids), the open deliveries settle once and a fresh message works in the old
+sessions. The old sessions' model calls are reported and never fail it. A new Codex session
+must then answer a message (settled, one answer); whether it showed the hooks review is only
+reported. The run ends with the daily lane's backlog and no `ND-SETUP-004` in Doctor. A
+release that changes the agent hook wrappers, as 1.12.0 does, fails the old Codex session's
+open delivery and its fresh message, with `ND-SETUP-005` and `ND-DELIVERY-003` in Doctor, and
+the backlog then fails on the claim left open and on `ND-CHANNELS-002` from the old
+release's Channels server. Read those failures
+against the release's upgrade notes, which tell users to restart Codex.
 
 ### Herdr inside Rex
 
@@ -164,17 +174,35 @@ testbed/testbed rex down --link .
 archive with `scripts/package-release.sh` and runs its `scripts/install.sh --yes` into the
 profile, with no `herdr` on the profile's `PATH` or beside its `rex`. The profile's login startup
 files filter `PATH` too, so a login shell, as Codex's and Claude Code's tool shells are, finds no
-`herdr` either, and `up` checks a login `zsh`, `bash` and `sh`. It then gives the Rex adapter's
-live checks Claude Code and Codex in blocks of a scratch Rex server, with no Herdr names and with
-hooks baked to the profile's state directory, and prints the server and block IDs. It runs the
-first `rex` on `PATH`. It is not a checklist run and has no PASS line. Run it for any change to
-the Rex host, the installer, or the archive. See `testbed/README.md`, "The Rex lane".
+`herdr` either, and `up` checks a login `zsh`, `bash` and `sh`. It then starts Claude Code and
+Codex in blocks of a scratch Rex server, with no Herdr names and with hooks baked to the
+profile's state directory, and proves each agent's hook ran from that script. It ends with a
+`Ready:` line, the state directory, the session with each `@alias` and its block, the `rex new`
+lines that start more agents, and the `rex down` line. If `up` fails, it runs `down` itself.
+The profile keeps the first `rex` it found on `PATH`, for `--inside-rex` too, so pass `--fresh`
+to test another Rex build. `up` is not a checklist run and has no PASS line: it only prepares
+the lane. Run it for any change to the Rex host, the installer, or the archive, then run the
+driver scripts on the profile it made, from the repository root:
+
+- `python3 -I testbed/rex-step6-live.py --profile <profile> --out <dir>` runs the palette's
+  Activate Namedrop and Name this pane and sends mentions both ways.
+- `python3 -I testbed/rex-cross-session-live.py --profile <profile> --out <dir>` checks
+  `#label` mentions across Rex sessions, the roster, `address list`, Channels and Doctor.
+- `python3 -I testbed/rex-orders-live.py --link . --rex "$(command -v rex)" --out <dir> SCENARIO...`
+  makes its own profiles and checks install orders (`herdr-first`, `old-herdr`, `rex-first`,
+  `stopped-server`, `two-lanes`); `--out <dir> down` cleans up.
+- `testbed/testbed rex-remote up|check|down` adds a Linux Rex host in Docker for mentions to
+  another machine.
+
+The three Python drivers print `RESULT PASS` or `RESULT FAIL` and exit 0 or 1; `rex-remote
+check` prints `ok` and `FAIL` lines and a `Report:` path, and exits 0 or 1. `testbed/README.md`, "The
+Rex lane", has their options.
 
 ## Read the result
 
 - Exit 0 is a pass. The report ends with `PASS n/n in …. Report: <path>.txt` and the
   compatibility line that starts with `- **`; on the terminal one more line follows,
-  `Deleted profile …` or, with `--keep`, `Kept profile …`. A JSON copy with the same name
+  `Deleted profile …` or, with `--keep` or a profile `test` did not make, `Kept profile …`. A JSON copy with the same name
   and a `.json` suffix sits beside that `.txt` under `~/.namedrop-testbed/reports/`; its
   `steps[].checks[]` carry `what`, `ok` and `detail`. Plain mode has ten steps, no-daemon
   mode nine.
@@ -206,9 +234,13 @@ The harness covers the happy path. Probe around the change at the same surface:
   writes an "update available" cache, then checks that Doctor shows `ND-UPDATE-001` as
   info and keeps its "checks passed" summary, that a new Claude session shows the line
   and keeps it out of the agent's context, that Codex stays quiet the same day and shows
-  it the next, that invalid settings show `ND-UPDATE-002`, and that the opt-out turns it
-  all off. It restores the cache and settings at the end and exits 0 when all eight
+  it the next, that invalid settings show `ND-UPDATE-002` as info beside an `ND-MODEL-002`
+  notice, and that the opt-out turns it all off. It restores the cache and settings at the end and exits 0 when all eight
   checks pass. It takes about 30 seconds.
+- The update notice probe restarts Claude Code in its pane (`/exit`, then a new session).
+  Herdr keeps reporting the old session afterwards, and deliveries to Claude can then stall,
+  so run it last on a profile. After it, the typed mention, final message and cross-workspace
+  probes can fail their Claude-side checks on a healthy build.
 - When the change touches the prompt hook, the agent wrappers, delivery or the mailbox
   wake (Namedrop 1.3.3 and later), run the typed mention probe on a profile kept with
   `--keep`: `.claude/skills/verify/scripts/typed-mention-probe.py test-link-<checkout name>`.
@@ -224,7 +256,10 @@ The harness covers the happy path. Probe around the change at the same surface:
   `--keep`: `.claude/skills/verify/scripts/final-message-mention-probe.py test-link-<checkout name>`.
   Each agent asks the other for a one-line answer that names an agent that isn't here, names
   one that is, opens with a name, or opens with the asker's own name. It checks that each answer arrives as a reply to the asker
-  alone and that its claim ends `done:replied`. It takes about 5 minutes.
+  alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
+  and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
+  rewords the answer fails the body check although the routing is right. `HELPER CASE`
+  arguments run one case. It takes 1 to 5 minutes.
 - For anything the harness does not assert, pass `--keep` and drive the kept profile by
   hand with [references/manual-drive.md](references/manual-drive.md): pane reads, key
   presses, prompts, popups, Codex's log and pid file.
@@ -240,11 +275,11 @@ Namedrop run through the profile's `env -i` line as the manual drive notes show:
   repair; run it with `herdr pane run` in the shell pane, since activation refuses to run
   outside a workspace pane, and the issue clears.
 - Groups (`src/groups.rs`): `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
-  then `group list` and `group remove`, all with `--herdr-pane` set to the shell pane.
+  then `group list` and `group remove --input-json '{"alias":"pair"}'`, all with `--herdr-pane`
+  set to the shell pane.
 - Pause (`src/controls.rs`): `space pause --input-json '{}'` adds `ND-SPACE-001` to Doctor;
   `space resume` clears it.
-- Tracked handoffs across workspaces, remote terminal commands and the dashboard (this branch
-  only): the model-free native recipes in [native/README.md](native/README.md). The daily-use
+- Tracked handoffs across workspaces, remote terminal commands and the dashboard: the model-free native recipes in [native/README.md](native/README.md). The daily-use
   lane runs the cross-workspace scripts below; to run them on their own, for real agents, run
   `.claude/skills/verify/scripts/second-workspace.py test-link-<checkout name>` on a profile
   kept with `--keep`, then `.claude/skills/verify/scripts/cross-workspace-probe.py` with the
@@ -263,9 +298,17 @@ Namedrop run through the profile's `env -i` line as the manual drive notes show:
   this one on a kept profile: a Stop that another Stop hook blocks (settles at the turn's
   second Stop, with the real final text).
 - No route written yet: an ignored nudge and `ND-COORDINATION-001`, popups other than Doctor's (`src/naming_ui.rs`,
-  `src/agent_status_ui.rs`), the tour (`src/tour.rs`), shared checkouts (`ND-INSPECT-001`), rename
-  and personas. The native recipes for them, last reconciled at 1.0.2, are in git:
-  `git show 1b1d32a:.agents/skills/verify/features/README.md`.
+  `src/agent_status_ui.rs`), a broken `claude_command` (`ND-MODEL-002` as a notice), Channels
+  still on an old runtime (`ND-CHANNELS-002`), reminders with no clock (`ND-REMINDER-001`) and
+  cancelling a reminder. No lane or probe drives these codes on purpose; unit and
+  integration tests cover them. The tour
+  (`src/tour.rs`), shared checkouts (`ND-INSPECT-001`), rename and personas have native
+  features (`tour`, `shared-checkout`, `names`) but no recipe file; their recipes, last
+  reconciled at 1.0.2, are in git: `git show 1b1d32a:.agents/skills/verify/features/README.md`.
+  The Rex install codes are covered by tests: `ND-INSTALL-001` and `ND-REX-001` by
+  `testbed/rex-orders-live.py`, `tests/rex_install_live.py` and `tests/rex_ui_live.py`,
+  `ND-INSTALL-002` by `tests/install_script.py`, `tests/rex_installer.py` and
+  `tests/standalone_runtime.py`, and `ND-INSTALL-003` by `tests/activation_report.rs`.
 
 ## Report
 
@@ -370,7 +413,7 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(process.env.CHANNELS_URL);
-  const channels = page.getByRole('navigation', {name: 'Channels', exact: true});
+  const channels = page.getByRole('navigation', {name: 'Channel list', exact: true});
   await channels.getByRole('button').first().waitFor();
   const alpha = channels.getByRole('button').filter({has: page.locator('.row-name', {hasText: /^alpha$/})});
   await alpha.click();
@@ -438,9 +481,11 @@ until its row arrives in a frame. A refused post shows its error as
 `sqlite3 -readonly` on the profile's `namedrop.sqlite3`. Two quick Enter presses must
 leave one row with that text.
 
-- `getByRole('navigation', {name: 'Channels', exact: true})` holds every channel.
-  Channel buttons carry `data-channel-key` with the opaque key. `.row-name` holds
-  the display name. Same-name buttons add `.row-suffix` with
+- `getByRole('navigation', {name: 'Channel list', exact: true})` holds every channel.
+  On a phone-width page it sits in a `dialog` named **Channels**. Channel buttons
+  carry `data-channel-key` with the opaque key; group headers carry `data-group-key`
+  instead. `.row-name` holds the display name. Same-name buttons add `.row-suffix`
+  inside `.row-name`, with
   ` · workspace_id · full-space-key`. Each suffix stays fixed when more same-name
   channels arrive. The channel header's `.token` holds the `#token` or **No mention
   label**. The selected channel's URL is `/w/<key>`.
@@ -451,7 +496,8 @@ leave one row with that text.
 - `getByRole('list', {name: 'Members'})` holds member chips. Each `li` carries
   `data-address-id`, and its `.presence` badge carries `data-activity`. Activity
   values are `working`, `waiting`, `blocked`, `idle`, `offline`, and `unknown`.
-  Retired members are hidden. The operator chip reads **You** and has no badge.
+  A retired member is hidden unless its pane closed recently; then it shows with no
+  presence badge. The operator chip reads **You** and has no badge.
 - `getByRole('status')` exposes the reconnect banner. Kill and restart only the
   profile's dashboard, then wait for this banner to disappear and the channel
   collection to reconcile at `ready` without reloading the page. A server without

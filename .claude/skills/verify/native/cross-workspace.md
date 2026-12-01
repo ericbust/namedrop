@@ -28,7 +28,7 @@ A person in one Herdr workspace mentions an agent that lives in another. A `#lab
 
 ## Driving it with control-namedrop
 
-Preconditions: the same as [stuck wake](stuck-wake.md). The helper links the candidate as a disposable plugin and runs every agent as a simulated Codex session.
+Preconditions: the requirements in [README.md](README.md). The helper links the candidate as a disposable plugin and runs every agent as a simulated Codex session.
 
 - Run `.claude/skills/verify/native/control-namedrop.py --feature cross-workspace --binary <candidate>`.
 - Setup. The helper labels its first workspace `alpha`, then creates `Beta Space` and `gamma`, each on its own Git directory. It also creates a `stack` repository, opens a workspace labelled `stack` on its main checkout, and opens the linked worktrees `wt-one` and `wt-two` through `herdr worktree open`. It activates Namedrop in alpha, Beta Space, gamma, wt-one and wt-two through `scripts/setup.sh activate --json`, with that workspace's pane context, and leaves `stack` inactive. Eight simulated sessions are named through the CLI: `lead` and `helper` in alpha, `lead` and `reviewer` in Beta Space, `lead` in gamma, `builder` and `twin` in wt-one, and `twin` in wt-two. Each session registers through one working-then-idle flip.
