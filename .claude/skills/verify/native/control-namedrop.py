@@ -36,6 +36,36 @@ while True:
 '''
 
 
+def process_table():
+    """(pid, executable, argv) of every process: from /proc on Linux, from ps elsewhere.
+    ps splits arguments on spaces, which the fixture's own paths never contain."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        listing = subprocess.run(["ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True)
+        for line in listing.stdout.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if pid.isdigit():
+                yield int(pid), "", command.split()
+        return
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            exe = os.readlink(entry / "exe")
+        except OSError:
+            exe = ""
+        try:
+            argv = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        yield int(entry.name), exe, [argument for argument in argv if argument]
+
+
+def acted_on(issues):
+    """Doctor's codes to act on. Info issues, such as the ND-MODEL-002 line every report carries since 1.12.0, only inform."""
+    return [issue["code"] for issue in issues if issue.get("severity") != "info"]
+
+
 def wait(predicate, label, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -199,11 +229,8 @@ def main():
 
 
     def dashboard_alive():
-        try:
-            arguments = Path(f"/proc/{dashboard_pid}/cmdline").read_bytes().split(b"\0")
-        except FileNotFoundError:
-            return False
-        return b"dashboard-server" in arguments and str(state).encode() in arguments
+        arguments = next((argv for pid, _, argv in process_table() if pid == dashboard_pid), [])
+        return "dashboard-server" in arguments and str(state) in arguments
 
     if args.feature == "dashboard":
         # Panes inherit this, so the server the CLI starts there idles out within the run.
@@ -257,7 +284,7 @@ def main():
         assert server.poll() is None and all(any(p["pane_id"] == pane for p in live) for pane in panes.values())
         report = cli("doctor", "--json", allowed=(1,))
         assert report["data"]["status"] == "needs_attention", report
-        assert [issue["code"] for issue in report["data"]["issues"]] == ["ND-SETUP-003"], report
+        assert acted_on(report["data"]["issues"]) == ["ND-SETUP-003"], report
         assert before == database_snapshot(), "Doctor changed stored state"
         save("doctor.json", report)
 
@@ -583,7 +610,7 @@ def main():
                 require(active_revision() == reinstalled, "the repair switches the active runtime to the reinstalled executable",
                         {"active": active_revision(), "reinstalled": reinstalled})
                 after = trace["doctor_repaired"] = cli("doctor", "--json", allowed=(0, 1))["data"]
-                require([issue["code"] for issue in after["issues"]] == ["ND-SETUP-003"],
+                require(acted_on(after["issues"]) == ["ND-SETUP-003"],
                         "doctor shows only ND-SETUP-003 after the repair", [issue["code"] for issue in after["issues"]])
                 summary["outcome"] = "passed"
             finally:
@@ -1484,9 +1511,21 @@ def main():
                         wake("alpha-helper")
                         deliveries("e", [])
                         require(message_state() == before, "e: the refusal persists nothing", message_state())
+                        marker = "Namedrop did not send this prompt."
+                        require(marker in context_text, "e: the refusal says Namedrop did not send the prompt", context_text)
+
+                        def without_roster(output):
+                            # A later call in the same session shows "unchanged" in place of the roster rows.
+                            output = json.loads(json.dumps(output or {}))
+                            specific = output.get("hookSpecificOutput") or {}
+                            text = specific.get("additionalContext", "")
+                            if text.startswith("Namedrop workspace roster.") and marker in text:
+                                specific["additionalContext"] = text[text.index(marker):]
+                            return output
+
                         for runtime, wrapper in wrappers.items():
                             wrapped = trace[f"h_refusal_{runtime}"] = hook("alpha-helper", "@lead who should take this?", [wrapper])
-                            require(wrapped["exit"] == 0 and wrapped["stdout"] == refused["stdout"],
+                            require(wrapped["exit"] == 0 and without_roster(wrapped["output"]) == without_roster(refused["output"]),
                                     f"h: the installed {runtime} wrapper passes the refusal through unchanged", wrapped["stdout"])
                         deliveries("h-refusal", [])
                         require(message_state() == before, "h: the wrapped refusals persist nothing", message_state())
@@ -1525,21 +1564,8 @@ def main():
             return live_pids
 
         def owned_processes():
-            found = []
-            for entry in Path("/proc").iterdir():
-                if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                    continue
-                try:
-                    exe = os.readlink(entry / "exe")
-                except OSError:
-                    exe = ""
-                try:
-                    argv = (entry / "cmdline").read_bytes().decode(errors="replace").split("\0")
-                except OSError:
-                    continue
-                if str(base) in exe or any(str(base) in argument for argument in argv):
-                    found.append({"pid": int(entry.name), "exe": exe, "argv": [a for a in argv if a]})
-            return found
+            return [{"pid": pid, "exe": exe, "argv": argv} for pid, exe, argv in process_table()
+                    if pid != os.getpid() and (str(base) in exe or any(str(base) in argument for argument in argv))]
 
         remaining = list((base / "run").glob("*.sock"))
         shells = live_shells()

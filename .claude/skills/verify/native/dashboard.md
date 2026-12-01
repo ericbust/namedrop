@@ -1,6 +1,6 @@
 # Dashboard
 
-Users open a live, read-only browser view of one workspace's agents, messages, mailboxes, handoffs and coordinations. One loopback server serves every workspace's page. The first request starts it, later requests reuse it, and it exits once no page has been open for ten minutes. The clock starts at launch, so a server whose link is never opened also exits after ten minutes.
+Users open a live browser view of one workspace's agents, messages, mailboxes, handoffs and coordinations. From the page they can also post, create a channel, add an agent, dismiss warnings and pick sounds. One loopback server serves every workspace's page. The first request starts it, later requests reuse it, and by default it exits once no page has been open for ten minutes. The clock starts at launch, so a server whose link is never opened also exits after ten minutes. `namedrop channels --idle MINUTES|never` changes and saves that period, and with tailnet access on the server never stops.
 
 ## Sub-features
 
@@ -40,5 +40,5 @@ Preconditions:
 - A workspace that was never activated has no stored space, so its page reports `unknown` with an empty `workspace_id`. It changes to `active` once the workspace activates while the page is open.
 - The server starts with the caller's state directory and runs detached in its own process group. Stopping the Herdr server does not stop it. Stop it by its recorded PID, never by process name.
 - A development binary run against a state directory that has `runtime/current` re-executes into the installed runtime. Verify with the helper's isolated state, not the user's live state.
-- The page never shows context payloads, evidence indexes or terminal output. A snapshot containing them is a defect.
+- A snapshot never carries context payloads, evidence indexes or terminal output; one containing them is a defect. The page's peek drawer reads a pane's screen through its own `/w/<key>/participants/<id>/live` route.
 - A retired agent appears only while a shown message, handoff or terminal run refers to it. After its name is released, its lane keeps the last name it held.

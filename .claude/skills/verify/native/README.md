@@ -1,4 +1,4 @@
-# Native recipes (experimental branch)
+# Native recipes
 
 `control-namedrop.py` drives the cross-workspace, tracked-handoff, remote-terminal and dashboard features in a disposable
 native Herdr with no model: it fakes agent sessions, so it proves routing, envelopes and
@@ -18,7 +18,12 @@ cargo build --locked --bin namedrop
 .claude/skills/verify/native/control-namedrop.py --feature dashboard
 ```
 
-Requires Python 3.9+, Git, Bash and native Herdr on PATH. The helper starts its own
+Requires Python 3.9+, Git, Bash, `rustc` (it compiles the simulated Codex) and native Herdr
+on PATH. It reads processes from `/proc` on Linux and from `ps` elsewhere. On macOS with
+1.12.0, `remote-terminal` and `dashboard` pass with cleanup verified. `cross-workspace` passes
+every requirement but fails its cleanup check: three `hook agent-status-worker` processes were
+still running 15 seconds after the Herdr server exited, and the helper stopped them.
+`cross-workspace-tracked` fails step `t-nudge`. Neither is triaged. The helper starts its own
 `herdr server` with an isolated home, configuration, state and socket under
 `/tmp/nd-verify-*`, links the candidate as a disposable plugin, and tears everything down
 in `finally`, failing the run if a leftover process had to be stopped. Evidence and the
@@ -34,3 +39,7 @@ JSON summary land under `.scratch/verify/`. It never touches the real `~/.herdr`
   workspace's command until a person there runs `address allow-remote`, the allowed run
   with its result home in the sender's `handoff results`, and `address deny-remote`.
 - [dashboard.md](dashboard.md): the live dashboard server.
+
+The helper's other features (`names`, `groups`, `controls`, `tour`, `handoffs`,
+`shared-checkout`, `stuck-wake`, `idle-worker` and `stale-runtime`) have no recipe file here.
+Read their assertions in `control-namedrop.py` before you trust a pass.

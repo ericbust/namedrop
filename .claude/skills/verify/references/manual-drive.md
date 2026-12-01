@@ -112,7 +112,8 @@ the `w1` below stands for that workspace.
 - The opt-out is `settings.json` in the folder `herdr plugin config-dir namedrop` prints
   (`PROFILE/config/herdr/plugins/config/namedrop/`): `{"check_for_updates":false}`. `{}` and
   `true` keep it on. An unknown key, a non-boolean value or unreadable JSON shows
-  `ND-UPDATE-002` (info) and turns the check off.
+  `ND-UPDATE-002` (info) and turns the check off. Since 1.12.0 it also stops Namedrop's own
+  Claude Code calls, so Doctor adds an `ND-MODEL-002` notice and reports `needs_attention`.
 
 ## Finish
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive Namedrop's update notice (1.3.0+) in a profile kept by `testbed/testbed test --keep`.
+"""Drive Namedrop's update notice (1.3.0+; the invalid-settings check expects 1.12.0+) in a profile kept by `testbed/testbed test --keep`.
 
 Usage: update-notice-probe.py PROFILE_NAME   (e.g. test-link-<checkout name>)
 
@@ -141,7 +141,10 @@ try:
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text('{"check_for_updates":"no"}\n')
     status, invalid, blocking = update_issues('ND-UPDATE-002')
-    check('invalid settings', status == 'healthy' and [i['severity'] for i in invalid] == ['info'],
+    # Since 1.12.0 an unreadable settings file also stops Namedrop's own Claude Code calls,
+    # which Doctor reports as an ND-MODEL-002 notice.
+    check('invalid settings', status == 'needs_attention' and [i['severity'] for i in invalid] == ['info']
+          and blocking == ['ND-MODEL-002'],
           f'ND-UPDATE-002 {[i["severity"] for i in invalid]}, status {status}, not info {blocking}')
 
     settings.write_text('{"check_for_updates":false}\n')
