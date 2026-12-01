@@ -26,6 +26,13 @@
   .pill { margin-top: 54px; padding: 20px 34px; border-radius: 999px; background: rgba(255,255,255,0.06);
           border: 1px solid rgba(255,255,255,0.14); font-family: var(--mono); font-size: 28px; color: #e8e8ee; }
   .pill b { color: #7de2d1; font-weight: 500; }
+  .end p strong { color: #e8e8ee; font-weight: 600; }
+  .beta { display: inline-block; margin-left: 10px; padding: 5px 12px 4px; border-radius: 999px; vertical-align: 6px;
+          background: #f0a8f4; color: #1a0f24; font-size: 16px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
+  .pills { margin-top: 48px; display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
+  .pills .pill { margin-top: 0; }
+  .pill .host { display: inline-block; width: 92px; margin-right: 10px; font-family: var(--sans);
+                font-size: 19px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #8d92b8; }
   .small { margin-top: 26px; font-size: 22px; color: #6e6e76; letter-spacing: 0.02em; }
 
   .win { position: relative; border-radius: 14px; background: #0c0c10; overflow: hidden;
