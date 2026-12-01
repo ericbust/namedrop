@@ -2,7 +2,7 @@
 
 Each release is a section here, newest first. The GitHub release for a version uses its section as the release notes. See [releasing](docs/releasing.md) for how versions are chosen.
 
-## [1.12.0] - 2026-11-16
+## [1.12.0] - 2026-12-01
 
 Namedrop now runs in Rex as well as in Herdr. Rex support is beta and under active development. In Herdr, Namedrop works as in 1.11.1, apart from the changes and fixes below. Three of the changes are to **Type to agent** and **Stop thread** in Channels.
 
