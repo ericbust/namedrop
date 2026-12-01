@@ -779,10 +779,16 @@ def last_json(output):
     testbed.fail("expected a JSON line from Namedrop, got: " + (output or "")[-500:])
 
 
+def is_note(issue):
+    """Doctor prints this one as a line under its summary, never as something to act on (src/health.rs)."""
+    return issue.get("code") == "ND-MODEL-002" and issue.get("severity") == "info"
+
+
 def parse_doctor(exit_code, output):
     data = last_json(output).get("data") or {}
     issues = tuple(Issue(issue.get("code"), issue.get("severity"), issue.get("diagnostic") or {})
-                   for issue in data.get("issues") or ())
+                   for issue in data.get("issues") or ()
+                   if not is_note(issue))
     return Doctor(exit_code, data.get("status"), issues, data.get("waiting_messages"))
 
 

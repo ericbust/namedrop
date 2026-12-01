@@ -1161,6 +1161,10 @@ def check_judges():
                                   '"issues":[{"code":"ND-SESSION-003","diagnostic":{"pane_ids":["w1:p3"]}}],'
                                   '"waiting_messages":0}}')
     assert doctor.exit == 1 and doctor.issues[0].code == "ND-SESSION-003" and doctor.status == "needs_attention"
+    noted = live.parse_doctor(0, '{"status":"ok","data":{"status":"healthy","issues":['
+                                 '{"code":"ND-MODEL-002","severity":"info"},'
+                                 '{"code":"ND-MODEL-002","severity":"notice"}],"waiting_messages":0}}')
+    assert [(issue.code, issue.severity) for issue in noted.issues] == [("ND-MODEL-002", "notice")]
     return "judges: doctor must agree with the daemon oracle; backlog, idle panes and the terminal run are exact"
 
 
