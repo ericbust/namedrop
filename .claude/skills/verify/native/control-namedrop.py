@@ -358,15 +358,15 @@ def main():
                 result = command(herdr, "pane", "read", panes["lead"], "--source", "visible").stdout
                 return result if all(text in result for text in texts) else None
 
-            (evidence / "tour-first.txt").write_text(wait(lambda: page("Welcome to Namedrop", "Page 1/4"), "first tour page"))
+            (evidence / "tour-first.txt").write_text(wait(lambda: page("◆ Namedrop › Tour", "● ○ ○ ○", "Welcome to Namedrop", "1 / 4"), "first tour page"))
             host("pane", "send-keys", panes["lead"], "right")
-            (evidence / "tour-second.txt").write_text(wait(lambda: page("Mention an agent", "Page 2/4"), "second tour page"))
+            (evidence / "tour-second.txt").write_text(wait(lambda: page("◆ Namedrop › Tour", "○ ● ○ ○", "Mention an agent", "2 / 4"), "second tour page"))
             host("pane", "send-keys", panes["lead"], "esc")
             wait(ready.exists, "shell prompt after closing tour")
             assert cli("address", "list", "--json")["data"] == []
             first_page, second_page = (evidence / "tour-first.txt").read_text(), (evidence / "tour-second.txt").read_text()
-            assert "Page 1/4" in first_page and "Name this pane" in first_page, first_page
-            assert "Page 2/4" in second_page and "Name this pane" not in second_page, second_page
+            assert "1 / 4" in first_page and "n name this pane" in first_page, first_page
+            assert "2 / 4" in second_page and "n name this pane" not in second_page, second_page
             marker = state / "tours-shown/welcome-1"
             assert marker.exists(), "Opening the tour did not record it as shown"
             cleared = body("ui", "reset-tour")

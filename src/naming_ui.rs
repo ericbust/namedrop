@@ -146,7 +146,9 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
             let color = io::stdout().is_terminal()
                 && io::stderr().is_terminal()
                 && env::var_os("NO_COLOR").is_none();
-            eprintln!("{}", chrome::render(&rows, color));
+            clear_screen();
+            let _ = io::stdout().flush();
+            let _ = write_frame(&mut io::stderr().lock(), &rows, popup_dimensions().1, color);
             if super::popup_input::is_rex(options, inherited) {
                 // Rex retains quick nonzero exits, even after the error was acknowledged.
                 if super::popup_input::read_close_key().is_ok() {
@@ -416,27 +418,26 @@ fn name_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<Option<String>, 
         result["alias"].as_str().unwrap_or("pane"),
         kind.as_str()
     );
-    println!();
-    show(&naming_chrome::message(
-        &["Name this pane"],
-        "named",
-        &named,
-        Color::Green,
-        &[("esc", "close")],
-        popup_dimensions().0,
-    ));
     let advice = &result["codex_app_server"];
     if advice.is_object() {
-        println!();
-        show_app_server_advice(advice)?;
+        show_app_server_advice(advice, &named)?;
+    } else {
+        show(&naming_chrome::message(
+            &["Name this pane"],
+            "named",
+            &named,
+            Color::Green,
+            &[("esc", "close")],
+            popup_dimensions().0,
+        ));
     }
     Ok(Some(named))
 }
 
 /// Codex's shared app-server advice from a `name` result.
-fn show_app_server_advice(advice: &serde_json::Value) -> Result<(), String> {
+fn show_app_server_advice(advice: &serde_json::Value, named: &str) -> Result<(), String> {
     let (width, height) = popup_dimensions();
-    let pages = naming_chrome::advice_pages(advice, width, height);
+    let pages = naming_chrome::advice_pages(advice, named, width, height);
     let mut page = 0;
     loop {
         show(&pages[page]);
@@ -1132,13 +1133,34 @@ fn clear_screen() {
 
 fn popup_dimensions() -> (usize, usize) {
     let (width, height) = crate::agent_status_ui::popup_size();
-    (width.clamp(1, 76), height.max(1))
+    (width.clamp(1, 100), height.max(1))
 }
 
 fn show(rows: &[Row]) {
+    static DRAWN: AtomicBool = AtomicBool::new(false);
+    if !io::stdout().is_terminal() && DRAWN.swap(true, Ordering::Relaxed) {
+        println!();
+    }
     clear_screen();
     let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
-    println!("{}", chrome::render(rows, color));
+    write_frame(&mut io::stdout().lock(), rows, popup_dimensions().1, color)
+        .expect("could not draw screen");
+}
+
+fn write_frame(
+    output: &mut impl Write,
+    rows: &[Row],
+    height: usize,
+    color: bool,
+) -> io::Result<()> {
+    let mut visible: Vec<Row> = rows.iter().take(height).cloned().collect();
+    if rows.len() > height
+        && let Some(last) = visible.last_mut()
+    {
+        *last = rows.last().expect("nonempty frame").clone();
+    }
+    output.write_all(chrome::render(&visible, color).as_bytes())?;
+    output.flush()
 }
 
 #[derive(Debug, PartialEq)]
@@ -1232,6 +1254,52 @@ fn prompt_line(label: &str) -> Result<Option<String>, String> {
     }
 }
 
+struct TypeChoice {
+    selected: Option<PaneType>,
+    answer: String,
+}
+
+impl TypeChoice {
+    fn new(selected: Option<PaneType>) -> Self {
+        Self {
+            selected,
+            answer: String::new(),
+        }
+    }
+
+    // The rendered choice and Enter's result always come from the same answer.
+    fn kind(&self) -> Option<PaneType> {
+        let answer = self.answer.trim().to_ascii_lowercase();
+        match answer.as_str() {
+            "" => self.selected,
+            "agent" => Some(PaneType::Agent),
+            "terminal" => Some(PaneType::Terminal),
+            value if value.bytes().all(|byte| matches!(byte, b'a' | b't')) => {
+                Some(if value.ends_with('a') {
+                    PaneType::Agent
+                } else {
+                    PaneType::Terminal
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle(&mut self) {
+        self.selected = Some(if self.kind() == Some(PaneType::Agent) {
+            PaneType::Terminal
+        } else {
+            PaneType::Agent
+        });
+        self.answer.clear();
+    }
+
+    fn reject(&mut self) {
+        self.selected = None;
+        self.answer.clear();
+    }
+}
+
 fn name_entry(
     default: Option<PaneType>,
     context: &str,
@@ -1240,18 +1308,17 @@ fn name_entry(
     let _mode = InputMode::polling()?;
     let interactive = io::stdin().is_terminal();
     let mut alias = Vec::new();
-    let mut kind = default.unwrap_or(PaneType::Terminal);
-    // With no detected type, Enter alone must not pick one: the person chooses.
-    let mut chosen = default.is_some();
+    let mut choice = TypeChoice::new(default);
     let mut choosing = false;
-    let mut answer = String::new();
     let mut notice = initial_notice.to_owned();
     let mut redraw = true;
     loop {
         if redraw {
             show(&naming_chrome::name(
                 &String::from_utf8_lossy(&alias),
-                chosen.then_some(kind),
+                choice.kind(),
+                choosing,
+                &choice.answer,
                 context,
                 &notice,
                 popup_dimensions().0,
@@ -1263,13 +1330,7 @@ fn name_entry(
             EditorKey::Cancel => return Ok(None),
             EditorKey::Idle | EditorKey::Other => {}
             EditorKey::Up | EditorKey::Down => {
-                kind = if kind == PaneType::Agent {
-                    PaneType::Terminal
-                } else {
-                    PaneType::Agent
-                };
-                chosen = true;
-                answer.clear();
+                choice.toggle();
                 redraw = true;
             }
             EditorKey::Enter if !choosing => {
@@ -1280,40 +1341,29 @@ fn name_entry(
                 redraw = true;
             }
             EditorKey::Enter => {
-                match answer.trim().to_ascii_lowercase().as_str() {
-                    "a" | "agent" => kind = PaneType::Agent,
-                    "t" | "terminal" => kind = PaneType::Terminal,
-                    "" if chosen => {}
-                    value
-                        if !value.is_empty()
-                            && value.bytes().all(|byte| matches!(byte, b'a' | b't')) => {}
-                    _ => {
-                        notice = "Choose terminal (t) or agent (a).".into();
-                        answer.clear();
-                        redraw = true;
-                        continue;
-                    }
-                }
+                let Some(kind) = choice.kind() else {
+                    notice = "Choose terminal (t) or agent (a).".into();
+                    choice.reject();
+                    redraw = true;
+                    continue;
+                };
                 return String::from_utf8(alias)
                     .map(|alias| Some((alias, kind)))
                     .map_err(|error| error.to_string());
             }
             EditorKey::Backspace => {
                 if choosing {
-                    answer.pop();
+                    if choice.answer.pop().is_none() {
+                        choosing = false;
+                    }
                 } else {
                     while alias.pop().is_some_and(|byte| !starts_character(byte)) {}
                 }
-                redraw = interactive;
+                redraw = true;
             }
             EditorKey::Char(byte) if choosing => {
-                match byte.to_ascii_lowercase() {
-                    b'a' => (kind, chosen) = (PaneType::Agent, true),
-                    b't' => (kind, chosen) = (PaneType::Terminal, true),
-                    _ => {}
-                }
-                answer.push(char::from(byte));
-                redraw = interactive;
+                choice.answer.push(char::from(byte));
+                redraw = true;
             }
             EditorKey::Char(byte) => {
                 alias.push(byte);
@@ -1325,7 +1375,68 @@ fn name_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::observing_pane;
+    #[test]
+    fn full_height_frames_write_exactly_the_height_without_a_final_newline() {
+        let rows = (0..24)
+            .map(|i| vec![crate::popup_chrome::text(&format!("row {i}"))])
+            .collect::<Vec<_>>();
+        for color in [false, true] {
+            let mut output = Vec::new();
+            super::write_frame(&mut output, &rows, 24, color).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(output.lines().count(), 24);
+            assert!(!output.ends_with('\n'));
+            assert!(output.starts_with("row 0"));
+            let mut clipped = Vec::new();
+            super::write_frame(&mut clipped, &rows, 8, color).unwrap();
+            let clipped = String::from_utf8(clipped).unwrap();
+            assert_eq!(clipped.lines().count(), 8);
+            assert!(clipped.ends_with("row 23"));
+        }
+    }
+    use super::{TypeChoice, observing_pane};
+    use namedrop::PaneType;
+
+    #[test]
+    fn undetected_type_requires_an_accepted_choice() {
+        let mut choice = TypeChoice::new(None);
+        assert_eq!(choice.kind(), None);
+        for answer in ["bash", "tmux", "agen", "ter"] {
+            choice.answer = answer.into();
+            assert_eq!(choice.kind(), None, "{answer}");
+            choice.reject();
+            assert_eq!(choice.kind(), None, "bare Enter after {answer}");
+        }
+        choice.toggle();
+        assert_eq!(choice.kind(), Some(PaneType::Agent));
+        choice.toggle();
+        assert_eq!(choice.kind(), Some(PaneType::Terminal));
+    }
+
+    #[test]
+    fn type_highlight_tracks_complete_words_and_shortcut_backspaces() {
+        let mut choice = TypeChoice::new(Some(PaneType::Terminal));
+        for (answer, expected) in [
+            ("a", PaneType::Agent),
+            ("at", PaneType::Terminal),
+            ("ata", PaneType::Agent),
+            ("agent", PaneType::Agent),
+            ("terminal", PaneType::Terminal),
+            ("TERMINAL", PaneType::Terminal),
+        ] {
+            choice.answer = answer.into();
+            assert_eq!(choice.kind(), Some(expected), "{answer}");
+        }
+        choice.answer = "at".into();
+        choice.answer.pop();
+        assert_eq!(choice.kind(), Some(PaneType::Agent));
+        choice.answer.pop();
+        assert_eq!(choice.kind(), Some(PaneType::Terminal));
+        choice.answer = "terminal".into();
+        choice.answer.pop();
+        assert_eq!(choice.kind(), None);
+    }
+
     use clap::Parser;
     use namedrop::mux::home::{Claimed, Inherited};
     use std::{collections::BTreeMap, ffi::OsString, io, path::Path};
@@ -1641,7 +1752,7 @@ mod rex_name_prompt_tests {
             "{shown}"
         );
         assert!(
-            attention < shown.find("↑↓ type  ↵ save").expect(&shown),
+            attention < shown.find("↑↓ type  ↵ next").expect(&shown),
             "{shown}"
         );
         assert_eq!(

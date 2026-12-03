@@ -17,7 +17,7 @@ pub(crate) fn pages(
     width: usize,
     height: usize,
 ) -> Vec<Vec<Row>> {
-    let width = width.min(76);
+    let width = width.min(100);
     if width == 0 || height == 0 {
         return vec![Vec::new()];
     }
@@ -153,12 +153,29 @@ pub(crate) fn pages(
             None,
         ));
     }
-    let reserved = if height >= 5 {
-        4 + usize::from(offer_tour)
-    } else {
-        1
+    let keys = |paged| {
+        let mut keys = Vec::new();
+        if paged {
+            keys.push(("←→", "page"));
+        }
+        if issues > 0 {
+            keys.push(("a", "ask an agent to help"));
+        }
+        keys.push(("r", "refresh"));
+        if offer_tour {
+            keys.push(("t", "tour"));
+        }
+        keys.push(("esc", "close"));
+        keys
     };
-    let per_page = height.saturating_sub(reserved).max(1);
+    let reserved = usize::from(height >= 5) * (2 + usize::from(offer_tour));
+    let mut per_page = height
+        .saturating_sub(reserved + chrome::footer_rows(&keys(false), "", width).len())
+        .max(1);
+    if body.len() > per_page {
+        // Counter widths can switch between two labeled rows and one keys-only row.
+        per_page = height.saturating_sub(reserved + 2).max(1);
+    }
     let count = body.len().div_ceil(per_page).max(1);
     let mut pages = Vec::new();
     for index in 0..count {
@@ -172,7 +189,13 @@ pub(crate) fn pages(
             rows.push(Vec::new());
         }
         rows.extend(body.iter().skip(index * per_page).take(per_page).cloned());
-        while rows.len() + 1 + usize::from(offer_tour && height >= 5) < height {
+        let page = if count > 1 {
+            format!("{} / {count}", index + 1)
+        } else {
+            String::new()
+        };
+        let footer = chrome::footer_rows(&keys(count > 1), &page, width);
+        while rows.len() + footer.len() + usize::from(offer_tour && height >= 5) < height {
             rows.push(Vec::new());
         }
         if offer_tour && height >= 5 {
@@ -181,24 +204,7 @@ pub(crate) fn pages(
                 width,
             ));
         }
-        let mut keys = Vec::new();
-        if count > 1 {
-            keys.push(("←→", "page"));
-        }
-        if issues > 0 {
-            keys.push(("a", "ask an agent to fix it"));
-        }
-        keys.push(("r", "refresh"));
-        if offer_tour {
-            keys.push(("t", "tour"));
-        }
-        keys.push(("esc", "close"));
-        let page = if count > 1 {
-            format!("{} / {count}", index + 1)
-        } else {
-            String::new()
-        };
-        rows.push(chrome::footer(&keys, &page, width));
+        rows.extend(footer);
         rows.truncate(height);
         pages.push(rows);
     }
@@ -414,6 +420,83 @@ mod tests {
     }
 
     #[test]
+    fn doctor_keeps_two_variation_selector_emoji_inside_the_border() {
+        let mut report = healthy();
+        let mut issue = issue();
+        issue.summary = "⚠️ repeated ⚠️ diagnostic".into();
+        report.issues.push(issue);
+        for width in [40, 50, 60, 72, 100] {
+            let pages = pages(&report, "", false, width, 24);
+            let text: String = pages
+                .iter()
+                .map(|page| chrome::render(page, false))
+                .collect();
+            assert_eq!(text.matches("⚠️").count(), 2);
+            for rows in pages {
+                assert!(rows.iter().all(|row| chrome::width(row) <= width));
+                assert_eq!(rows.len(), 24);
+                assert!(!chrome::render(&rows, false).ends_with('\n'));
+            }
+        }
+    }
+
+    #[test]
+    fn doctor_reserves_wrapped_help_footer_and_uses_the_available_width() {
+        let mut report = healthy();
+        report.issues.push(issue());
+        for width in [50, 60, 72, 84, 100] {
+            for rows in pages(&report, "", true, width, 24) {
+                let plain = chrome::render(&rows, false);
+                assert!(plain.contains("a ask an agent to help"), "{plain}");
+                assert!(
+                    plain.lines().last().unwrap().contains("esc close"),
+                    "{plain}"
+                );
+                assert_eq!(rows.len(), 24);
+                assert!(rows.iter().all(|row| chrome::width(row) <= width));
+                assert!(rows.iter().any(|row| chrome::width(row) == width));
+            }
+        }
+    }
+
+    #[test]
+    fn doctor_reserves_the_actual_multi_digit_page_counter() {
+        let mut report = healthy();
+        let mut issue = issue();
+        issue.explanation = "copyable diagnostic detail ".repeat(800);
+        report.issues.push(issue);
+        let pages = pages(&report, "", true, 68, 24);
+        assert!(pages.len() >= 10);
+        for (index, rows) in pages.iter().enumerate() {
+            let plain = chrome::render(rows, false);
+            assert_eq!(rows.len(), 24);
+            let footer = plain.lines().last().unwrap();
+            assert!(footer.contains("esc close"), "{plain}");
+            assert!(
+                footer.ends_with(&format!("{} / {}", index + 1, pages.len())),
+                "{plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn doctor_keeps_controls_when_a_large_counter_switches_footer_layout() {
+        let mut report = healthy();
+        let mut issue = issue();
+        issue.severity = HealthSeverity::Info;
+        issue.explanation = "abcdefghijklmnopqrst\n".repeat(21_000);
+        report.issues.push(issue);
+        let pages = pages(&report, "", false, 20, 24);
+        assert!(pages.len() >= 1_000);
+        for (index, rows) in pages.iter().enumerate() {
+            let plain = chrome::render(rows, false);
+            let footer = plain.lines().last().unwrap();
+            assert!(footer.contains("esc"), "page {}: {plain}", index + 1);
+            assert!(footer.ends_with(&format!("{} / {}", index + 1, pages.len())));
+        }
+    }
+
+    #[test]
     fn doctor_escapes_invisible_formatting_in_every_untrusted_field() {
         for character in [
             '\u{00ad}',
@@ -478,14 +561,21 @@ mod tests {
         attention.issues = vec![issue()];
         attention.status = HealthStatus::NeedsAttention;
         attention.waiting_messages = 3;
-        for (name, report) in [("doctor", healthy), ("doctor-issue", attention)] {
-            let pages = pages(&report, "", false, 74, 24);
-            for (extension, color) in [("ansi", true), ("txt", false)] {
-                std::fs::write(
-                    directory.join(format!("{name}.{extension}")),
-                    chrome::render(&pages[0], color),
-                )
-                .unwrap();
+        for width in [60, 74, 100] {
+            for (name, report) in [("doctor", &healthy), ("doctor-issue", &attention)] {
+                let pages = pages(report, "", false, width, 24);
+                let suffix = if width == 74 {
+                    String::new()
+                } else {
+                    format!("-{width}")
+                };
+                for (extension, color) in [("ansi", true), ("txt", false)] {
+                    std::fs::write(
+                        directory.join(format!("{name}{suffix}.{extension}")),
+                        chrome::render(&pages[0], color),
+                    )
+                    .unwrap();
+                }
             }
         }
     }

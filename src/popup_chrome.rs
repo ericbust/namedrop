@@ -1,5 +1,5 @@
 //! Shared popup layout. Text is sanitized by the caller before becoming a span.
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Color {
@@ -147,7 +147,8 @@ pub(crate) fn render(rows: &[Row], color: bool) -> String {
 
 pub(crate) fn width(row: &Row) -> usize {
     row.iter()
-        .map(|span| UnicodeWidthStr::width(span.text.as_str()))
+        .flat_map(|span| span.text.chars())
+        .map(|ch| ch.width().unwrap_or(0))
         .sum()
 }
 
@@ -280,7 +281,7 @@ pub(crate) fn exact_wrap(text: &str, width: usize) -> Vec<String> {
 fn align(left: Row, right: Row, columns: usize) -> Row {
     let left_width = width(&left);
     let right_width = width(&right);
-    if right_width == 0 || left_width + right_width + 1 > columns {
+    if right_width == 0 || left_width + right_width + usize::from(left_width > 0) > columns {
         return clip(&left, columns);
     }
     let mut row = left;
@@ -325,20 +326,21 @@ fn key_rank(key: &str) -> u8 {
     }
 }
 
-pub(crate) fn footer(pairs: &[(&str, &str)], right: &str, columns: usize) -> Row {
-    fn hints(pairs: &[(&str, &str)], labels: bool) -> Row {
-        let mut row = Vec::new();
-        for (index, (key, label)) in pairs.iter().enumerate() {
-            if index > 0 {
-                row.push(text("  "));
-            }
-            row.push(bold(&key_name(key), Color::Magenta));
-            if labels || key_rank(key) == 3 {
-                row.push(dim(&format!(" {}", label.to_lowercase())));
-            }
+fn hints(pairs: &[(&str, &str)], labels: bool) -> Row {
+    let mut row = Vec::new();
+    for (index, (key, label)) in pairs.iter().enumerate() {
+        if index > 0 {
+            row.push(text("  "));
         }
-        row
+        row.push(bold(&key_name(key), Color::Magenta));
+        if labels || key_rank(key) == 3 {
+            row.push(dim(&format!(" {}", label.to_lowercase())));
+        }
     }
+    row
+}
+
+pub(crate) fn footer(pairs: &[(&str, &str)], right: &str, columns: usize) -> Row {
     let mut pairs = pairs.to_vec();
     pairs.sort_by_key(|(key, _)| key_rank(key));
     let mut left = hints(&pairs, true);
@@ -356,6 +358,32 @@ pub(crate) fn footer(pairs: &[(&str, &str)], right: &str, columns: usize) -> Row
             .unwrap_or_default();
     }
     align(left, vec![dim(right)], columns)
+}
+
+pub(crate) fn footer_rows(pairs: &[(&str, &str)], right: &str, columns: usize) -> Vec<Row> {
+    let mut pairs = pairs.to_vec();
+    pairs.sort_by_key(|(key, _)| key_rank(key));
+    let available = if right.is_empty() {
+        columns
+    } else {
+        columns.saturating_sub(width(&vec![dim(right)]) + 1)
+    };
+    let left = hints(&pairs, true);
+    if width(&left) <= available {
+        return vec![align(left, vec![dim(right)], columns)];
+    }
+    for split in (1..pairs.len()).rev() {
+        let first = hints(&pairs[..split], true);
+        let last = hints(&pairs[split..], true);
+        if width(&first) <= columns && width(&last) <= available {
+            return vec![first, align(last, vec![dim(right)], columns)];
+        }
+    }
+    vec![align(
+        footer(&pairs, "", available),
+        vec![dim(right)],
+        columns,
+    )]
 }
 
 pub(crate) fn inner_width(columns: usize) -> usize {
@@ -391,13 +419,13 @@ pub(crate) fn card(
     };
     let title = clip(
         &vec![bold(&format!(" {title} "), color)],
-        columns.saturating_sub(2 + width(&meta) + UnicodeWidthStr::width(ending)),
+        columns.saturating_sub(2 + width(&meta) + width(&vec![text(ending)])),
     );
     let mut top = vec![border("╭─", color)];
     top.extend(title);
     top.push(border(
         &"─".repeat(
-            columns.saturating_sub(width(&top) + width(&meta) + UnicodeWidthStr::width(ending)),
+            columns.saturating_sub(width(&top) + width(&meta) + width(&vec![text(ending)])),
         ),
         color,
     ));
@@ -431,32 +459,27 @@ pub(crate) fn selection(row: &Row, columns: usize) -> Row {
 }
 
 pub(crate) fn pill(status: &str) -> Row {
-    let (symbol, label, background, foreground, strong) = match status {
-        "idle" | "Idle" => ("●", "idle", Color::Green, Color::Black, true),
-        "working" | "Working" | "busy" | "running" => {
-            ("●", "working", Color::Green, Color::Black, true)
-        }
-        "blocked" | "Blocked" | "needs you" | "Needs you" | "attention" => {
-            ("▲", "blocked", Color::Yellow, Color::Black, true)
-        }
-        "off" | "delivery off" | "Delivery off" => {
-            ("✕", "delivery off", Color::Red, Color::Black, true)
-        }
-        "failed" | "Failed" => ("✕", "failed", Color::Red, Color::Black, true),
-        "held" | "Held" => ("▲", "held", Color::Yellow, Color::Black, true),
-        "cancelled" | "Cancelled" => ("▲", "cancelled", Color::Yellow, Color::Black, true),
-        "sent" | "Sent" => ("●", "sent", Color::Blue, Color::Black, true),
-        "received" | "Received" => ("●", "received", Color::Blue, Color::Black, true),
-        "settled" | "Settled" => ("●", "settled", Color::Blue, Color::Black, true),
-        "unknown" | "Unknown" | "" => ("○", "unknown", Color::Quiet, Color::White, false),
-        other => ("○", other, Color::Quiet, Color::White, false),
+    let (symbol, label, background, foreground) = match status {
+        "idle" | "Idle" => ("●", "idle", Color::Green, Color::Black),
+        "working" | "Working" | "busy" | "running" => ("●", "working", Color::Green, Color::Black),
+        "blocked" | "Blocked" | "attention" => ("▲", "blocked", Color::Yellow, Color::Black),
+        "needs you" | "Needs you" => ("▲", "needs you", Color::Yellow, Color::Black),
+        "off" | "delivery off" | "Delivery off" => ("✕", "delivery off", Color::Red, Color::Black),
+        "failed" | "Failed" => ("✕", "failed", Color::Red, Color::Black),
+        "held" | "Held" => ("▲", "held", Color::Yellow, Color::Black),
+        "cancelled" | "Cancelled" => ("▲", "cancelled", Color::Yellow, Color::Black),
+        "sent" | "Sent" => ("●", "sent", Color::Blue, Color::Black),
+        "received" | "Received" => ("●", "received", Color::Blue, Color::Black),
+        "settled" | "Settled" => ("●", "settled", Color::Blue, Color::Black),
+        "unknown" | "Unknown" | "" => ("○", "unknown", Color::Quiet, Color::White),
+        other => ("○", other, Color::Quiet, Color::White),
     };
     vec![styled(
         &format!(" {symbol} {label} "),
         Style {
             fg: Some(foreground),
             bg: Some(background),
-            bold: strong,
+            bold: false,
             ..Style::default()
         },
     )]
@@ -655,6 +678,79 @@ mod tests {
             render(&[row], false),
             "↑↓ type  ↵ save  r refresh  esc close"
         );
+    }
+
+    #[test]
+    fn persona_footer_keeps_every_label_at_rex_widths() {
+        let pairs = [
+            ("↵", "save"),
+            ("e", "edit"),
+            ("g", "generic"),
+            ("a", "use suggestion"),
+            ("s", "suggest again"),
+            ("esc", "cancel"),
+        ];
+        for columns in [50, 60, 72] {
+            let rows = footer_rows(&pairs, "", columns);
+            let plain = render(&rows, false);
+            for (key, label) in pairs {
+                assert!(
+                    plain.contains(&format!("{key} {label}")),
+                    "{columns}: {plain}"
+                );
+            }
+            assert!(rows.len() <= 2);
+            assert!(rows.iter().all(|row| width(row) <= columns));
+        }
+    }
+
+    #[test]
+    fn keys_only_footer_still_reserves_the_page_indicator() {
+        let pairs = [
+            ("↑↓", "select"),
+            ("←→", "page"),
+            ("↵", "manage"),
+            ("n", "name this pane"),
+            ("r", "refresh"),
+            ("esc", "close"),
+        ];
+        for columns in 15..=100 {
+            let rows = footer_rows(&pairs, "1 / 2", columns);
+            assert!(rows.iter().all(|row| width(row) <= columns));
+            assert!(render(&rows, false).ends_with("1 / 2"));
+        }
+    }
+
+    #[test]
+    fn footer_reserves_metadata_on_only_the_last_wrapped_line() {
+        let pairs = [("↑↓", "scroll 1/2"), ("r", "refresh"), ("esc", "close")];
+        let rows = footer_rows(&pairs, "facts 25s · summary 21s", 40);
+        let plain = render(&rows, false);
+        assert_eq!(rows.len(), 2);
+        for pair in [
+            "↑↓ scroll 1/2",
+            "r refresh",
+            "esc close",
+            "facts 25s · summary 21s",
+        ] {
+            assert!(plain.contains(pair), "{plain}");
+        }
+    }
+
+    #[test]
+    fn variation_selectors_use_the_same_cells_for_measurement_and_wrapping() {
+        let row = vec![text("⚠️ ⚠️")];
+        assert_eq!(width(&row), 3);
+        let rows = card("note", vec![row], Color::Yellow, "", 40, None);
+        assert!(rows.iter().all(|row| width(row) == 40));
+    }
+
+    #[test]
+    fn pills_preserve_needs_you_and_use_plain_black_text() {
+        let row = pill("Needs you");
+        assert_eq!(render(std::slice::from_ref(&row), false), " ▲ needs you ");
+        assert_eq!(row[0].style.fg, Some(Color::Black));
+        assert!(!row[0].style.bold);
     }
 
     #[test]

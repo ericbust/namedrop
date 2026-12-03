@@ -1126,7 +1126,7 @@ fn a_pane_smaller_than_the_layout_is_drawn_at_its_real_size() {
     assert!(
         very_wide
             .lines()
-            .all(|line| UnicodeWidthStr::width(line) <= 76)
+            .all(|line| UnicodeWidthStr::width(line) <= 100)
     );
 }
 
@@ -1493,13 +1493,13 @@ fn double_width_and_combining_text_is_measured_in_display_cells() {
     assert!(row.contains("@レビュー"), "{row:?}");
     assert!(row.contains('…'), "{row:?}");
     assert!(row.contains("received"), "{row:?}");
-    assert_eq!(UnicodeWidthStr::width(row), 76, "{row:?}");
+    assert_eq!(UnicodeWidthStr::width(row), 100, "{row:?}");
     let unknown = roomy
         .lines()
         .find(|line| line.contains("Update the shortcut page"))
         .unwrap();
     assert!(unknown.contains("配達済み"), "{unknown:?}");
-    assert_eq!(UnicodeWidthStr::width(unknown), 76, "{unknown:?}");
+    assert_eq!(UnicodeWidthStr::width(unknown), 100, "{unknown:?}");
     assert!(
         roomy.contains("Delivery state this panel does not recognise"),
         "{roomy}"
@@ -1509,7 +1509,7 @@ fn double_width_and_combining_text_is_measured_in_display_cells() {
         .lines()
         .find(|line| line.contains("Review the timeout handling"))
         .unwrap();
-    assert_eq!(UnicodeWidthStr::width(ascii_row), 76, "{ascii_row:?}");
+    assert_eq!(UnicodeWidthStr::width(ascii_row), 100, "{ascii_row:?}");
 }
 
 #[test]
@@ -1738,7 +1738,10 @@ fn a_refresh_never_shows_the_previous_passs_descriptions_over_new_output() {
     let last = last_frame(&text);
     assert!(!last.contains("Stale peer prose."), "{text}");
     assert!(!last.contains("First pass prose."), "{text}");
-    assert!(last.contains("now running the release checks"), "{text}");
+    assert!(
+        flat(last).contains("now running the release checks"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1945,6 +1948,7 @@ fn render_popup_fixtures() {
     state.snapshot.as_mut().unwrap()["panes"] = json!([
         pane("p1", "lead", "idle"),
         pane("p2", "reviewer", "working"),
+        pane("p4", "docs", "attention"),
     ]);
     state.snapshot.as_mut().unwrap()["origin"]["status"] = json!("idle");
     state.summary.as_mut().unwrap()["origin_description"] =
@@ -1985,7 +1989,7 @@ fn entry_errors_use_the_same_chrome_and_plain_layout() {
         assert!(!plain.contains('\u{1b}'));
         assert!(!plain.contains("[2J"));
         for line in plain.lines() {
-            assert!(UnicodeWidthStr::width(line) <= width.min(76), "{line:?}");
+            assert!(UnicodeWidthStr::width(line) <= width.min(100), "{line:?}");
         }
         if width >= 40 {
             assert!(plain.starts_with("◆ Namedrop › Agent status"));
@@ -1993,4 +1997,84 @@ fn entry_errors_use_the_same_chrome_and_plain_layout() {
             assert!(plain.ends_with("esc close"));
         }
     }
+}
+
+#[test]
+fn peer_names_use_twelve_display_cells_before_the_status() {
+    let mut state = ready();
+    state.snapshot.as_mut().unwrap()["waits"] = json!([]);
+    let names = ["a", "longer-name", "界界界界界界界", "cafe\u{301}"];
+    let states = ["idle", "working", "attention", "unknown"];
+    state.snapshot.as_mut().unwrap()["panes"] = json!(
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| pane(&format!("peer-{i}"), name, states[i]))
+            .collect::<Vec<_>>()
+    );
+    state.summary.as_mut().unwrap()["peers"] = json!(names.iter().enumerate().map(|(i, _)| json!({"pane_id": format!("peer-{i}"), "description": "ALIGNED_DESCRIPTION"})).collect::<Vec<_>>());
+    let text = frame(&state, 100, 80, NOW);
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("ALIGNED_DESCRIPTION"))
+        .collect();
+    assert_eq!(rows.len(), names.len(), "{text}");
+    for row in rows {
+        let before_pill = row.split(['●', '▲', '○']).next().unwrap();
+        assert_eq!(UnicodeWidthStr::width(before_pill), 17, "{row:?}");
+        let before_description = row.split("ALIGNED_DESCRIPTION").next().unwrap();
+        assert_eq!(UnicodeWidthStr::width(before_description), 31, "{row:?}");
+    }
+}
+
+#[test]
+fn status_uses_up_to_one_hundred_columns() {
+    for width in [84, 100, 150] {
+        let text = frame(&ready(), width, 40, NOW);
+        assert_eq!(
+            text.lines().map(UnicodeWidthStr::width).max(),
+            Some(width.min(100))
+        );
+    }
+}
+
+#[test]
+fn timing_survives_on_its_own_dim_row_when_the_footer_is_full() {
+    for (state, timing) in [
+        (ready(), "facts 2s · summary 1s"),
+        (
+            State {
+                working: true,
+                ..State::default()
+            },
+            "Collecting…",
+        ),
+    ] {
+        for width in [40, 41] {
+            let plain = frame(&state, width, 24, NOW);
+            let shown = painted(&state, width, 24, NOW, true);
+            assert_eq!(plain.lines().count(), 24);
+            assert_eq!(strip_colour(&shown), plain);
+            let timing_line = line_of(&plain, timing);
+            let controls = line_of(&plain, "↑↓");
+            assert_eq!(timing_line + 1, controls, "{width}: {plain}");
+            assert!(
+                plain.lines().last().unwrap().contains("esc close"),
+                "{plain}"
+            );
+            assert!(
+                shown.contains(&format!("\u{1b}[2m{timing}\u{1b}[0m")),
+                "{shown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn attention_status_keeps_the_original_words() {
+    let mut state = ready();
+    state.snapshot.as_mut().unwrap()["origin"]["status"] = json!("attention");
+    let text = frame(&state, 100, 40, NOW);
+    assert!(text.contains("▲ needs you"), "{text}");
+    assert!(!text.contains("▲ blocked"), "{text}");
 }

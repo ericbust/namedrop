@@ -38,7 +38,7 @@ const DEFAULT_HEIGHT: usize = 24;
 const SPACED_HEIGHT: usize = 8;
 const ROOMY_HEIGHT: usize = 10;
 /// Wider than this and lines get hard to read, so they stop growing.
-const MAX_WIDTH: usize = 76;
+const MAX_WIDTH: usize = 100;
 /// Below this the two-column rows stop fitting and every row becomes stacked.
 const NARROW_WIDTH: usize = 48;
 /// How much of a pane's terminal tail the panel will show. Enough to recognise
@@ -734,14 +734,52 @@ fn layout(state: &State, width: usize, height: usize, now_ms: u64) -> (Vec<Row>,
     let with_header = height >= 2;
     let space_below_header = height >= SPACED_HEIGHT;
     let space_above_footer = height >= ROOMY_HEIGHT;
-    let reserved = 1
-        + usize::from(with_header)
+    let reserved = usize::from(with_header)
         + usize::from(space_below_header)
         + usize::from(space_above_footer);
-    let visible = height - reserved;
     let body = sections(state, width);
-    let furthest = body.len().saturating_sub(visible);
-    let scroll = state.scroll.min(furthest);
+    let mut footer_height = 1;
+    let (visible, furthest, scroll, footer) = loop {
+        let visible = height - reserved - footer_height;
+        let furthest = body.len().saturating_sub(visible);
+        let scroll = state.scroll.min(furthest);
+        let scroll_label = if furthest > 0 {
+            format!("scroll {}/{}", scroll + 1, furthest + 1)
+        } else {
+            "scroll".to_owned()
+        };
+        let pairs = [
+            ("↑↓", scroll_label.as_str()),
+            ("r", "refresh"),
+            ("esc", "close"),
+        ];
+        let timing = timing(state, now_ms);
+        let controls = |right: &str| {
+            if width < 30 {
+                vec![chrome::footer(&pairs, right, width)]
+            } else {
+                chrome::footer_rows(&pairs, right, width)
+            }
+        };
+        let mut footer = controls("");
+        if !timing.is_empty() {
+            if chrome::width(footer.last().unwrap()) + 2 + count(&timing) <= width {
+                footer = controls(&timing);
+            } else {
+                footer.insert(0, chrome::clip(&vec![chrome::dim(&timing)], width));
+            }
+        }
+        // On very short panes, retain the final controls before timing or prose.
+        let available = height - reserved;
+        if footer.len() > available {
+            footer.drain(..footer.len() - available);
+        }
+        if footer.len() <= footer_height {
+            break (visible, furthest, scroll, footer);
+        }
+        // Reserving another row can lengthen the scroll count, so recompute it.
+        footer_height = footer.len();
+    };
     let origin = state
         .snapshot
         .as_ref()
@@ -766,20 +804,11 @@ fn layout(state: &State, width: usize, height: usize, now_ms: u64) -> (Vec<Row>,
     if space_above_footer {
         lines.push(Vec::new());
     }
-    let scroll_label = if furthest > 0 {
-        format!("scroll {}/{}", scroll + 1, furthest + 1)
-    } else {
-        "scroll".to_owned()
-    };
-    let mut footer = chrome::footer(
-        &[("↑↓", &scroll_label), ("r", "refresh"), ("esc", "close")],
-        &timing(state, now_ms),
-        width,
-    );
-    if width < 30 {
-        footer = chrome::footer(&[("↑↓", ""), ("r", ""), ("esc", "")], "", width);
-    }
-    lines.push(footer);
+    lines.extend(std::iter::repeat_n(
+        Vec::new(),
+        footer_height - footer.len(),
+    ));
+    lines.extend(footer);
     (lines, furthest)
 }
 
@@ -1342,14 +1371,15 @@ fn lookup(descriptions: &[(String, String)], pane_id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The widest common pill, ` ○ unknown `, so shorter ones pad to it.
-const PILL_COLUMN: usize = 11;
+/// The widest common pill, ` ▲ needs you `, so shorter ones pad to it.
+const PILL_COLUMN: usize = 13;
 
 /// Names and status pills come from facts. Descriptions can only fill prose spans.
 fn row(name: &str, headline: &str, state: &str, notes: &[String], width: usize) -> Vec<Row> {
     let name_width = 12.min(width);
     let name = clip(name, name_width);
-    let mut prefix = vec![chrome::bold(&name, Color::Cyan), chrome::text("  ")];
+    let mut prefix = chrome::pad(&vec![chrome::bold(&name, Color::Cyan)], name_width);
+    prefix.push(chrome::text("  "));
     // Pills differ in width; padding them keeps every description in one column.
     let pill = chrome::pill(state);
     let pill_pad = PILL_COLUMN.saturating_sub(chrome::width(&pill));

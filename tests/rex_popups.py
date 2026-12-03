@@ -195,8 +195,8 @@ def main():
             (args.out / (mode + ".txt")).write_text(text)
             if mode == "status":
                 # The pane and this layer are the only blocks, and the layer is not a pane to describe.
-                elsewhere = text.split("Elsewhere in this workspace", 1)[1].strip().splitlines()[0]
-                assert elsewhere.startswith("No other agents"), "status listed its own layer: " + repr(text)
+                elsewhere = text.split("elsewhere in", 1)[1]
+                assert "No other agents in this Rex session." in elsewhere, "status listed its own layer: " + repr(text)
             send_key(layer, "escape")
             wait_for(blocks, lambda ids: layer not in ids, mode + " layer did not close")
             evidence["checks"].append(mode + " opens, paints its own screen and closes")
@@ -209,7 +209,8 @@ def main():
         opened = blocks() - before
         assert len(opened) == 1, opened
         layer = opened.pop()
-        painted(layer, ["agents are available"], "typed launch did not paint Doctor")
+        painted(layer, ["◆ Namedrop › Doctor", "agents", "r refresh", "esc close"],
+                "typed launch did not paint Doctor")
         send_key(layer, "escape")
         wait_for(blocks, lambda ids: layer not in ids, "typed launch layer did not close")
         evidence["checks"].append("ui launch typed in the target pane opens its layer")

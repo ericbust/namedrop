@@ -4,15 +4,16 @@ Each release is a section here, newest first. The GitHub release for a version u
 
 ## [1.13.0] - 2026-12-03
 
-Namedrop's screens have a new look in Herdr and in Rex. Every screen works as in 1.12.0, apart from the pane type choice when you name a pane.
+Namedrop's screens have a new look in Herdr and in Rex. They work as in 1.12.0, apart from how you choose the pane type when you name a pane.
 
 ### Changed
 
-- Every Namedrop screen opens with the same header, such as `◆ Namedrop › Names` or `◆ Namedrop › Doctor`, and groups its content in boxes with coloured titles. An agent's status, such as `● idle`, shows as a coloured label. The screens use your terminal's own 16 colours, so they follow its theme, and `NO_COLOR` turns colour off.
-- Every screen lists its keys on its last line in the same order: arrow keys, then Enter, then letter keys, then Esc. The keys themselves are unchanged.
+- Every Namedrop screen opens with the same header, such as `◆ Namedrop › Names` or `◆ Namedrop › Doctor`, and groups its content in boxes with coloured titles. An agent's status, such as `● idle` or `▲ needs you`, shows as a coloured label. The screens use your terminal's own 16 colours, so they follow its theme, and `NO_COLOR` turns colour off. They fill the popup up to 100 columns wide.
+- Every screen lists its keys at the bottom in the same order: arrow keys, then Enter, then letter keys, then Esc. In a narrow pane the list wraps onto a second line. The keys themselves are unchanged.
 - Doctor opens with its verdict, then shows how many agents, terminals, waiting messages and reminders it found, then one box for each issue. Each issue shows its code, what is wrong and each command that fixes it on its own line after `$`. Every character of a command is kept, so you can copy it.
-- **Name this pane** chooses agent or terminal from a list under the name. Press <kbd>↑</kbd> or <kbd>↓</kbd>, or type <kbd>a</kbd> or <kbd>t</kbd>. Enter keeps the detected type. When Namedrop can't tell what runs in the pane, neither type is marked and you have to choose one. Typing `agent` or `terminal` still works.
-- Agent status shows when its facts and summary were collected on its last line, beside its keys.
+- In **Name this pane**, type the name and press Enter, then choose agent or terminal from the list under the name with <kbd>↑</kbd> or <kbd>↓</kbd>, or with <kbd>a</kbd> or <kbd>t</kbd>, and press Enter again. The detected type starts selected. When Namedrop can't tell what runs in the pane, neither type is selected and Enter waits until you choose one. Typing `agent` or `terminal` still works, and Backspace returns to the name.
+- The tour shows its page as dots in the header and as `1 / 4` beside its keys. Manage shows its page number the same way.
+- Agent status shows when its facts and summary were collected beside its keys, or on its own line above them when the popup is narrow.
 - Every Namedrop popup in Herdr is titled **Namedrop**. The screen's own header names the screen.
 
 ## [1.12.0] - 2026-12-01

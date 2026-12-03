@@ -123,7 +123,7 @@ fn waits_for_one_key(
         let mut byte = [0];
         while stderr.read(&mut byte).unwrap() != 0 {
             text.push(byte[0] as char);
-            if text.ends_with("Press any key to close: ") || text.ends_with("esc close\n") {
+            if text.ends_with("Press any key to close: ") || text.ends_with("esc close") {
                 sent.send(()).unwrap();
             }
         }

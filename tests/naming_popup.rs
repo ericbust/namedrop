@@ -420,7 +420,7 @@ fn doctor_popup_asks_the_invoking_agent_and_leaves_the_issues_open() {
     );
     assert!(quiet.status.success(), "{quiet:?}");
     let text = String::from_utf8_lossy(&quiet.stdout);
-    assert!(text.contains("a ask an agent to fix it"), "{text}");
+    assert!(text.contains("a ask an agent to help"), "{text}");
     assert!(!text.contains("Asked @"), "{text}");
     assert!(
         !f.0.join("prompt").exists(),
@@ -877,7 +877,7 @@ fn management_rechecks_the_physical_pane_after_the_menu_choice() {
     input.write_all(b"\n").unwrap();
     let mut displayed = Vec::new();
     let mut byte = [0];
-    while !displayed.ends_with(b"esc back\n") {
+    while !displayed.ends_with(b"esc back") {
         assert_eq!(child.stdout.as_mut().unwrap().read(&mut byte).unwrap(), 1);
         displayed.push(byte[0]);
     }
@@ -1825,7 +1825,7 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
     };
     let text = || String::from_utf8_lossy(&shown.lock().unwrap()).into_owned();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !text().contains("1 / 2") {
+    while !text().contains("1 / ") {
         assert!(
             std::time::Instant::now() < deadline,
             "the advice first page never appeared: {}",
@@ -1837,14 +1837,14 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
         child.try_wait().unwrap().is_none(),
         "advice closed before paging"
     );
-    stdin.write_all(b">").unwrap();
     while !text().contains(codex_app_server::ENABLE) {
         assert!(
             std::time::Instant::now() < deadline,
             "the popup never offered to close: {}",
             text()
         );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        stdin.write_all(b">").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(
@@ -1887,4 +1887,95 @@ fn pane_type_arrows_and_repeated_shortcuts_select_the_latest_choice() {
     let out = fixture.run("cancel\n\u{1b}[B\u{1b}", true);
     assert!(out.status.success(), "{out:?}");
     assert!(!fixture.0.join("state/namedrop.sqlite3").exists());
+}
+
+#[test]
+fn rejected_pane_type_cannot_be_saved_by_a_following_bare_enter() {
+    for answer in ["bash", "tmux"] {
+        let f = Fixture::new();
+        let out = f.run(&format!("build\n{answer}\n\n\u{1b}"), false);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            !f.0.join("state/namedrop.sqlite3").exists(),
+            "{answer} saved a type"
+        );
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            shown.matches("Choose terminal (t) or agent (a).").count() >= 2,
+            "bare Enter accepted a rejected {answer}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn backspace_from_empty_type_answer_returns_to_name() {
+    let f = Fixture::new();
+    let out = f.run("build\n\u{7f}-logs\nterminal\n", false);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(f.addresses()[0]["alias"], "build-logs");
+    assert_eq!(f.addresses()[0]["pane_type"], "terminal");
+}
+
+#[test]
+fn pane_type_steps_and_words_match_the_saved_type_in_a_real_terminal() {
+    for answer in ["t", "terminal"] {
+        let f = Fixture::new();
+        let command = f.command();
+        let out = crate::binary::command("/usr/bin/python3")
+            .envs(command.get_envs().filter_map(|(key, value)| value.map(|v| (key, v))))
+            .env("NO_COLOR", "1")
+            .env("TEST_AGENT", "1")
+            .args(["-c", r#"
+import os, pty, select, subprocess, sys, time
+master, slave = pty.openpty()
+child = subprocess.Popen([sys.argv[1], 'ui', 'run', 'name'], stdin=slave, stdout=slave, stderr=slave)
+transcript = bytearray()
+def expect(text):
+    received = bytearray()
+    deadline = time.monotonic() + 5
+    while text.encode() not in received:
+        assert time.monotonic() < deadline, (text, bytes(transcript))
+        if select.select([master], [], [], 0.1)[0]:
+            chunk = os.read(master, 65536)
+            assert chunk, bytes(transcript)
+            received.extend(chunk)
+            transcript.extend(chunk)
+    return received.decode()
+try:
+    first = expect('esc cancel')
+    assert '↵ next' in first, first
+    for letter in 'build':
+        os.write(master, letter.encode())
+        named = expect('esc cancel')
+    assert '@build▌' in named, named
+    os.write(master, b'\n')
+    choosing = expect('esc cancel')
+    assert '↵ save' in choosing and '↑↓ choose' in choosing, choosing
+    assert '@build▌' not in choosing, choosing
+    for letter in sys.argv[2]:
+        os.write(master, letter.encode())
+        chosen = expect('esc cancel')
+    assert '❯ ● terminal' in chosen, chosen
+    assert '❯ ● agent' not in chosen, chosen
+    os.write(master, b'\n')
+    assert child.wait(timeout=5) == 0, bytes(transcript)
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    os.close(master)
+    os.close(slave)
+"#])
+            .arg(crate::binary::namedrop_path())
+            .arg(answer)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(f.addresses()[0]["alias"], "build");
+        assert_eq!(f.addresses()[0]["pane_type"], "terminal");
+    }
 }

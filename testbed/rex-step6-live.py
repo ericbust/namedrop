@@ -275,7 +275,7 @@ def name_from_palette(run, lane, agent):
         shown = lane.screen(layer)
         if shown not in screens:
             screens.append(shown)
-        if ("Pane type:" in shown or "Enter Save" in shown) and (
+        if ("pane type" in shown or "↵ save" in shown) and (
                 shown != pressed or time.monotonic() - pressed_at > 5):
             lane.key(layer, "enter")
             pressed, pressed_at = shown, time.monotonic()
