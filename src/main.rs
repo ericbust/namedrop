@@ -1,6 +1,9 @@
 use clap::error::ErrorKind;
 mod agent_status_ui;
+mod doctor_ui;
+mod naming_chrome;
 mod naming_ui;
+mod popup_chrome;
 mod popup_input;
 mod prompt_hook;
 mod stop_hook;

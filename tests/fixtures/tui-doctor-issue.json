@@ -1,0 +1,19 @@
+{
+  "code": "ND-SESSION-003",
+  "severity": "blocked",
+  "summary": "Codex shares one app server across sessions.",
+  "explanation": "Mentions to @codex can stall until it restarts alone.",
+  "repair": {
+    "kind": "human_decision",
+    "prompt": "Restart Codex after stopping the shared server.",
+    "operation": null,
+    "input": null,
+    "command": null
+  },
+  "diagnostic": {
+    "steps": [
+      "codex app-server daemon stop",
+      "namedrop doctor"
+    ]
+  }
+}

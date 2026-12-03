@@ -39,6 +39,9 @@ fn observed_claude_context_footer_does_not_replace_task_output() {
 #[path = "../src/agent_status_ui.rs"]
 mod agent_status_ui;
 #[allow(dead_code)]
+#[path = "../src/popup_chrome.rs"]
+mod popup_chrome;
+#[allow(dead_code)]
 #[path = "../src/popup_input.rs"]
 mod popup_input;
 
@@ -466,5 +469,43 @@ fn synthetic_worker_reliability_probe() {
         "RELIABILITY_PROBE_JSON={}",
         json!({"host":host,"dense":dense,"snapshot_bytes":snapshot.to_string().len(),
         "elapsed_ms":elapsed_ms,"warm_ms":warm_ms,"cache_reused":reused,"result":result})
+    );
+}
+
+#[test]
+fn an_empty_no_color_disables_status_error_sgr_in_a_real_terminal() {
+    let output = binary::command("/usr/bin/python3")
+        .env("NO_COLOR", "")
+        .env_remove("NAMEDROP_TARGET_WORKSPACE")
+        .args(["-c", r#"
+import os, pty, re, select, subprocess, sys, time
+master, slave = pty.openpty()
+child = subprocess.Popen([sys.argv[1], 'ui', 'run', 'status'], stdin=slave, stdout=slave, stderr=slave)
+transcript = bytearray()
+try:
+    deadline = time.monotonic() + 5
+    while b'esc close' not in transcript:
+        assert time.monotonic() < deadline, bytes(transcript)
+        if select.select([master], [], [], 0.05)[0]:
+            transcript.extend(os.read(master, 65536))
+    assert b'Agent status' in transcript, bytes(transcript)
+    assert b'unavailable' in transcript, bytes(transcript)
+    assert not re.search(rb'\x1b\[[0-9;]*m', transcript), bytes(transcript)
+    os.write(master, b'\n')
+    assert child.wait(timeout=3) == 65, bytes(transcript)
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    os.close(master)
+    os.close(slave)
+"#])
+        .arg(binary::namedrop_path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

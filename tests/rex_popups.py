@@ -171,7 +171,7 @@ def main():
         layer = launch("name")
         wait_for(lambda: capture(layer), lambda text: "Press Enter to activate it" in text, "activation offer")
         send_key(layer, "enter")
-        text = painted(layer, ["Name this pane", "Mention name: @"], "activation did not continue naming")
+        text = painted(layer, ["Name this pane", "mention name"], "activation did not continue naming")
         assert "Press Enter to activate it" not in text, "the offer stayed above naming: " + repr(text)
         # Rust tests pin that this activation opens no tour; this session has no agent for one.
         assert blocks() == {pane, layer}, "activation opened another layer"
@@ -183,11 +183,11 @@ def main():
         assert any(a["alias"] == "u5-terminal" and a["pane_id"] == pane for a in addresses), addresses
         evidence["checks"].append("inactive offer: Esc cancels; Enter activates, clears the offer, opens no other layer, names the original block, layer closes")
         screens = [
-            ("name", ["Name this pane", "Mention name: @"]),
-            ("manage", ["Manage names", "@u5-terminal", "Esc Close"]),
-            ("doctor", ["agents are available", "R Refresh", "Enter or Esc closes"]),
-            ("tour", ["Welcome to Namedrop", "Page 1/", "Enter or Esc closes"]),
-            ("status", ["@u5-terminal", "Facts ", "Elsewhere in this workspace", "Esc Close"]),
+            ("name", ["Name this pane", "mention name"]),
+            ("manage", ["◆ Namedrop › Names", "@u5-terminal", "esc close"]),
+            ("doctor", ["agents", "r refresh", "esc close"]),
+            ("tour", ["Welcome to Namedrop", "1 / 4", "esc close"]),
+            ("status", ["@u5-terminal", "facts ", "elsewhere in", "esc close"]),
         ]
         for mode, needles in screens:
             layer = launch(mode)

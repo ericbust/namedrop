@@ -103,9 +103,9 @@ with tempfile.TemporaryDirectory(prefix="nd-words-", dir="/tmp") as folder:
     print("scripted server pid " + str(os.getpid()))
     try:
         # Every page of each screen: the arrows page Doctor and the tour.
-        for mode, expected, keys in [("name", "Namedrop is not active", ESC), ("manage", "Manage names", ESC),
-                                     ("doctor", "Namedrop needs attention.", RIGHT * 3 + ESC),
-                                     ("status", "Facts", ESC), ("tour", "Welcome to Namedrop", RIGHT * 4 + ESC)]:
+        for mode, expected, keys in [("name", "Namedrop is not active", ESC), ("manage", "◆ Namedrop › Names", ESC),
+                                     ("doctor", "▲ needs attention", RIGHT * 3 + ESC),
+                                     ("status", "Agent status", ESC), ("tour", "Welcome to Namedrop", RIGHT * 4 + ESC)]:
             out = run([str(BINARY), *endpoint, "ui", "run", mode], env=env, input=keys, timeout=20)
             text = out.stdout + out.stderr
             assert out.returncode == 0, (mode, out.returncode, text)
@@ -115,7 +115,8 @@ with tempfile.TemporaryDirectory(prefix="nd-words-", dir="/tmp") as folder:
         out = run([str(BINARY), *endpoint, "ui", "run", "tour"], env=env, input=RIGHT * 4 + ESC, timeout=20)
         for page in ("Names belong to this Rex session.", "Run Agent status from Rex's palette to see what each agent is doing.",
                      "Run Namedrop Doctor from Rex's palette. It explains", "Run Namedrop tour from Rex's palette to read these pages again."):
-            assert page in out.stdout.replace("\n", " ").replace("  ", " "), (page, out.stdout)
+            body = " ".join(line[2:-1].strip() if line.startswith("│ ") and line.endswith("│") else line for line in out.stdout.splitlines())
+            assert page in " ".join(body.split()), (page, out.stdout)
         # The refusals each screen gives a changed, closed or unnamed target.
         bare = {key: value for key, value in env.items() if not key.startswith("NAMEDROP_TARGET_")}
         for mode in ("name", "manage", "doctor", "tour", "status"):
