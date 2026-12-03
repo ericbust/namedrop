@@ -109,7 +109,7 @@ pub(crate) fn error_frame(error: &str, width: usize, color: bool) -> String {
         None,
     ));
     rows.push(Vec::new());
-    rows.push(chrome::footer(&[("esc", "close")], "", width));
+    rows.push(chrome::footer(&[("any key", "close")], "", width));
     chrome::render(&rows, color)
 }
 
@@ -785,7 +785,7 @@ fn layout(state: &State, width: usize, height: usize, now_ms: u64) -> (Vec<Row>,
         .as_ref()
         .and_then(|snapshot| snapshot.get("origin"));
     let pane = origin
-        .map(|origin| sanitize(field(origin, "pane_id")))
+        .map(|origin| chrome::place(&sanitize(field(origin, "pane_id"))))
         .unwrap_or_default();
     let mut lines = Vec::with_capacity(height);
     if with_header {

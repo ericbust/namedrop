@@ -484,7 +484,7 @@ child = subprocess.Popen([sys.argv[1], 'ui', 'run', 'status'], stdin=slave, stdo
 transcript = bytearray()
 try:
     deadline = time.monotonic() + 5
-    while b'esc close' not in transcript:
+    while b'any key close' not in transcript:
         assert time.monotonic() < deadline, bytes(transcript)
         if select.select([master], [], [], 0.05)[0]:
             transcript.extend(os.read(master, 65536))

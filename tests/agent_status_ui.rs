@@ -1994,7 +1994,7 @@ fn entry_errors_use_the_same_chrome_and_plain_layout() {
         if width >= 40 {
             assert!(plain.starts_with("◆ Namedrop › Agent status"));
             assert!(plain.contains("✕ unavailable"));
-            assert!(plain.ends_with("esc close"));
+            assert!(plain.ends_with("any key close"));
         }
     }
 }

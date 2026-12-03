@@ -290,6 +290,36 @@ fn align(left: Row, right: Row, columns: usize) -> Row {
     row
 }
 
+/// A pane or session id as a screen shows it. Rex ids are long UUIDs that
+/// mean nothing to a person, so headers leave them out, and the Names list
+/// clips any id to `PLACE_COLUMNS` cells, as 1.12.0 did.
+pub(crate) const PLACE_COLUMNS: usize = 16;
+
+pub(crate) fn place(id: &str) -> String {
+    if id.starts_with("block:") || id.starts_with("session:") {
+        String::new()
+    } else {
+        id.to_owned()
+    }
+}
+
+pub(crate) fn clip_place(id: &str) -> String {
+    let cells = |value: &str| width(&vec![text(value)]);
+    if cells(id) <= PLACE_COLUMNS {
+        return id.to_owned();
+    }
+    let mut out = String::new();
+    for character in id.chars() {
+        out.push(character);
+        if cells(&out) > PLACE_COLUMNS - 1 {
+            out.pop();
+            break;
+        }
+    }
+    out.push('…');
+    out
+}
+
 pub(crate) fn header(crumbs: &[&str], right: Row, columns: usize) -> Row {
     let mut row = vec![bold("◆ Namedrop", Color::Magenta)];
     for (index, crumb) in crumbs.iter().enumerate() {
@@ -530,6 +560,17 @@ pub(crate) fn tiles(items: &[(&str, &str, Color)], columns: usize) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rex_ids_stay_out_of_headers_and_clip_in_lists() {
+        assert_eq!(place("block:01a23e46-a1c0-758d-9c1d-89cef6dcf0c0"), "");
+        assert_eq!(place("session:01a23e46"), "");
+        assert_eq!(place("w1:p2"), "w1:p2");
+        assert_eq!(clip_place("w1:p2"), "w1:p2");
+        let clipped = clip_place("block:01a23e46-a1c0-758d-9c1d-89cef6dcf0c0");
+        assert_eq!(clipped, "block:01a23e46-…");
+        assert_eq!(width(&vec![text(&clipped)]), PLACE_COLUMNS);
+    }
 
     fn strip_sgr(text: &str) -> String {
         let mut output = String::new();

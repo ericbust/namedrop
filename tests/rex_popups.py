@@ -136,16 +136,21 @@ def main():
                 "flavor": "com.superlogical.terminal.shell", "options": {
                     "shell": "none", "login": False, "command": command}}}})["block_ids"][0]
 
+    # A screen's own error card says "any key close"; a refusal printed before
+    # any screen starts, such as the runtime gate's, keeps the plain prompt.
+    def closes_on_any_key(text):
+        return "any key close" in text or "Press any key to close" in text
+
     def painted(block, needles, description):
         """The screen's own text, which no refusal prints."""
         text = wait_for(lambda: capture(block), lambda text: all(n in text for n in needles)
-                        or "Press any key to close" in text, description)
-        if "Press any key to close" in text or "Namedrop: " in text:
+                        or closes_on_any_key(text), description)
+        if closes_on_any_key(text) or "Namedrop: " in text:
             raise AssertionError(description + ", refused instead: " + repr(text))
         return text
 
     def refused_until_key(block, refusal, description):
-        text = wait_for(lambda: capture(block), lambda text: "Press any key to close" in text, description)
+        text = wait_for(lambda: capture(block), closes_on_any_key, description)
         assert refusal in text, (description, text)
         time.sleep(1)
         assert block in blocks(), description + ": closed before a key"

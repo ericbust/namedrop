@@ -18,7 +18,11 @@ fn prose(value: &str, width: usize) -> Vec<Row> {
 
 fn start(parts: &[&str], context: &str, width: usize) -> Vec<Row> {
     vec![
-        chrome::header(parts, vec![chrome::dim(&sanitize(context))], width),
+        chrome::header(
+            parts,
+            vec![chrome::dim(&sanitize(&chrome::place(context)))],
+            width,
+        ),
         vec![],
     ]
 }
@@ -91,10 +95,10 @@ fn manage_rows(view: &ManageView<'_>, width: usize, show_persona: bool) -> Vec<R
     } = *view;
     let mut rows = start(
         &["Names"],
-        &if error.is_some() {
-            sanitize(context)
-        } else {
-            format!("{} named · {}", addresses.len(), sanitize(context))
+        &match (error.is_some(), chrome::place(context)) {
+            (true, place) => place,
+            (false, place) if place.is_empty() => format!("{} named", addresses.len()),
+            (false, place) => format!("{} named · {place}", addresses.len()),
         },
         width,
     );
@@ -170,7 +174,7 @@ fn manage_rows(view: &ManageView<'_>, width: usize, show_persona: bool) -> Vec<R
             .or(address.pane_id.as_deref())
             .or(address.pane_label.as_deref())
             .unwrap_or("No pane");
-        let location = sanitize(location);
+        let location = chrome::clip_place(&sanitize(location));
         let location_width = chrome::width(&vec![chrome::text(&location)]);
         let gap = chrome::inner_width(width)
             .saturating_sub(chrome::width(&row) + location_width)

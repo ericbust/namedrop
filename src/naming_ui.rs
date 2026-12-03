@@ -140,7 +140,8 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
                 "✕ unavailable",
                 &error,
                 Color::Red,
-                &[("esc", "close")],
+                // Any key closes an error screen, so the footer says so.
+                &[("any key", "close")],
                 width,
             );
             let color = io::stdout().is_terminal()
@@ -274,7 +275,7 @@ fn doctor_prompt(runtime: &Runtime<'_>, terminal: &str, session: &str) -> Result
                                 "asked an agent",
                                 accepted,
                                 Color::Green,
-                                &[("esc", "close")],
+                                &[("any key", "close")],
                                 popup_dimensions().0,
                             ));
                             io::stdout().flush().map_err(|e| e.to_string())?;
