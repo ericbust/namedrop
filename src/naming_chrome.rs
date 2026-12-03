@@ -140,10 +140,15 @@ fn manage_rows(view: &ManageView<'_>, width: usize, show_persona: bool) -> Vec<R
         }
         row.push(chrome::dim(&format!("  {:9} ", address.pane_type.as_str())));
         row.extend(chrome::pill(&sanitize(status(address))));
+        // Herdr labels a named pane with its own mention, which the name
+        // column already shows, so the pane id says more there.
+        let mention = format!("@{}", address.alias);
         let location = address
             .pane_label
             .as_deref()
+            .filter(|label| *label != mention && *label != address.alias)
             .or(address.pane_id.as_deref())
+            .or(address.pane_label.as_deref())
             .unwrap_or("No pane");
         let location = sanitize(location);
         let location_width = chrome::width(&vec![chrome::text(&location)]);

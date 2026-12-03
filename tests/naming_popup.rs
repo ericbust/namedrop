@@ -1443,7 +1443,7 @@ try:
     os.write(master, b'\r')
     expect('esc back')
     os.write(master, b'R')
-    expect('New name: @')
+    expect('new name')
     os.write(master, b'updated\n')
     expect('↵ manage')
     os.write(master, b'\r')
@@ -1547,7 +1547,7 @@ fn tour_popup_pages_and_marks_the_presentation_shown() {
             .find(&format!("╭─ {} ", page.title))
             .unwrap_or_else(|| panic!("page {:?} is missing or out of order: {text}", page.title));
         from += at;
-        let body = namedrop::tour::wrapped_body(page, 69);
+        let body = namedrop::tour::wrapped_body(page, namedrop::tour::BODY_WIDTH);
         assert!(
             text[from..].lines().nth(1).is_some_and(|line| line
                 .strip_prefix("│ ")
@@ -1867,6 +1867,7 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
             shown.lines().any(|line| line
                 .strip_prefix("│ ")
                 .and_then(|line| line.strip_suffix('│'))
+                .and_then(|line| line.strip_prefix("$ "))
                 .is_some_and(|line| line.trim() == command)),
             "{command} is copyable on its own line: {shown}"
         );

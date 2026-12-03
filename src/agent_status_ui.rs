@@ -1342,13 +1342,19 @@ fn lookup(descriptions: &[(String, String)], pane_id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The widest common pill, ` ○ unknown `, so shorter ones pad to it.
+const PILL_COLUMN: usize = 11;
+
 /// Names and status pills come from facts. Descriptions can only fill prose spans.
 fn row(name: &str, headline: &str, state: &str, notes: &[String], width: usize) -> Vec<Row> {
     let name_width = 12.min(width);
     let name = clip(name, name_width);
     let mut prefix = vec![chrome::bold(&name, Color::Cyan), chrome::text("  ")];
-    prefix.extend(chrome::pill(state));
-    prefix.push(chrome::text("  "));
+    // Pills differ in width; padding them keeps every description in one column.
+    let pill = chrome::pill(state);
+    let pill_pad = PILL_COLUMN.saturating_sub(chrome::width(&pill));
+    prefix.extend(pill);
+    prefix.push(chrome::text(&" ".repeat(2 + pill_pad)));
     let prefix_width = chrome::width(&prefix);
     let mut lines = Vec::new();
     let text_width = width.saturating_sub(prefix_width);
@@ -1356,12 +1362,12 @@ fn row(name: &str, headline: &str, state: &str, notes: &[String], width: usize) 
         lines.extend(chrome::wrap(&prefix, width));
         lines.extend(styled_lines(Tone::Plain, indented(headline, width)));
     } else {
-        let chunks = wrap_hanging(headline, text_width, width.saturating_sub(2));
+        let chunks = wrap_hanging(headline, text_width, text_width);
         for (index, chunk) in chunks.into_iter().enumerate() {
             let mut line = if index == 0 {
                 prefix.clone()
             } else {
-                vec![chrome::text("  ")]
+                vec![chrome::text(&" ".repeat(prefix_width))]
             };
             line.push(chrome::text(&chunk));
             lines.push(line);

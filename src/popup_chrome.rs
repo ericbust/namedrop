@@ -359,7 +359,7 @@ pub(crate) fn footer(pairs: &[(&str, &str)], right: &str, columns: usize) -> Row
 }
 
 pub(crate) fn inner_width(columns: usize) -> usize {
-    if columns < 40 { columns } else { columns - 3 }
+    if columns < 40 { columns } else { columns - 4 }
 }
 
 pub(crate) fn card(
