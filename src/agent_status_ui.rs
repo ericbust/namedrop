@@ -72,18 +72,17 @@ pub(super) fn run(
         Err(error) => {
             // Keep actionable errors visible instead of closing immediately.
             let (width, _) = popup_size();
-            let color = io::stdout().is_terminal()
-                && io::stderr().is_terminal()
-                && env::var_os("NO_COLOR").is_none();
+            let color =
+                io::stdout().is_terminal() && io::stderr().is_terminal() && chrome::color_allowed();
             eprintln!("{}", error_frame(&error, width, color));
             if super::popup_input::is_rex(options, inherited) {
                 if super::popup_input::read_close_key().is_ok() {
                     return ExitCode::SUCCESS;
                 }
             } else if io::stdin().is_terminal() {
+                // The footer says any key closes, so read one key uncooked.
                 let _ = io::stderr().flush();
-                let mut byte = [0];
-                let _ = io::stdin().read(&mut byte);
+                let _ = super::popup_input::read_close_key();
             }
             ExitCode::from(65)
         }
@@ -569,7 +568,7 @@ fn render<R, W: Write>(
     // A real terminal gets the painted frame; scripted output stays plain text.
     // NO_COLOR is the common convention for turning colour off.
     let text = if screen.interactive {
-        let color = env::var_os("NO_COLOR").is_none();
+        let color = chrome::color_allowed();
         painted(state, screen.width, screen.height, now_ms(), color)
     } else {
         frame(state, screen.width, screen.height, now_ms())
@@ -951,7 +950,7 @@ fn sections(state: &State, width: usize) -> Vec<Row> {
         peers.extend(entry);
     }
     let space = origin
-        .map(|origin| sanitize(field(origin, "workspace_id")))
+        .map(|origin| chrome::place(&sanitize(field(origin, "workspace_id"))))
         .unwrap_or_default();
     let elsewhere = if space.is_empty() {
         super::popup_input::host()

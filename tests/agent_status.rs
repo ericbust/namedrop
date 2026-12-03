@@ -473,7 +473,9 @@ fn synthetic_worker_reliability_probe() {
 }
 
 #[test]
-fn an_empty_no_color_disables_status_error_sgr_in_a_real_terminal() {
+/// An empty `NO_COLOR` is unset by the convention, so the error screen keeps
+/// its colour; and since its footer says any key closes, `x` closes it.
+fn an_empty_no_color_keeps_status_error_colour_and_any_key_closes_it() {
     let output = binary::command("/usr/bin/python3")
         .env("NO_COLOR", "")
         .env_remove("NAMEDROP_TARGET_WORKSPACE")
@@ -484,14 +486,15 @@ child = subprocess.Popen([sys.argv[1], 'ui', 'run', 'status'], stdin=slave, stdo
 transcript = bytearray()
 try:
     deadline = time.monotonic() + 5
-    while b'any key close' not in transcript:
+    while b'close' not in transcript:
         assert time.monotonic() < deadline, bytes(transcript)
         if select.select([master], [], [], 0.05)[0]:
             transcript.extend(os.read(master, 65536))
     assert b'Agent status' in transcript, bytes(transcript)
     assert b'unavailable' in transcript, bytes(transcript)
-    assert not re.search(rb'\x1b\[[0-9;]*m', transcript), bytes(transcript)
-    os.write(master, b'\n')
+    assert re.search(rb'\x1b\[[0-9;]*m', transcript), bytes(transcript)
+    time.sleep(0.3)
+    os.write(master, b'x')
     assert child.wait(timeout=3) == 65, bytes(transcript)
 finally:
     if child.poll() is None:

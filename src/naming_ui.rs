@@ -144,9 +144,8 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
                 &[("any key", "close")],
                 width,
             );
-            let color = io::stdout().is_terminal()
-                && io::stderr().is_terminal()
-                && env::var_os("NO_COLOR").is_none();
+            let color =
+                io::stdout().is_terminal() && io::stderr().is_terminal() && chrome::color_allowed();
             clear_screen();
             let _ = io::stdout().flush();
             let _ = write_frame(&mut io::stderr().lock(), &rows, popup_dimensions().1, color);
@@ -609,7 +608,7 @@ fn manage_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<(), String> {
             continue;
         };
         let is_agent = address.pane_type == PaneType::Agent;
-        show(&naming_chrome::action(address, width));
+        show(&naming_chrome::action(address, width, popup_dimensions().1));
         let MenuKey::Char(action) = menu_key()? else {
             continue;
         };
@@ -1143,7 +1142,7 @@ fn show(rows: &[Row]) {
         println!();
     }
     clear_screen();
-    let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
+    let color = io::stdout().is_terminal() && chrome::color_allowed();
     write_frame(&mut io::stdout().lock(), rows, popup_dimensions().1, color)
         .expect("could not draw screen");
 }
@@ -1335,7 +1334,8 @@ fn name_entry(
                 redraw = true;
             }
             EditorKey::Enter if !choosing => {
-                if alias.is_empty() {
+                // A blank name cancels without saving, as it did in 1.12.0.
+                if alias.iter().all(u8::is_ascii_whitespace) {
                     return Ok(None);
                 }
                 choosing = true;

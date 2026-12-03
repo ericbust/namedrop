@@ -480,10 +480,17 @@ pub(crate) fn card(
     rows
 }
 
+/// Whether colour may be used: `NO_COLOR` set to a non-empty value turns it
+/// off, as the convention (no-color.org) and 1.12.0 do.
+pub(crate) fn color_allowed() -> bool {
+    std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+}
+
 pub(crate) fn selection(row: &Row, columns: usize) -> Row {
     let mut row = pad(row, columns);
+    // A status pill keeps its own colour inside the band.
     for span in &mut row {
-        span.style.bg = Some(Color::Quiet);
+        span.style.bg.get_or_insert(Color::Quiet);
     }
     row
 }

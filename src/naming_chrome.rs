@@ -267,7 +267,9 @@ fn manage_rows(view: &ManageView<'_>, width: usize, show_persona: bool) -> Vec<R
     finish(rows, &pairs, &indicator, width)
 }
 
-pub(crate) fn action(address: &PaneAddressRecord, width: usize) -> Vec<Row> {
+/// The per-name screen. The actions always fit `height`: a persona too long
+/// for what is left is cut with `…`, since **p** opens it in full.
+pub(crate) fn action(address: &PaneAddressRecord, width: usize, height: usize) -> Vec<Row> {
     let alias = format!("@{}", sanitize(&address.alias));
     let mut rows = start(
         &["Names", &alias],
@@ -284,9 +286,14 @@ pub(crate) fn action(address: &PaneAddressRecord, width: usize) -> Vec<Row> {
             "on"
         }
     )));
-    let mut body = vec![state, vec![]];
-    body.extend(prose(&format!("Persona  {}", identity(address)), width));
-    rows.extend(chrome::card(&alias, body, Color::Cyan, "", width, None));
+    // One cell is kept free on every line for the `…` that cuts a long persona.
+    let persona: Vec<Row> = wrap(
+        &identity(address),
+        chrome::inner_width(width).saturating_sub(1).max(1),
+    )
+    .into_iter()
+    .map(|line| vec![chrome::text(&line)])
+    .collect();
     let toggle = if address.collaboration_disabled {
         ("e", "Enable delivery")
     } else {
@@ -331,15 +338,28 @@ pub(crate) fn action(address: &PaneAddressRecord, width: usize) -> Vec<Row> {
             body.push(row);
         }
     }
-    rows.extend(chrome::card(
-        "actions",
-        body,
-        Color::Magenta,
-        "",
-        width,
-        None,
-    ));
-    finish(rows, &[("esc", "back")], "", width)
+    let actions = chrome::card("actions", body, Color::Magenta, "", width, None);
+    let footer = finish(Vec::new(), &[("esc", "back")], "", width);
+    // Header rows; the card's borders, state, blank and label rows; the actions
+    // and footer.
+    let fixed = rows.len() + 5 + actions.len() + footer.len();
+    let room = height.saturating_sub(fixed);
+    let mut lines = persona;
+    let mut label = "Persona";
+    if lines.len() > room {
+        lines.truncate(room);
+        match lines.last_mut() {
+            Some(last) => last.push(chrome::dim("…")),
+            // No room for any of it: the label alone says there is more.
+            None => label = "Persona …",
+        }
+    }
+    let mut body = vec![state, vec![], vec![chrome::dim(label)]];
+    body.extend(lines);
+    rows.extend(chrome::card(&alias, body, Color::Cyan, "", width, None));
+    rows.extend(actions);
+    rows.extend(footer);
+    rows
 }
 
 /// `kind` is `None` until a type is detected or chosen; nothing is marked then.
@@ -867,7 +887,7 @@ mod tests {
                     width,
                 ),
             ),
-            ("action", action(&addresses[1], width)),
+            ("action", action(&addresses[1], width, 24)),
             (
                 "name",
                 name(
@@ -1085,6 +1105,23 @@ mod tests {
     }
 
     #[test]
+    fn a_long_persona_never_pushes_the_actions_off_a_short_screen() {
+        let mut agent = address("claude", PaneType::Agent);
+        agent.persona = Some("Reviews changes carefully. ".repeat(30));
+        for (width, height) in [(60, 14), (74, 24), (50, 18)] {
+            let rows = action(&agent, width, height);
+            assert!(
+                rows.len() <= height,
+                "{width}x{height}: {} rows",
+                rows.len()
+            );
+            let plain = chrome::render(&rows, false);
+            assert!(plain.contains("Remove name"), "{plain}");
+            assert!(plain.contains('…'), "{plain}");
+        }
+    }
+
+    #[test]
     fn an_undetected_pane_type_marks_neither_choice() {
         let plain = |kind| chrome::render(&name("x", kind, true, "", "", "", 74), false);
         let none = plain(None);
@@ -1237,7 +1274,7 @@ mod tests {
         address.persona = Some("hello\x1b[2Jworld\0".into());
         address.agent_status = Some("working\x1b[31m".into());
         for rows in [
-            action(&address, 74),
+            action(&address, 74, 24),
             manage(
                 &ManageView {
                     addresses: &[address],

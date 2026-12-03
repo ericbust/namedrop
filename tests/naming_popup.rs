@@ -1875,6 +1875,14 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
 }
 
 #[test]
+fn a_blank_name_cancels_without_saving() {
+    let fixture = Fixture::new();
+    let out = fixture.run("   \n", true);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fixture.0.join("state/namedrop.sqlite3").exists());
+}
+
+#[test]
 fn pane_type_arrows_and_repeated_shortcuts_select_the_latest_choice() {
     for input in ["arrow\n\u{1b}[B\n", "shortcut\nat\n", "word\nterminal\n"] {
         let fixture = Fixture::new();
