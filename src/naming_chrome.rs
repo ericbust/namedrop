@@ -306,9 +306,10 @@ pub(crate) fn action(address: &PaneAddressRecord, width: usize) -> Vec<Row> {
     finish(rows, &[("esc", "back")], "", width)
 }
 
+/// `kind` is `None` until a type is detected or chosen; nothing is marked then.
 pub(crate) fn name(
     alias: &str,
-    kind: PaneType,
+    kind: Option<PaneType>,
     context: &str,
     notice: &str,
     width: usize,
@@ -342,7 +343,7 @@ pub(crate) fn name(
     let body = options
         .iter()
         .map(|(value, label, description)| {
-            let selected = kind == *value;
+            let selected = kind == Some(*value);
             vec![
                 chrome::bold(if selected { "❯ " } else { "  " }, Color::Magenta),
                 chrome::text(&format!(
@@ -360,7 +361,7 @@ pub(crate) fn name(
         Color::Magenta,
         "",
         width,
-        Some(if kind == PaneType::Agent { 0 } else { 1 }),
+        kind.map(|kind| if kind == PaneType::Agent { 0 } else { 1 }),
     ));
     if !notice.is_empty() {
         rows.extend(chrome::card(
@@ -767,7 +768,7 @@ mod tests {
             ("action", action(&addresses[1], width)),
             (
                 "name",
-                name("reviewer", PaneType::Agent, "w1:p2", "", width),
+                name("reviewer", Some(PaneType::Agent), "w1:p2", "", width),
             ),
             (
                 "persona",
@@ -888,6 +889,15 @@ mod tests {
             false,
         );
         assert!(text.contains('…'), "{text}");
+    }
+
+    #[test]
+    fn an_undetected_pane_type_marks_neither_choice() {
+        let plain = |kind| chrome::render(&name("x", kind, "", "", 74), false);
+        let none = plain(None);
+        assert!(!none.contains('❯') && !none.contains('●'), "{none}");
+        let agent = plain(Some(PaneType::Agent));
+        assert!(agent.contains("❯ ● agent"), "{agent}");
     }
 
     #[test]

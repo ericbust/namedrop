@@ -1241,6 +1241,8 @@ fn name_entry(
     let interactive = io::stdin().is_terminal();
     let mut alias = Vec::new();
     let mut kind = default.unwrap_or(PaneType::Terminal);
+    // With no detected type, Enter alone must not pick one: the person chooses.
+    let mut chosen = default.is_some();
     let mut choosing = false;
     let mut answer = String::new();
     let mut notice = initial_notice.to_owned();
@@ -1249,7 +1251,7 @@ fn name_entry(
         if redraw {
             show(&naming_chrome::name(
                 &String::from_utf8_lossy(&alias),
-                kind,
+                chosen.then_some(kind),
                 context,
                 &notice,
                 popup_dimensions().0,
@@ -1266,6 +1268,7 @@ fn name_entry(
                 } else {
                     PaneType::Agent
                 };
+                chosen = true;
                 answer.clear();
                 redraw = true;
             }
@@ -1280,8 +1283,10 @@ fn name_entry(
                 match answer.trim().to_ascii_lowercase().as_str() {
                     "a" | "agent" => kind = PaneType::Agent,
                     "t" | "terminal" => kind = PaneType::Terminal,
-                    "" => {}
-                    value if value.bytes().all(|byte| matches!(byte, b'a' | b't')) => {}
+                    "" if chosen => {}
+                    value
+                        if !value.is_empty()
+                            && value.bytes().all(|byte| matches!(byte, b'a' | b't')) => {}
                     _ => {
                         notice = "Choose terminal (t) or agent (a).".into();
                         answer.clear();
@@ -1303,8 +1308,8 @@ fn name_entry(
             }
             EditorKey::Char(byte) if choosing => {
                 match byte.to_ascii_lowercase() {
-                    b'a' => kind = PaneType::Agent,
-                    b't' => kind = PaneType::Terminal,
+                    b'a' => (kind, chosen) = (PaneType::Agent, true),
+                    b't' => (kind, chosen) = (PaneType::Terminal, true),
                     _ => {}
                 }
                 answer.push(char::from(byte));
