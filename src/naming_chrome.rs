@@ -1,7 +1,7 @@
 //! Pure views for naming and the guided tour.
 use crate::{
     agent_status_ui::{sanitize, wrap},
-    popup_chrome::{self as chrome, Color, Row, Style},
+    popup_chrome::{self as chrome, Color, Row, Span, Style},
 };
 use namedrop::{
     PaneAddressRecord, PaneType,
@@ -566,38 +566,72 @@ pub(crate) fn advice_pages(
     width: usize,
     height: usize,
 ) -> Vec<Vec<Row>> {
-    let mut body = Vec::new();
-    for key in ["summary", "explanation", "fix"] {
+    let limit = chrome::inner_width(width).max(1);
+    let mut body: Vec<Row> = Vec::new();
+    // Each paragraph is wrapped losslessly, since its commands are copied from
+    // here, and set apart from the next by a blank row.
+    let paragraph = |body: &mut Vec<Row>, text: &str, look: fn(&str) -> Span| {
+        if !body.is_empty() {
+            body.push(Vec::new());
+        }
+        for line in text.lines() {
+            body.extend(
+                chrome::exact_wrap(&chrome::safe_text(line), limit)
+                    .into_iter()
+                    .map(|line| vec![look(&line)]),
+            );
+        }
+    };
+    for (key, look) in [
+        (
+            "summary",
+            (|line: &str| {
+                chrome::styled(
+                    line,
+                    Style {
+                        bold: true,
+                        ..Default::default()
+                    },
+                )
+            }) as fn(&str) -> Span,
+        ),
+        ("explanation", chrome::text as fn(&str) -> Span),
+        ("fix", chrome::text as fn(&str) -> Span),
+    ] {
         if let Some(value) = advice[key].as_str() {
-            for line in value.lines() {
-                body.extend(
-                    chrome::exact_wrap(&chrome::safe_text(line), chrome::inner_width(width).max(1))
-                        .into_iter()
-                        .map(|line| vec![chrome::text(&line)]),
-                );
-            }
+            paragraph(&mut body, value, look);
         }
     }
-    for step in advice["steps"]
+    let steps: Vec<&str> = advice["steps"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|value| value.as_str())
-    {
-        for line in step.lines() {
-            body.extend(
-                chrome::exact_wrap(&chrome::safe_text(line), chrome::inner_width(width).max(1))
-                    .into_iter()
-                    .map(|line| {
-                        vec![chrome::styled(
-                            &line,
-                            Style {
-                                fg: Some(Color::Cyan),
-                                ..Default::default()
-                            },
-                        )]
-                    }),
-            );
+        .collect();
+    if !steps.is_empty() {
+        body.push(Vec::new());
+    }
+    for step in steps {
+        let command = step.trim_start().starts_with("codex ");
+        for (index, line) in
+            chrome::exact_wrap(&chrome::safe_text(step), limit.saturating_sub(2).max(1))
+                .into_iter()
+                .enumerate()
+        {
+            body.push(if command {
+                vec![
+                    chrome::dim(if index == 0 { "$ " } else { "  " }),
+                    chrome::styled(
+                        &line,
+                        Style {
+                            fg: Some(Color::Cyan),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+            } else {
+                vec![chrome::text(&line)]
+            });
         }
     }
     let capacity = height.saturating_sub(if width < 40 { 5 } else { 6 }).max(1);
@@ -629,28 +663,38 @@ pub(crate) fn advice_pages(
         .collect()
 }
 
+/// A typed answer. A label ending in `@` asks for a name, which reads like the
+/// naming screen; anything else is a yes/no question about a change.
 pub(crate) fn input(label: &str, draft: &str, width: usize) -> Vec<Row> {
-    let mut rows = start(&["Names", "Edit"], "", width);
+    let cursor = chrome::bold("▌", Color::Magenta);
+    if label.ends_with('@') {
+        let mut rows = start(&["Names", "Rename"], "", width);
+        let mut body = vec![vec![
+            chrome::bold(&format!("@{}", sanitize(draft)), Color::Cyan),
+            cursor,
+        ]];
+        body.push(vec![chrome::dim("Letters, digits and single hyphens.")]);
+        rows.extend(chrome::card("new name", body, Color::Cyan, "", width, None));
+        return finish(rows, &[("↵", "save"), ("esc", "cancel")], "", width);
+    }
+    let question = label.trim_end().trim_end_matches("[y/N]:").trim_end();
+    let mut rows = start(&["Names", "Confirm"], "", width);
+    let mut body = prose(question, width);
+    body.push(Vec::new());
+    body.push(vec![
+        chrome::dim("Type y to confirm: "),
+        chrome::text(&sanitize(draft)),
+        cursor,
+    ]);
     rows.extend(chrome::card(
-        "input",
-        prose(label, width),
-        Color::Cyan,
+        "confirm",
+        body,
+        Color::Yellow,
         "",
         width,
         None,
     ));
-    rows.extend(chrome::card(
-        "answer",
-        vec![vec![
-            chrome::text(&sanitize(draft)),
-            chrome::bold("▌", Color::Magenta),
-        ]],
-        Color::Cyan,
-        "",
-        width,
-        None,
-    ));
-    finish(rows, &[("↵", "save"), ("esc", "cancel")], "", width)
+    finish(rows, &[("↵", "answer"), ("esc", "cancel")], "", width)
 }
 
 #[cfg(test)]
@@ -683,6 +727,14 @@ mod tests {
         let suggestion = Ok("Reviews changes and checks behavior before release.".into());
         vec![
             ("input", input("New name: @", "reviewer", width)),
+            (
+                "confirm",
+                input(
+                    "Remove this name and its reserved aliases?\nHistory is kept; its pane and agent stay open. [y/N]: ",
+                    "y",
+                    width,
+                ),
+            ),
             (
                 "app-server",
                 advice_pages(
