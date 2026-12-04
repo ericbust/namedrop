@@ -1,0 +1,18 @@
+{"conn": "api", "dir": "send", "msg": {"id": 1, "jsonrpc": "2.0", "method": "terminal.run", "params": {"argv": ["/bin/cat"], "cwd": "$ND_HC_ROOT/work/shell", "name": "cat"}}, "t": 0}
+{"conn": "api", "dir": "recv", "msg": {"id": 1, "jsonrpc": "2.0", "result": {"address": "t6", "argv": ["/bin/cat"], "cols": 200, "created_ms": 1796422515705, "cwd": "$ND_HC_ROOT/work/shell", "die_with_parent": false, "exit_code": null, "finished_ms": null, "identity": "ghostty 1.3.2-dev", "keep": false, "labels": {}, "name": "cat", "notify": true, "parent": null, "pid": 86162, "reason": null, "reported": false, "rm": false, "rows": 120, "screen": "exact", "signal": null, "state": "live", "status": null, "status_ms": null, "template": null, "title": "", "turn": 0}}, "t": 23}
+{"conn": "-", "dir": "note", "msg": {"note": "send into a non-reporting program (cat)"}, "t": 1029}
+{"conn": "api", "dir": "send", "msg": {"id": 2, "jsonrpc": "2.0", "method": "terminal.send", "params": {"terminal": "t6", "text": "hello from probe"}}, "t": 1029}
+{"conn": "api", "dir": "recv", "msg": {"id": 2, "jsonrpc": "2.0", "result": {"started": null, "status": null, "turn": 0}}, "t": 1231}
+{"conn": "api", "dir": "send", "msg": {"id": 3, "jsonrpc": "2.0", "method": "terminal.send", "params": {"terminal": "t6", "text": "one\ntwo"}}, "t": 1231}
+{"conn": "api", "dir": "recv", "msg": {"id": 3, "jsonrpc": "2.0", "result": {"started": null, "status": null, "turn": 0}}, "t": 2260}
+{"conn": "api", "dir": "send", "msg": {"id": 4, "jsonrpc": "2.0", "method": "terminal.send", "params": {"if": "idle", "terminal": "t6", "text": "gated"}}, "t": 2260}
+{"conn": "api", "dir": "recv", "msg": {"error": {"code": -32000, "data": {"hint": "nothing was typed", "kind": "status_mismatch"}, "message": "t6 is silent, not idle"}, "id": 4, "jsonrpc": "2.0"}, "t": 3089}
+{"conn": "api", "dir": "send", "msg": {"id": 5, "jsonrpc": "2.0", "method": "terminal.read", "params": {"lines": 0, "terminal": "t6"}}, "t": 4094}
+{"conn": "api", "dir": "recv", "msg": {"id": 5, "jsonrpc": "2.0", "result": {"complete": true, "how": "screen", "text": "hello from probe\nhello from probe\none\ntwoone\n\ntwo"}}, "t": 4094}
+{"conn": "-", "dir": "note", "msg": {"note": "screen after sends", "text": "hello from probe\nhello from probe\none\ntwoone\n\ntwo"}, "t": 4094}
+{"conn": "api", "dir": "send", "msg": {"id": 6, "jsonrpc": "2.0", "method": "terminal.send", "params": {"terminal": "t999", "text": "x"}}, "t": 4094}
+{"conn": "api", "dir": "recv", "msg": {"error": {"code": -32000, "data": {"hint": "see `hc ls --all`", "kind": "not_found"}, "message": "no terminal \"t999\""}, "id": 6, "jsonrpc": "2.0"}, "t": 4094}
+{"conn": "api", "dir": "send", "msg": {"id": 7, "jsonrpc": "2.0", "method": "terminal.kill", "params": {"terminal": "t6"}}, "t": 4094}
+{"conn": "api", "dir": "recv", "msg": {"id": 7, "jsonrpc": "2.0", "result": {"address": "t6", "argv": ["/bin/cat"], "cols": 200, "created_ms": 1796422515705, "cwd": "$ND_HC_ROOT/work/shell", "die_with_parent": false, "exit_code": null, "finished_ms": 1796422519800, "identity": "ghostty 1.3.2-dev", "keep": false, "labels": {}, "name": "cat", "notify": true, "parent": null, "pid": 86162, "reason": "killed", "reported": false, "rm": false, "rows": 120, "screen": "exact", "signal": 1, "state": "finished", "status": null, "status_ms": null, "template": null, "title": "", "turn": 0}}, "t": 4106}
+{"conn": "api", "dir": "send", "msg": {"id": 8, "jsonrpc": "2.0", "method": "terminal.send", "params": {"terminal": "t6", "text": "x"}}, "t": 5111}
+{"conn": "api", "dir": "recv", "msg": {"error": {"code": -32000, "data": {"hint": "hc read t6", "kind": "finished"}, "message": "t6 has finished"}, "id": 8, "jsonrpc": "2.0"}, "t": 5112}

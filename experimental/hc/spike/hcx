@@ -1,0 +1,81 @@
+#!/bin/sh
+# hcx: run a SCRATCH herdr-core (hc) or Herdr app, fully isolated from the
+# person's own core, app home and environment.
+#
+#   ND_HC_ROOT=/tmp/ndhc hcx <hc args>        hc (scratch binary, scratch session)
+#   ND_HC_ROOT=/tmp/ndhc hcx --app <args>     herdr-app (scratch bundle, scratch home)
+#   ND_HC_ROOT=/tmp/ndhc hcx --exec <cmd>...  any command in the same environment
+#   ND_HC_ROOT=/tmp/ndhc hcx --env            print the environment and exit
+#
+# Why: any hc client call (even `hc server status`) starts a core when none is
+# running, and a core before 0.1.23 copies its caller's environment into every
+# terminal. So every call here runs under `env -i` with only scratch paths, and
+# refuses unless the socket it would use is inside ND_HC_ROOT.
+#
+# Layout under ND_HC_ROOT (keep it short: macOS sockets are limited to 103 bytes):
+#   bin/herdr-core, bin/hc -> herdr-core   the scratch core release binary
+#   Herdr.app                              the scratch app release bundle
+#   home config state run app-home work    HOME, XDG_CONFIG_HOME, XDG_STATE_HOME,
+#                                          XDG_RUNTIME_DIR, HERDR_APP_HOME, cwd
+set -eu
+
+die() { printf 'hcx: %s\n' "$*" >&2; exit 2; }
+
+[ -n "${ND_HC_ROOT:-}" ] || die "set ND_HC_ROOT to the scratch root (for example /tmp/ndhc-\$(id -u))"
+root=$(cd "$ND_HC_ROOT" 2>/dev/null && pwd -P) || die "ND_HC_ROOT $ND_HC_ROOT does not exist"
+real_home=$(cd ~ && pwd -P)
+case "$root" in
+  / | "$real_home" | "$real_home"/.config* | "$real_home"/.local* | "$real_home"/Library*)
+    die "refusing ND_HC_ROOT=$root: it overlaps the person's own dirs" ;;
+esac
+session=${ND_HC_SESSION:-nd-spike}
+case "$session" in default | "") die "refusing the default hc session" ;; esac
+
+core="$root/bin/herdr-core"
+[ -x "$core" ] || die "no scratch core at $core"
+socket="$root/run/herdr-core/$session.sock"
+
+# The socket this environment selects: HC_SOCKET wins in herdr-core
+# (crates/herdr-core/src/paths.rs), so pin it and check it resolves inside root.
+mkdir -p "$root/run/herdr-core" "$root/home" "$root/config/herdr-core" "$root/state" "$root/app-home" "$root/work"
+chmod 700 "$root/run" "$root/run/herdr-core"
+sockdir=$(cd "$(dirname "$socket")" && pwd -P)
+case "$sockdir/" in
+  "$root"/*) ;;
+  *) die "socket dir $sockdir is outside $root" ;;
+esac
+if [ -f "$root/config/herdr-core/config.toml" ] && grep -q '^[[:space:]]*socket' "$root/config/herdr-core/config.toml"; then
+  die "scratch config.toml sets socket; remove it (HC_SOCKET is pinned)"
+fi
+
+mode=hc
+case "${1-}" in
+  --app) mode=app; shift ;;
+  --exec) mode=exec; shift ;;
+  --env) mode=env; shift ;;
+esac
+case $mode in
+  hc) set -- "$core" "$@" ;;
+  app) set -- "$root/Herdr.app/Contents/MacOS/Herdr" "$@" ;;
+  exec) [ $# -gt 0 ] || die "--exec needs a command" ;;
+  env) set -- /usr/bin/env ;;
+esac
+
+exec env -i \
+  PATH="$root/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+  HOME="$root/home" \
+  USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/zsh \
+  TERM="${TERM:-xterm-256color}" LANG="${LANG:-en_US.UTF-8}" \
+  TMPDIR=/tmp \
+  HC_SESSION="$session" \
+  HC_SOCKET="$socket" \
+  XDG_CONFIG_HOME="$root/config" \
+  XDG_STATE_HOME="$root/state" \
+  XDG_RUNTIME_DIR="$root/run" \
+  XDG_DATA_HOME="$root/home/.local/share" \
+  HERDR_APP_HOME="$root/app-home" \
+  HERDR_CORE_DIRS="$root/bin" \
+  HERDR_RELEASES_URL=http://127.0.0.1:9 \
+  HERDR_TELEMETRY_URL=http://127.0.0.1:9 \
+  HERDR_FEEDBACK_URL=http://127.0.0.1:9 \
+  "$@"
