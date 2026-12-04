@@ -1310,7 +1310,13 @@ where
 {
     let screen = match read_screen(runtime, pane_id) {
         Ok(screen) => screen,
-        Err(error) if runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex => {
+        Err(error)
+            if match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Herdr => false,
+                crate::mux::MuxKind::Rex => true,
+                crate::mux::MuxKind::Hc => true,
+            } =>
+        {
             return PromptBox::Unread(error.to_string());
         }
         Err(_) => return PromptBox::Unseen,

@@ -312,11 +312,14 @@ pub(crate) fn user_hook_activation_guidance(
 }
 
 pub(crate) fn native_session_setup(runtime: AgentRuntime, kind: crate::mux::MuxKind) -> Value {
-    if kind == crate::mux::MuxKind::Rex {
-        return json!({
-            "status": "session_identity_missing",
-            "explanation": "Namedrop has no session identity for this Rex pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks."
-        });
+    match kind {
+        MuxKind::Herdr => {}
+        MuxKind::Rex | MuxKind::Hc => {
+            return json!({
+                "status": "session_identity_missing",
+                "explanation": kind.text("", "Namedrop has no session identity for this Rex pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks.", "Namedrop has no session identity for this Herdr app pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks.")
+            });
+        }
     }
     let host_runtime = match runtime {
         AgentRuntime::Codex => "codex",
@@ -579,20 +582,17 @@ fn prepare_integration_package(
     }
     let directory = verified_package_directory(root, runtime)?;
     let package = integration_package(runtime);
-    let rex = fs::read_to_string(state_directory.join("runtime/owner"))
-        .is_ok_and(|owner| owner.trim() == "standalone");
+    let kind = crate::installed_runtime::packages::owner(state_directory)?
+        .map(crate::installed_runtime::packages::Owner::kind)
+        .unwrap_or(MuxKind::Herdr);
     let instructions = installed_instructions(
         package.instructions,
         runtime,
         executable,
         state_directory,
-        rex,
+        kind,
     )?;
-    let descriptor = if rex {
-        crate::integration::rex_catalog_prose(package.tool_descriptor)
-    } else {
-        package.tool_descriptor.to_owned()
-    };
+    let descriptor = crate::integration::catalog_prose_for(kind, package.tool_descriptor);
     let hooks = hooks_manifest(&directory)?;
     let scripts = HOOK_SCRIPTS
         .into_iter()
@@ -871,17 +871,23 @@ fn installed_instructions(
     runtime: AgentRuntime,
     executable: &Path,
     state_directory: &Path,
-    rex: bool,
+    kind: MuxKind,
 ) -> Result<String, String> {
-    let instructions = if rex {
-        instructions
-            .replace("agents or terminals in Herdr", "agents or terminals in Rex")
+    let instructions = match kind {
+        MuxKind::Herdr => instructions.to_owned(),
+        MuxKind::Rex | MuxKind::Hc => instructions
+            .replace(
+                "agents or terminals in Herdr",
+                kind.text(
+                    "agents or terminals in Herdr",
+                    "agents or terminals in Rex",
+                    "agents or panes in the Herdr app",
+                ),
+            )
             .replace(
                 "Registration uses that prefix with Herdr flags.",
                 "Registration uses that prefix with the location flags shown in the request.",
-            )
-    } else {
-        instructions.to_owned()
+            ),
     };
     let (frontmatter, body) = instructions.split_once("\n---\n").ok_or_else(|| {
         format!(
@@ -906,15 +912,18 @@ fn installed_instructions(
             "Use this exact installed command prefix whenever these instructions name `namedrop`: `{command_prefix}`."
         ),
     );
-    let invocation = if rex {
-        "Use the installed executable directly with `--plugin-state` and `NAMEDROP_STATE_DIR` before the bound operation. Append `--endpoint`, `--space`, and `--pane` with the exact `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID` values the delivery's lines or `control.tool.environment` show."
-    } else {
-        "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."
+    let invocation = match kind {
+        MuxKind::Rex | MuxKind::Hc => {
+            "Use the installed executable directly with `--plugin-state` and `NAMEDROP_STATE_DIR` before the bound operation. Append `--endpoint`, `--space`, and `--pane` with the exact `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID` values the delivery's lines or `control.tool.environment` show."
+        }
+        MuxKind::Herdr => {
+            "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."
+        }
     };
     let body = format!(
         "{body}\n## Invocation\n\n{invocation} Keep operation tokens and flags as shown; single-quote literal values. For long JSON, write and verify a file in a separate tool call, then use `--input-json-file <absolute-path>` instead of `--input-json`; retain all bound fields. Use no environment prefix, shell substitution, pipes or wrappers. An OS sandbox access error is not an approval decision: request normal host approval for this exact invocation. If approval policy rejects it, report the blocker and keep the reply pending; do not broaden permissions or relay around the denial.\n"
     );
-    let transport = if rex { "Rex" } else { "Herdr" };
+    let transport = kind.text("Herdr", "Rex", "the Herdr app");
     if runtime != AgentRuntime::ClaudeCode {
         return Ok(format!(
             "{frontmatter}\n---\n{body}\nCodex: Activation adds only Namedrop's deferred-commands directory to the writable roots; its runtime and database remain outside that grant. Use normal sandbox execution for send, reply, ack, complete, and the current-workspace address list. If the sandbox blocks {transport}, Namedrop queues these commands for its outside worker. A pending result has unknown commit status. Retry the exact command to recover its result. Start a new Codex session after activation to load the grant.\n"
@@ -1499,7 +1508,7 @@ fn session_start_script(
     })?;
     // Herdr's notice first, as it always was, then Rex's.
     let app_server_notice = match runtime {
-        AgentRuntime::Codex => [MuxKind::Herdr, MuxKind::Rex]
+        AgentRuntime::Codex => [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc]
             .map(|kind| {
                 format!(
                     "if [ \"$output\" = {} ]; then\n  printf '%s' \"$output\"\n  exit 0\nfi\n",
@@ -1558,7 +1567,7 @@ fn forward_update_notice(runtime: AgentRuntime) -> String {
             ),
         ];
         if runtime == AgentRuntime::Codex {
-            for kind in [MuxKind::Herdr, MuxKind::Rex] {
+            for kind in [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc] {
                 let notice = crate::hook::codex_app_server_hook_output(kind).to_string();
                 let start = notice
                     .strip_suffix("\"}")
@@ -1806,6 +1815,89 @@ fn conflict(path: &Path, reason: &str) -> String {
 mod permission_tests {
     use super::*;
     use crate::StateNamespace;
+
+    #[test]
+    fn installed_packages_use_the_recorded_host_and_accept_legacy_rex_owners() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let state = root.join("state");
+        fs::create_dir_all(state.join("runtime")).unwrap();
+        for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+            let mut legacy = None;
+            for (owner, host) in [
+                ("herdr", "Herdr"),
+                ("standalone", "Rex"),
+                ("rex", "Rex"),
+                ("hc", "the Herdr app"),
+            ] {
+                fs::write(state.join("runtime/owner"), owner).unwrap();
+                let package = prepare_integration_package(
+                    &root.join("home"),
+                    runtime,
+                    Path::new("/test/namedrop"),
+                    &state,
+                    AgentConfigDirectories::default(),
+                )
+                .unwrap();
+                let instructions = &package
+                    .files
+                    .iter()
+                    .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
+                    .unwrap()
+                    .1;
+                let noun = if owner == "hc" { "panes" } else { "terminals" };
+                assert!(
+                    instructions.contains(&format!("agents or {noun} in {host};")),
+                    "{owner}"
+                );
+                if owner != "herdr" {
+                    assert!(!instructions.contains("HERDR_SOCKET_PATH"), "{owner}");
+                    assert!(!instructions.contains("with Herdr flags"), "{owner}");
+                    assert!(instructions.contains("NAMEDROP_ENDPOINT"), "{owner}");
+                }
+                if owner == "hc" {
+                    assert!(!instructions.contains("Rex"));
+                    let descriptor = &package
+                        .files
+                        .iter()
+                        .find(|(name, _, _)| *name == DESCRIPTOR_FILE)
+                        .unwrap()
+                        .1;
+                    assert!(!descriptor.contains("Rex"));
+                }
+                fs::write(state.join("runtime/host"), "hc").unwrap();
+                let app = prepare_integration_package(
+                    &root.join("home"),
+                    runtime,
+                    Path::new("/test/namedrop"),
+                    &state,
+                    AgentConfigDirectories::default(),
+                )
+                .unwrap();
+                let app_instructions = &app
+                    .files
+                    .iter()
+                    .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
+                    .unwrap()
+                    .1;
+                let expected = match owner {
+                    "herdr" => "agents or terminals in Herdr;",
+                    "rex" => "agents or terminals in Rex;",
+                    "standalone" | "hc" => "agents or panes in the Herdr app;",
+                    _ => unreachable!(),
+                };
+                assert!(app_instructions.contains(expected));
+                fs::remove_file(state.join("runtime/host")).unwrap();
+                if owner == "standalone" {
+                    legacy = Some(package.files);
+                } else if owner == "rex" {
+                    assert_eq!(legacy.as_ref().unwrap(), &package.files);
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     /// The app-server notice names the multiplexer of the hook's home, and
     /// the Codex SessionStart wrapper forwards each wording exactly, alone

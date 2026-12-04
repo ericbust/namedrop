@@ -8,25 +8,62 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Owner {
     Herdr,
-    Standalone,
+    Rex,
+    Hc,
 }
 
-/// A state's `runtime/owner`. A published runtime without one is Herdr's,
-/// and a state with only a store has no owner.
+impl Owner {
+    pub(crate) fn kind(self) -> crate::mux::MuxKind {
+        match self {
+            Self::Herdr => crate::mux::MuxKind::Herdr,
+            Self::Rex => crate::mux::MuxKind::Rex,
+            Self::Hc => crate::mux::MuxKind::Hc,
+        }
+    }
+
+    pub(crate) fn standalone(self) -> bool {
+        match self {
+            Self::Herdr => false,
+            Self::Rex | Self::Hc => true,
+        }
+    }
+}
+
+/// Herdr ownership is authoritative even if a legacy takeover left a host
+/// marker behind. Standalone installs record their real host separately.
 pub(crate) fn owner(state: &Path) -> Result<Option<Owner>, String> {
-    match fs::read_to_string(state.join("runtime/owner")) {
+    let legacy = match fs::read_to_string(state.join("runtime/owner")) {
+        Ok(text) => match text.trim() {
+            "herdr" => return Ok(Some(Owner::Herdr)),
+            "standalone" => Owner::Rex,
+            "rex" => return Ok(Some(Owner::Rex)),
+            "hc" => return Ok(Some(Owner::Hc)),
+            _ => {
+                return Err(format!(
+                    "invalid Namedrop runtime owner in {}",
+                    state.display()
+                ));
+            }
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(state
+                .join("runtime/current")
+                .exists()
+                .then_some(Owner::Herdr));
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    match fs::read_to_string(state.join("runtime/host")) {
         Ok(text) => match text.trim() {
             "herdr" => Ok(Some(Owner::Herdr)),
-            "standalone" => Ok(Some(Owner::Standalone)),
+            "rex" => Ok(Some(Owner::Rex)),
+            "hc" => Ok(Some(Owner::Hc)),
             _ => Err(format!(
-                "invalid Namedrop runtime owner in {}",
+                "invalid Namedrop runtime host in {}",
                 state.display()
             )),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(state
-            .join("runtime/current")
-            .exists()
-            .then_some(Owner::Herdr)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(legacy)),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -123,7 +160,11 @@ fn refusal(state: &Path, owner: Owner) -> String {
             "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in {}. Run Activate Namedrop in Herdr to update them.",
             state.display()
         ),
-        Owner::Standalone => format!(
+        Owner::Hc => format!(
+            "ND-INSTALL-002: Namedrop's shared agent packages belong to the Herdr app install in {}. Use that install to update them.",
+            state.display()
+        ),
+        Owner::Rex => format!(
             "ND-INSTALL-002: Namedrop's shared agent packages belong to the Rex install in {}. Use that install to update them.",
             state.display()
         ),
@@ -225,7 +266,7 @@ fn locked(
     )?
     .unwrap_or(Owner::Herdr);
     // Herdr's runtime serves any state directory, as it did before the lease.
-    if mine == Owner::Standalone && !same(runtime, &state.join("runtime")) {
+    if mine.standalone() && !same(runtime, &state.join("runtime")) {
         return Err("the installed runtime does not belong to this state directory".into());
     }
     // Without an absolute HOME there is no package slot, so only the
@@ -309,7 +350,7 @@ fn locked(
 
 /// UI.md's owner rules: a record names another state only when that state's
 /// launcher still runs, a handoff toward this state admits it, and only a
-/// standalone install and a Herdr one exclude each other.
+/// non-Herdr install excludes any other state's runtime.
 fn decide(mine: Owner, state: &Path, home: &Path, writer: Writer) -> Result<Verdict, String> {
     let Some(record) = crate::locator::read_install_record(&crate::locator::install_record(home))
         .filter(|record| {
@@ -328,7 +369,7 @@ fn decide(mine: Owner, state: &Path, home: &Path, writer: Writer) -> Result<Verd
     }
     Ok(match (mine, owner(&record)?) {
         (_, None) | (Owner::Herdr, Some(Owner::Herdr)) => Verdict::Write,
-        (Owner::Herdr, Some(Owner::Standalone))
+        (Owner::Herdr, Some(Owner::Rex | Owner::Hc))
             if !matches!(writer, Writer::Activation | Writer::Handoff) =>
         {
             Verdict::Leave
@@ -403,10 +444,58 @@ mod tests {
         let state = f.state("legacy");
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
         fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
-        assert_eq!(owner(&state).unwrap(), Some(Owner::Standalone));
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
+        fs::write(state.join("runtime/owner"), "rex\n").unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
+        fs::write(state.join("runtime/owner"), "hc\n").unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Hc));
         fs::write(state.join("runtime/owner"), "herdr\n").unwrap();
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
+        fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
+        for (host, expected) in [
+            ("herdr", Owner::Herdr),
+            ("rex", Owner::Rex),
+            ("hc", Owner::Hc),
+        ] {
+            fs::write(state.join("runtime/host"), host).unwrap();
+            assert_eq!(owner(&state).unwrap(), Some(expected));
+        }
+        for (explicit, expected) in [
+            ("herdr", Owner::Herdr),
+            ("rex", Owner::Rex),
+            ("hc", Owner::Hc),
+        ] {
+            fs::write(state.join("runtime/owner"), explicit).unwrap();
+            for host in ["herdr", "rex", "hc"] {
+                fs::write(state.join("runtime/host"), host).unwrap();
+                assert_eq!(owner(&state).unwrap(), Some(expected));
+            }
+        }
+        fs::remove_file(state.join("runtime/owner")).unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
     }
+    #[test]
+    fn hc_owner_preserves_standalone_package_isolation_and_names_the_app() {
+        let f = Fixture::new();
+        let home = f.0.join("home");
+        let app = f.owned("app", Some("hc"));
+        let other = f.owned("other", Some("hc"));
+        let herdr = f.owned("herdr", Some("herdr"));
+        drop(take(&home, &app));
+        assert_eq!(record(&home), Some(app.clone()));
+        let refusal = take(&home, &other).writable().unwrap_err();
+        assert!(refusal.contains("the Herdr app install"));
+        assert!(!refusal.contains("Rex"));
+        assert!(!take_as(&home, &herdr, Writer::Refresh).writable().unwrap());
+        assert!(
+            take(&home, &herdr)
+                .writable()
+                .unwrap_err()
+                .contains("the Herdr app install")
+        );
+        assert_eq!(record(&home), Some(app));
+    }
+
     #[test]
     fn the_first_lease_claims_the_slot_before_a_second_install_can_publish() {
         let f = Fixture::new();

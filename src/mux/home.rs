@@ -443,6 +443,7 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
         return Ok(match endpoint.kind {
             MuxKind::Herdr => Home::Herdr,
             MuxKind::Rex => Home::Rex(place(endpoint, None, None)),
+            MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
         });
     }
     if let Some(block) = set(inherited, "REX_BLOCK") {
@@ -459,19 +460,23 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
     match Locator::Endpoint.resolve(lookup) {
         Some((Name::Neutral, endpoint)) => {
             let endpoint = Endpoint::parse(&endpoint.to_string_lossy());
-            if endpoint.kind == MuxKind::Rex {
+            match endpoint.kind {
+                MuxKind::Herdr => return Ok(Home::Herdr),
+                MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+                MuxKind::Rex => {}
+            }
+            {
                 let neutral = |locator: Locator| {
                     locator
                         .resolve(lookup)
                         .and_then(|(_, value)| value.into_string().ok())
                 };
-                return Ok(Home::Rex(place(
+                Ok(Home::Rex(place(
                     endpoint,
                     neutral(Locator::Space),
                     neutral(Locator::Pane),
-                )));
+                )))
             }
-            Ok(Home::Herdr)
         }
         _ => Ok(Home::Herdr),
     }

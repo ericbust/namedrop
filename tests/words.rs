@@ -82,6 +82,8 @@ struct Allowlist {
     printed: Vec<Printed>,
     unprinted: Vec<Unprinted>,
     unstaged: Vec<Unstaged>,
+    #[serde(default)]
+    hc_technical: Vec<Unstaged>,
 }
 
 /// A Rex text the sweep cannot stage, by file, line and exact text.
@@ -247,6 +249,24 @@ fn violation(text: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+fn hc_violation(text: &str) -> Option<&'static str> {
+    let mut prose = text.to_lowercase();
+    for allowed in AGENT_PLUGIN {
+        prose = prose.replace(allowed, "");
+    }
+    [
+        "rex",
+        "plugin",
+        "press prefix",
+        "herdr_socket_path",
+        "herdr_workspace_id",
+        "herdr_pane_id",
+        "herdr_plugin_state_dir",
+    ]
+    .into_iter()
+    .find(|word| prose.contains(word))
 }
 
 impl Words {
@@ -462,6 +482,13 @@ impl Words {
             let place = format!("{}:{}", literal.file, literal.line);
             match literal.role.as_str() {
                 "herdr-arm" => {}
+                "hc-arm" => {
+                    if let Some(word) = hc_violation(&literal.text) {
+                        failures.push(format!("the Herdr app text at {place} contains {word:?}: {:?}", literal.text));
+                    } else if host_word(&literal.text) && !classified(literal) {
+                        failures.push(format!("unclassified Herdr app text at {place}: {:?}", literal.text));
+                    }
+                }
                 "rex-arm" | "title-format" => {
                     if violation(&literal.text).is_some() {
                         failures.push(format!("the Rex text at {place} names Herdr's words: {:?}", literal.text));
@@ -1587,6 +1614,78 @@ fn rex_words_sweep() {
     );
     captured(&mut words, &root, "install_script.py", &[]);
     words.finish();
+}
+
+#[test]
+fn hc_words_do_not_claim_rex_or_tui_integration() {
+    fn collect(command: clap::Command, texts: &mut Vec<String>) {
+        let mut command = command;
+        texts.push(command.render_long_help().to_string());
+        for child in command.get_subcommands().cloned() {
+            if matches!(child.get_name(), "rex" | "relay") {
+                // Hidden Rex adapter commands keep their own technical help on every host.
+                assert!(child.is_hide_set());
+                continue;
+            }
+            collect(child, texts);
+        }
+    }
+    let mut texts = vec![
+        MuxKind::Hc.title().to_owned(),
+        MuxKind::Hc.word().to_owned(),
+    ];
+    collect(cli::Cli::command_for(MuxKind::Hc), &mut texts);
+    texts.push(
+        describe_operations_for(None, MuxKind::Hc)
+            .unwrap()
+            .to_string(),
+    );
+    for operation in operation_catalog()
+        .operations
+        .iter()
+        .chain(&operation_catalog().management_operations)
+    {
+        texts.push(
+            describe_operations_for(Some(&operation.token), MuxKind::Hc)
+                .unwrap()
+                .to_string(),
+        );
+    }
+    let tour_refusal = tour::all_for(MuxKind::Hc).unwrap_err();
+    assert_eq!(tour_refusal, "Herdr app support is not built yet");
+    texts.push(tour_refusal);
+    let allowances = Words::new().allowlist.hc_technical;
+    for entry in &allowances {
+        assert!(
+            texts.iter().any(|text| text.contains(&entry.text)),
+            "unused Hc technical allowance: {}",
+            entry.text
+        );
+        let source =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(&entry.file)).unwrap();
+        assert!(
+            source
+                .lines()
+                .nth(entry.line - 1)
+                .is_some_and(|line| line.contains(&entry.text)),
+            "stale Hc technical allowance: {}:{}",
+            entry.file,
+            entry.line
+        );
+    }
+    for mut text in texts {
+        for entry in &allowances {
+            text = text.replace(&entry.text, "<technical interface>");
+        }
+        assert!(
+            hc_violation(&text).is_none(),
+            "Herdr app surface claims another host: {text}"
+        );
+    }
+    assert_eq!(violation("bad Herdr Rex text"), Some("herdr"));
+    assert_eq!(hc_violation("Rex session"), Some("rex"));
+    assert_eq!(hc_violation("Herdr plugin action"), Some("plugin"));
+    assert_eq!(hc_violation("Herdr app space"), None);
 }
 
 #[test]

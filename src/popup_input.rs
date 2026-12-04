@@ -34,7 +34,11 @@ pub(crate) fn is_rex(
     options: &namedrop::cli::RuntimeOptions,
     inherited: &dyn namedrop::mux::home::Inherited,
 ) -> bool {
-    host_for(options, inherited) == MuxKind::Rex
+    match host_for(options, inherited) {
+        MuxKind::Herdr => false,
+        MuxKind::Rex => true,
+        MuxKind::Hc => true,
+    }
 }
 
 pub(crate) fn wait_for_key() -> Result<(), String> {
@@ -83,6 +87,7 @@ impl InputMode {
             return Err(host()
                 .text(
                     "Could not enable interactive popup input",
+                    "Could not enable interactive screen input",
                     "Could not enable interactive screen input",
                 )
                 .to_owned());

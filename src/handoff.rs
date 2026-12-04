@@ -122,6 +122,7 @@ where
         .ok_or(runtime.mux.endpoint().kind.text(
             "the current Herdr pane is required",
             "the current Rex pane is required",
+            "the current Herdr app pane is required",
         ))?;
     let mut store = StateStore::open_read_only(runtime.state_directory)
         .map_err(|e| e.to_string())?
@@ -249,6 +250,7 @@ where
         .ok_or(runtime.mux.endpoint().kind.text(
             "the current Herdr pane is required",
             "the current Rex pane is required",
+            "the current Herdr app pane is required",
         ))?;
     let mut store = StateStore::open_read_only(runtime.state_directory)
         .map_err(|e| e.to_string())?
@@ -298,6 +300,7 @@ where
         .ok_or(runtime.mux.endpoint().kind.text(
             "the current Herdr pane is required",
             "the current Rex pane is required",
+            "the current Herdr app pane is required",
         ))?;
     let operator = crate::dashboard::current_operator_session(runtime.state_directory);
     let now = runtime.clock.now_unix_ms();

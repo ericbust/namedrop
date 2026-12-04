@@ -47,7 +47,11 @@ pub enum Starter {
 /// hook's runtime, which say which agent ran it. `REX_BIN_DIR`, `REX_HOME`,
 /// and `REX_RUNTIME_DIR` stay, because they say how to run `rex`, not where
 /// this process runs.
-const SCRUBBED: [&str; 8] = [
+const SCRUBBED: [&str; 12] = [
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SCOPE",
+    "HC_SESSION",
     "REX_BLOCK",
     "REX_SESSION",
     "REX_CLIENT",
@@ -158,6 +162,10 @@ pub(crate) mod tests {
             scrub(&mut command, starter);
             let environment = child_environment(&command);
             for name in [
+                "HC_TERMINAL_ID",
+                "HC_TERMINAL_SOCKET",
+                "HC_SCOPE",
+                "HC_SESSION",
                 "REX_BLOCK",
                 "REX_SESSION",
                 "REX_CLIENT",
@@ -192,7 +200,7 @@ pub(crate) mod tests {
             }
             assert_eq!(
                 environment.len(),
-                if timeouts { 23 } else { 21 },
+                if timeouts { 27 } else { 25 },
                 "{environment:?}"
             );
         }

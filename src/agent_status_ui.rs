@@ -122,17 +122,20 @@ fn run_popup(
         kind.text(
             "This popup is missing its invoking space",
             "This screen is missing its invoking session",
+            "This screen is missing its invoking space",
         )
     })?;
     let pane = env::var("NAMEDROP_TARGET_PANE").map_err(|_| {
         kind.text(
             "This popup is missing its invoking pane",
             "This screen is missing its invoking pane",
+            "This screen is missing its invoking pane",
         )
     })?;
     let terminal = env::var("NAMEDROP_TARGET_TERMINAL").map_err(|_| {
         kind.text(
             "This popup is missing its invoking terminal",
+            "This screen is missing its invoking terminal",
             "This screen is missing its invoking terminal",
         )
     })?;
@@ -254,6 +257,7 @@ pub(crate) fn latest_identity<M: MuxRead, C, I>(
                 .text(
                     "The invoking pane has closed. Open the popup again from your pane.",
                     "The invoking pane has closed. Open the screen again from your pane.",
+                    "The invoking pane has closed. Open the screen again from your pane.",
                 )
                 .to_owned(),
         );
@@ -266,6 +270,7 @@ pub(crate) fn latest_identity<M: MuxRead, C, I>(
                 .kind
                 .text(
                     "The invoking pane was replaced. Close this popup and open it again.",
+                    "The invoking pane was replaced. Close this screen and open it again.",
                     "The invoking pane was replaced. Close this screen and open it again.",
                 )
                 .to_owned(),
@@ -282,6 +287,7 @@ pub(crate) fn latest_identity<M: MuxRead, C, I>(
                 .kind
                 .text(
                     "This pane started a new agent session. Close this popup and open it again.",
+                    "This pane started a new agent session. Close this screen and open it again.",
                     "This pane started a new agent session. Close this screen and open it again.",
                 )
                 .to_owned(),
@@ -459,10 +465,7 @@ pub(crate) fn popup<R: Read, W: Write>(
                 Key::Refresh if state.frozen => {
                     state.notice = Some(
                         super::popup_input::host()
-                            .text(
-                                "This pane changed. Close this popup and open it again from your pane.",
-                                "This pane changed. Close this screen and open it again from your pane.",
-                            )
+                            .text("This pane changed. Close this popup and open it again from your pane.", "This pane changed. Close this screen and open it again from your pane.", "This pane changed. Close this screen and open it again from your pane.")
                             .to_owned(),
                     );
                 }
@@ -957,6 +960,7 @@ fn sections(state: &State, width: usize) -> Vec<Row> {
             .text(
                 "elsewhere in this workspace",
                 "elsewhere in this Rex session",
+                "elsewhere in this Herdr app space",
             )
             .to_owned()
     } else {
@@ -969,6 +973,7 @@ fn sections(state: &State, width: usize) -> Vec<Row> {
                 super::popup_input::host().text(
                     "No other agents in this workspace.",
                     "No other agents in this Rex session.",
+                    "No other agents in this Herdr app space.",
                 ),
                 inner,
             ),

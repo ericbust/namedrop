@@ -88,9 +88,12 @@ where
             }
         }
     }
-    if runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex
-        && let Some(inspected) =
-            crate::rex_ui::inspect(runtime.home_directory, runtime.mux.endpoint())
+    if match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    } && let Some(inspected) =
+        crate::rex_ui::inspect(runtime.home_directory, runtime.mux.endpoint())
     {
         let check = rex_module_issue(inspected);
         if check.severity != HealthSeverity::Info && report.status == HealthStatus::Healthy {
@@ -233,7 +236,7 @@ where
             .map(|error| issue(
                 "ND-INTEGRATION-001",
                 HealthSeverity::Broken,
-                runtime.mux.endpoint().kind.text("The Space worktree exposes trusted Namedrop state to Codex.", "The Rex session worktree exposes trusted Namedrop state to Codex."),
+                runtime.mux.endpoint().kind.text("The Space worktree exposes trusted Namedrop state to Codex.", "The Rex session worktree exposes trusted Namedrop state to Codex.", "The Herdr app space worktree exposes trusted Namedrop state to Codex."),
                 &error,
                 HealthRepairKind::HumanDecision,
                 "Move the worktree or Namedrop state as instructed, then activate Namedrop again.",
@@ -262,6 +265,7 @@ where
             runtime.mux.endpoint().kind.text(
                 "Namedrop is not active in this space.",
                 "Namedrop is not active in this Rex session.",
+                "Namedrop is not active in this Herdr app space.",
             ),
             "Messages will wait until Namedrop is activated.",
             HealthRepairKind::ProductAction,
@@ -381,16 +385,17 @@ where
     // packages for its own state and left the module naming the standalone
     // one. Activating again here would take the packages back, so the
     // record's repair is not offered beside this one.
-    let module_mismatch = runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex
-        && runtime.home_directory.is_some_and(|home| {
-            std::fs::read(crate::locator::rex_registration(home))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|registration| {
-                    registration["state"].as_str().map(std::path::PathBuf::from)
-                })
-                .is_some_and(|module| crate::install::packages_bake_another_state(home, &module))
-        });
+    let module_mismatch = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    } && runtime.home_directory.is_some_and(|home| {
+        std::fs::read(crate::locator::rex_registration(home))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|registration| registration["state"].as_str().map(std::path::PathBuf::from))
+            .is_some_and(|module| crate::install::packages_bake_another_state(home, &module))
+    });
     if module_mismatch {
         issues.push(issue(
             "ND-INSTALL-003",
@@ -414,7 +419,11 @@ where
                 "{} names {}, and an installed hook wrapper writes elsewhere, so Namedrop in a {} would read a directory its hooks never write.",
                 record.display(),
                 recorded.display(),
-                runtime.mux.endpoint().kind.text("Rex block", "Rex pane"),
+                runtime
+                    .mux
+                    .endpoint()
+                    .kind
+                    .text("Rex block", "Rex pane", "Herdr app pane"),
             ),
             HealthRepairKind::AgentRepair,
             "Activate Namedrop again, which rewrites the wrappers and the record together.",
@@ -429,8 +438,11 @@ where
         );
         issues.push(record_issue);
     }
-    let rex =
-        crate::mux::Endpoint::parse(runtime.session_socket_id).kind == crate::mux::MuxKind::Rex;
+    let rex = match crate::mux::Endpoint::parse(runtime.session_socket_id).kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    };
     let unbindable = runtime
         .home_directory
         .filter(|_| rex)
@@ -473,6 +485,7 @@ where
             runtime.mux.endpoint().kind.text(
                 "Namedrop is paused in this space.",
                 "Namedrop is paused in this Rex session.",
+                "Namedrop is paused in this Herdr app space.",
             ),
             "Messages are preserved and will wait until Namedrop resumes.",
             HealthRepairKind::ProductAction,
@@ -500,7 +513,11 @@ where
             workspace,
         );
         issues.extend(status_queue_issues(&queue, runtime.clock.now_unix_ms()));
-        if crate::mux::Endpoint::parse(runtime.session_socket_id).kind == crate::mux::MuxKind::Rex {
+        if match crate::mux::Endpoint::parse(runtime.session_socket_id).kind {
+            crate::mux::MuxKind::Herdr => false,
+            crate::mux::MuxKind::Rex => true,
+            crate::mux::MuxKind::Hc => false,
+        } {
             issues.extend(expired_replies_issue(&crate::relay::expired_replies(
                 runtime.state_directory,
             )));
@@ -662,14 +679,14 @@ where
                 HealthSeverity::Blocked,
                 &format!(
                     "{} has no session identity for pane {}.",
-                    runtime.mux.endpoint().kind.text("Herdr", "Namedrop"),
+                    runtime.mux.endpoint().kind.text("Herdr", "Namedrop", "Namedrop"),
                     pane.pane_id
                 ),
                 setup["explanation"]
                     .as_str()
                     .expect("static setup explanation"),
                 HealthRepairKind::ProductAction,
-                runtime.mux.endpoint().kind.text("Install the Herdr native integration if needed, then restart this agent.", "Run Activate Namedrop again, then restart this agent to load the Namedrop hooks."),
+                runtime.mux.endpoint().kind.text("Install the Herdr native integration if needed, then restart this agent.", "Run Activate Namedrop again, then restart this agent to load the Namedrop hooks.", "Run Activate Namedrop again, then restart this agent to load the Namedrop hooks."),
             );
             native.diagnostic = serde_json::json!({"pane_id":pane.pane_id,"runtime":agent_runtime,"workspace_id":space_id});
             if rex {
@@ -811,15 +828,18 @@ where
             runtime.mux.endpoint().kind.text(
                 "No supported agents are open in this space.",
                 "No supported agents are open in this Rex session.",
+                "No supported agents are open in this Herdr app space.",
             ),
             runtime.mux.endpoint().kind.text(
                 "Start Codex or Claude Code in a Herdr pane, then check again.",
                 "Start Codex or Claude Code in a Rex pane, then check again.",
+                "Start Codex or Claude Code in a Herdr app pane, then check again.",
             ),
             HealthRepairKind::ProductAction,
             runtime.mux.endpoint().kind.text(
                 "Start an agent in this space?",
                 "Start an agent in this Rex session?",
+                "Start an agent in this Herdr app space?",
             ),
         ));
     }
@@ -1005,11 +1025,13 @@ where
         .ok_or(runtime.mux.endpoint().kind.text(
             "Asking the agent requires the popup's invoking space",
             "Asking the agent requires the screen's invoking session",
+            "Asking the agent requires the screen's invoking space",
         ))?;
     let pane_id = runtime
         .current_pane_id
         .ok_or(runtime.mux.endpoint().kind.text(
             "Asking the agent requires the popup's invoking pane",
+            "Asking the agent requires the screen's invoking pane",
             "Asking the agent requires the screen's invoking pane",
         ))?;
     // A pane opened before its agent's first turn has no identity yet, which is
@@ -1023,7 +1045,7 @@ where
             ));
         }
         return Err(
-            runtime.mux.endpoint().kind.text("Submit the first prompt in this pane, then open Doctor again: Namedrop has no session identity for it yet. If it is still missing after a turn, check or reinstall the Herdr native integration and restart the agent.", "Submit the first prompt in this Rex pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent.")
+            runtime.mux.endpoint().kind.text("Submit the first prompt in this pane, then open Doctor again: Namedrop has no session identity for it yet. If it is still missing after a turn, check or reinstall the Herdr native integration and restart the agent.", "Submit the first prompt in this Rex pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent.", "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent.")
                 .to_owned(),
         );
     }
@@ -1080,6 +1102,10 @@ where
              Go back to the pane you opened Doctor from for the agent's\n\
              report and any steps it needs from you.\n",
             "Rex accepted the prompt. That is not the agent acting,\n\
+             and no issue is fixed yet.\n\n\
+             Go back to the pane you opened Doctor from for the agent's\n\
+             report and any steps it needs from you.\n",
+            "Herdr app accepted the prompt. That is not the agent acting,\n\
              and no issue is fixed yet.\n\n\
              Go back to the pane you opened Doctor from for the agent's\n\
              report and any steps it needs from you.\n",
@@ -1142,6 +1168,7 @@ where
                 .text(
                     "No Herdr session identity for this pane now.",
                     "No Namedrop session identity for this Rex pane now.",
+                    "No Namedrop session identity for this Herdr app pane now.",
                 )
                 .to_owned()
         })
@@ -1153,7 +1180,7 @@ fn doctor_assistance_prompt(
     agent_session_id: &AgentSessionId,
     kind: crate::mux::MuxKind,
 ) -> String {
-    let screen = kind.text("popup", "screen");
+    let screen = kind.text("popup", "screen", "screen");
     let issues = serde_json::to_string(&report.issues)
         .unwrap_or_else(|error| format!("\"health issues could not be serialized: {error}\""));
     format!(
@@ -1392,6 +1419,7 @@ fn unavailable_report(error: &str, kind: crate::mux::MuxKind) -> HealthReport {
             kind.text(
                 "Namedrop could not inspect this space safely.",
                 "Namedrop could not inspect this Rex session safely.",
+                "Namedrop could not inspect this Herdr app space safely.",
             ),
             error,
             HealthRepairKind::AgentRepair,
@@ -1868,10 +1896,7 @@ fn add_operation<M, C, I>(
 /// What starts a stopped tailnet server again. Herdr's startup command also
 /// does; nothing in a Rex home runs it.
 fn tailnet_start_repair(kind: crate::mux::MuxKind) -> &'static str {
-    kind.text(
-        "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in. Herdr also starts it when Herdr starts.",
-        "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
-    )
+    kind.text("Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in. Herdr also starts it when Herdr starts.", "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.", "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.")
 }
 
 /// `ND-REX-001`: the module the server loaded, as `rex_ui::inspect` read

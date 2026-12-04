@@ -174,6 +174,7 @@ where
                 .ok_or(runtime.mux.endpoint().kind.text(
                     "allow-remote must run from a Herdr pane in this workspace",
                     "allow-remote must run from a Rex pane in this Rex session",
+                    "allow-remote must run from a Herdr app pane in this Herdr app space",
                 ))?;
             let record = store
                 .transaction(|transaction| {

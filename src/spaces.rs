@@ -927,14 +927,26 @@ impl fmt::Display for RouteRefusal {
                 write!(
                     formatter,
                     "{} {label}",
-                    kind.text("no workspace is labelled", "no Rex session is labelled")
+                    kind.text(
+                        "no workspace is labelled",
+                        "no Rex session is labelled",
+                        "no Herdr app space is labelled"
+                    )
                 )
             }
             Self::UnknownWorkspace { kind, label, known } => write!(
                 formatter,
                 "{} {label}; {} {}",
-                kind.text("no workspace is labelled", "no Rex session is labelled"),
-                kind.text("activated workspaces:", "activated Rex sessions:"),
+                kind.text(
+                    "no workspace is labelled",
+                    "no Rex session is labelled",
+                    "no Herdr app space is labelled"
+                ),
+                kind.text(
+                    "activated workspaces:",
+                    "activated Rex sessions:",
+                    "activated Herdr app spaces:"
+                ),
                 joined(known, ", ")
             ),
             Self::DuplicateLabel {
@@ -947,7 +959,8 @@ impl fmt::Display for RouteRefusal {
                  {}",
                 kind.text(
                     "matches more than one workspace",
-                    "matches more than one Rex session"
+                    "matches more than one Rex session",
+                    "matches more than one Herdr app space"
                 ),
                 workspaces
                     .iter()

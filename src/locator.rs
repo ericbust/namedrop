@@ -139,7 +139,7 @@ impl Name {
     pub const fn of(kind: MuxKind) -> Self {
         match kind {
             MuxKind::Herdr => Self::Herdr,
-            MuxKind::Rex => Self::Neutral,
+            MuxKind::Rex | MuxKind::Hc => Self::Neutral,
         }
     }
 
@@ -186,7 +186,7 @@ pub fn state_directory(
         MuxKind::Herdr => Locator::StateDir
             .resolve(&lookup)
             .map(|(_, value)| PathBuf::from(value)),
-        MuxKind::Rex => {
+        MuxKind::Rex | MuxKind::Hc => {
             let set = |name: &str| lookup(name).filter(|value| !value.is_empty());
             let absolute = |name: &str| {
                 set(name)

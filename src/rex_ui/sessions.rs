@@ -19,7 +19,11 @@ pub fn sessions(
                 .display()
         )),
     };
-    if endpoint.kind != MuxKind::Rex {
+    if match endpoint.kind {
+        MuxKind::Herdr => true,
+        MuxKind::Rex => false,
+        MuxKind::Hc => true,
+    } {
         return Err("namedrop rex sessions needs a rex: endpoint".into());
     }
     let mux = mux::connect(
