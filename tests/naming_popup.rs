@@ -1877,7 +1877,9 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
 #[test]
 fn a_blank_name_cancels_without_saving() {
     let fixture = Fixture::new();
-    let out = fixture.run("   \n", true);
+    // The second Enter would accept the detected type if the blank name
+    // had moved on to the type list.
+    let out = fixture.run("   \n\n", true);
     assert!(out.status.success(), "{out:?}");
     assert!(!fixture.0.join("state/namedrop.sqlite3").exists());
 }

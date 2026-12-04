@@ -569,6 +569,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_selected_row_keeps_its_status_pill_colour() {
+        let mut row = vec![text("@claude  ")];
+        row.extend(pill("idle"));
+        let band = selection(&row, 40);
+        let idle = band.iter().find(|span| span.text.contains("idle")).unwrap();
+        assert_eq!(idle.style.bg, Some(Color::Green));
+        assert_eq!(band[0].style.bg, Some(Color::Quiet));
+    }
+
+    #[test]
     fn rex_ids_stay_out_of_headers_and_clip_in_lists() {
         assert_eq!(place("block:01a23e46-a1c0-758d-9c1d-89cef6dcf0c0"), "");
         assert_eq!(place("session:01a23e46"), "");

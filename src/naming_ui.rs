@@ -1335,7 +1335,7 @@ fn name_entry(
             }
             EditorKey::Enter if !choosing => {
                 // A blank name cancels without saving, as it did in 1.12.0.
-                if alias.iter().all(u8::is_ascii_whitespace) {
+                if String::from_utf8_lossy(&alias).trim().is_empty() {
                     return Ok(None);
                 }
                 choosing = true;

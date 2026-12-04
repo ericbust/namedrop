@@ -268,7 +268,7 @@ fn manage_rows(view: &ManageView<'_>, width: usize, show_persona: bool) -> Vec<R
 }
 
 /// The per-name screen. The actions always fit `height`: a persona too long
-/// for what is left is cut with `…`, since **p** opens it in full.
+/// for what is left is cut with `…`; **p** opens it for editing.
 pub(crate) fn action(address: &PaneAddressRecord, width: usize, height: usize) -> Vec<Row> {
     let alias = format!("@{}", sanitize(&address.alias));
     let mut rows = start(
@@ -340,9 +340,11 @@ pub(crate) fn action(address: &PaneAddressRecord, width: usize, height: usize) -
     }
     let actions = chrome::card("actions", body, Color::Magenta, "", width, None);
     let footer = finish(Vec::new(), &[("esc", "back")], "", width);
-    // Header rows; the card's borders, state, blank and label rows; the actions
-    // and footer.
-    let fixed = rows.len() + 5 + actions.len() + footer.len();
+    // Measured, not counted: in a narrow popup the state row wraps and the
+    // card loses its borders.
+    let bare = vec![state.clone(), vec![], vec![chrome::dim("Persona …")]];
+    let card = chrome::card(&alias, bare, Color::Cyan, "", width, None).len();
+    let fixed = rows.len() + card + actions.len() + footer.len();
     let room = height.saturating_sub(fixed);
     let mut lines = persona;
     let mut label = "Persona";
@@ -354,8 +356,13 @@ pub(crate) fn action(address: &PaneAddressRecord, width: usize, height: usize) -
             None => label = "Persona …",
         }
     }
-    let mut body = vec![state, vec![], vec![chrome::dim(label)]];
-    body.extend(lines);
+    // A popup too short for even the label keeps only the state row, so the
+    // actions below it still fit.
+    let mut body = vec![state];
+    if fixed <= height {
+        body.extend([vec![], vec![chrome::dim(label)]]);
+        body.extend(lines);
+    }
     rows.extend(chrome::card(&alias, body, Color::Cyan, "", width, None));
     rows.extend(actions);
     rows.extend(footer);
@@ -1108,7 +1115,8 @@ mod tests {
     fn a_long_persona_never_pushes_the_actions_off_a_short_screen() {
         let mut agent = address("claude", PaneType::Agent);
         agent.persona = Some("Reviews changes carefully. ".repeat(30));
-        for (width, height) in [(60, 14), (74, 24), (50, 18)] {
+        agent.collaboration_disabled = true;
+        for (width, height) in [(60, 14), (74, 24), (50, 18), (40, 20), (42, 16), (30, 22)] {
             let rows = action(&agent, width, height);
             assert!(
                 rows.len() <= height,
@@ -1116,8 +1124,7 @@ mod tests {
                 rows.len()
             );
             let plain = chrome::render(&rows, false);
-            assert!(plain.contains("Remove name"), "{plain}");
-            assert!(plain.contains('…'), "{plain}");
+            assert!(plain.contains("Remove name"), "{width}x{height}: {plain}");
         }
     }
 

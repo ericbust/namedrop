@@ -311,6 +311,16 @@ fn stalled(gate: &Gate, sources: &Sources<'_>, keys: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_rex_session_id_never_titles_the_elsewhere_card() {
+    let mut state = ready();
+    let origin = &mut state.snapshot.as_mut().unwrap()["origin"];
+    origin["workspace_id"] = json!("session:01a1d75e-a97c-7000-8000-000000000000");
+    let text = wide(&state);
+    assert!(!text.contains("session:"), "{text}");
+    assert!(text.contains("elsewhere in this"), "{text}");
+}
+
+#[test]
 fn the_panel_answers_its_three_questions_in_order() {
     let text = wide(&ready());
     assert!(text.starts_with("◆ Namedrop › Agent status"), "{text}");
