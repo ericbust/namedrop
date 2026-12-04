@@ -61,8 +61,11 @@ def root() -> pathlib.Path:
     if not value:
         sys.exit("set ND_HC_ROOT (the scratch root hcx uses)")
     path = pathlib.Path(value).resolve()
-    if str(path) == REAL_HOME or str(path).startswith(REAL_HOME + "/."):
-        sys.exit(f"refusing ND_HC_ROOT={path}")
+    text = str(path)
+    if not (text.startswith("/private/tmp/") or text.startswith("/private/var/folders/")):
+        sys.exit(f"refusing ND_HC_ROOT={path}: use a scratch directory under /tmp")
+    if SESSION in ("", "default"):
+        sys.exit("refusing the default hc session")
     return path
 
 
@@ -329,6 +332,8 @@ def scenario_events(rec):
     rec.note("a kept shell whose program is killed: lost then restarted")
     k = run_terminal(rpc, line="exec sleep 600", name="kept", keep=True)
     pid = rpc.ok("terminal.get", {"terminal": k["address"]})["pid"]
+    if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        sys.exit(f"refusing to kill pid {pid!r}")
     os.kill(pid, 9)
     time.sleep(3)
     rpc.call("terminal.get", {"terminal": k["address"]})

@@ -96,6 +96,25 @@ None anywhere: env, `status` (`app,state,kind,msg`), `records` ({}), `foreground
 12. **Installer/doctor:** resolve paths exactly like hc and the app (env order above; macOS usually has no `XDG_RUNTIME_DIR`, so the socket is `~/.local/state/herdr-core/<session>/<session>.sock`); inside a terminal prefer `HC_TERMINAL_SOCKET`. Connect to the socket directly; never run `hc` to probe (autostart). Mods go in `<app home>/mods/<name>`, keys in `<app home>/keys.json`. Doctor checks: core reachable without starting it, `version >= 0.1.23` from `hello`, `herdr-app status` `errors` empty.
 13. **Live tests** reuse `spike/hcx` + `probe.py`: short root, `HERDR_CORE_DIRS`, dead update URLs, agents via `terminal.run {env}` with hooks off.
 
+## Review corrections (Fable review of PR #261; binding on later lanes)
+These override the consequences above where they conflict.
+- **(1) `done` → plain send is not safe as written.** hc re-checks only "not blocked" after a draft hold. If the person types `/exit` in a done agent while our send is held, the agent exits, hc clears the status, and our text is pasted and run in the login shell (`send_shell.jsonl` shows the `{status:null, started:null}` reply, which (3) would call delivered). A kept terminal also comes back as a shell at the same address after `lost`. The delivery lane must not send to `done` with an unconditional `send`. Options: ask upstream for `if: "idle|done"` (or an app/program guard) checked after the hold; meanwhile defer `done` or route it through a gate that refuses when the foreground program can change during the call. This is a decision for the person and lane D.
+- **(4) No upper bound on the hold.** `draft_wait` counts from the person's last key, so the hold lasts as long as they keep typing. A held send is then appended to their draft and submitted, and the reply looks like a clean success. Treat our own timeout as ambiguous, never retry, and don't call a held-then-merged send clean. Rex's cap is 60 s (`src/mux/rex/control.rs`).
+- **(3) `started` is weak evidence.** No fixture has `started:false`. `started:true` also comes back when text lands while the agent is already working, and Codex folded two prompts into one answer. Use it only as a hint.
+- **States not covered above:** `Status.state = error`, `kind = auth`, and live terminals with `status: null`. Each needs an explicit arm.
+- **Claims without fixture support (verify in lane A or D before relying on them):**
+  - the atomic check-and-paste;
+  - no `caller` inference when sending from inside an hc terminal;
+  - no space/tab/pane env in app-started terminals (only a headless terminal was dumped);
+  - the trust dialog showing as `blocked`;
+  - `name_taken`/`invalid_params` as seen;
+  - core id surviving a stop and start.
+- **Smaller corrections:**
+  - `SubscribeResult` has no `machines`.
+  - Esc on a Claude dialog did not bump `turn`.
+  - `where` goes stale while parked.
+  - Finished terminals keep their `herdr.*` labels and stay in snapshots, so scope by space and also by `state == live`.
+
 ## Open items for the person
 - **Peek/overlay keyboard focus.** Steps: `probe.py setup` and `start` on a scratch root, start `hcx run --bg --name tui -- vim`, open the scratch app (`hcx --app`), run `hcx --app do terminal.peek '{"terminal":"tui"}'`, then press `i`, type `abc`, press Esc and `:q!` Enter on the real keyboard. Expected if focused: vim inserts "abc" and quits (the peek closes). Also try a mod `openOverlay({kind:"window", layout:{…{terminal:"tui"}}})`. The same question applies to a Namedrop TUI popup.
 - **`done` gate.** Decide whether to accept the plain-send race for `done` (recommended) or ask upstream for `if:"idle|done"`.
