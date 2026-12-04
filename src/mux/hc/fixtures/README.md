@@ -1,0 +1,28 @@
+# hc fixtures
+
+Recorded 2026-12-04 from a scratch herdr-core **0.1.23** (and Herdr app **0.1.20** for `app*`) on macOS arm64, with real Claude Code 2.1.337 and Codex CLI 0.169.0. Recorder: `experimental/hc/spike/probe.py record <scenario> --out src/mux/hc/fixtures`. Findings: `experimental/hc/research/spike.md`.
+
+## Format
+JSONL, one object per line: `{"t": ms since the scenario started, "dir": "send" | "recv" | "event" | "note", "conn": connection name, "msg": …}`.
+- `send`/`recv`: JSON-RPC 2.0 request and reply, plain (unframed) mode, one message per line on the socket. Errors keep `error.data.kind` (stable) and `message`/`data.hint` (prose; never parse).
+- `event`: what an `events.subscribe` connection received after its reply: `{"method": "event", "params": {seq, type, terminal?, data}}`, `{"method": "heartbeat", "params": {seq}}` every 15 s, `{"method": "missed", "params": {seq, terminals}}`.
+- `note`: what the probe did or saw (screen text from `terminal.read`, `herdr-app` command replies, timings).
+- `conn`: `api` (requests), `events`/`events2`/`docs-only`/`slow` (subscribers), `api2` (after a core restart).
+
+Scrubbed: the real home is `$HOME`, the scratch root `$ND_HC_ROOT`, the core's host name `host`. Label values made of one repeated character are shortened to `<N x>`. Terminal addresses (`t7`, `t1b`) and app ids (`sp…`, `tb…`, `p…`) are as recorded; treat them as opaque strings.
+
+## Scenarios
+| File | What it shows |
+|---|---|
+| `identity.jsonl` | `hello` and `server.status` (core id), a terminal's environment (`HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET`, `HC_SCOPE`, `HC_SESSION`, `HC_SOCKET`, `TERM*`), `terminal.get` by address and by name, `not_found` error. |
+| `labels.jsonl` | `terminal.label` set and remove (`key=""`), values up to 4 MiB accepted, keys with spaces and values with newlines accepted, `labels` events carry the whole map, `terminal.list {labels}` filter. |
+| `events.jsonl` | Unfiltered subscriber: `created`, `labels`, `title`, `foreground`, `finished` (exit 3), `removed` (`terminal.rm`); a kept terminal killed by signal: `lost` then `restarted` (new `/bin/zsh -l`); `doc.set` / `conflict` error; `doc` events, and a `docs` + label-filtered subscriber. |
+| `send_shell.jsonl` | `terminal.send` into `cat` (no 7501): reply `{status: null, turn: 0, started: null}`; `if: "idle"` → `status_mismatch` "silent"; `not_found`; `finished`. |
+| `claude.jsonl` | Claude Code under hc: boot send `if: idle` → `status_mismatch` (silent); `idle → working → done`, `turn` events; `if: idle` against `done` and `working` → `status_mismatch`; plain sends; a plain send while working (queued by Claude, one turn); multi-line prompt as one prompt; `terminal.keys` draft merged with the send; permission dialog `blocked/permission` with `msg`; `blocked` error for `if` and plain sends; question dialog `blocked/question`; Esc → `idle`; `terminal.interrupt` → `stopped`; kill. |
+| `codex.jsonl` | The same for Codex: boot send waits for the first report and goes in; `done` then `idle` on its own; permission dialog `blocked/permission` without `msg`; `terminal.interrupt` → `still_working`. Many `title` events (spinner). |
+| `draft.jsonl` | A person's draft typed through an attached client (`hc attach` in a pty) holds a send for `draft_wait` (60 s) and the text lands after the draft; a draft cleared with ctrl+u lets the send go in 0.2 s. |
+| `child.jsonl` | Helpers started by the hc CLI from inside a Claude terminal: default parent → hc types `<hc>t17 … exited …</hc>` into Claude (it starts a turn); `--no-parent` → no note, survives the agent; default-parent long-lived child dies with the agent. |
+| `restart.jsonl` | `server.restart` with a subscriber: its connection just closes (no final event); same core id, same address and pid; new subscription starts at `seq` 0. |
+| `missed.jsonl` | A subscriber that stops reading during a title flood gets one `missed {seq, terminals}` snapshot (first one recorded in full). |
+| `app.jsonl` | Scratch Herdr app: `space.new`/`tab.new` replies, `herdr.space`/`herdr.tab`/`herdr.seen`/`where` labels, `doc.get herdr-app` layout doc, tab rename (`where` only), park (`herdr.space`/`herdr.tab` removed, keep false) and keep-as-tab (new `herdr.tab`), peek, mod command while hidden (error) and shown (toast), `space.close` → `finished`/`killed`. |
+| `app_close.jsonl` | Unfiltered subscriber while the app makes a space, two tabs and a split, then `tab.close` (doc event, then `finished` per terminal) and `space.close`. |
