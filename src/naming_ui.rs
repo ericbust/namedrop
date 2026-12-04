@@ -1654,6 +1654,8 @@ mod rex_name_prompt_tests {
             .env(CASE, case)
             .env(ROOT, &root)
             .env("HOME", root.join("home"))
+            .env("COLUMNS", "72")
+            .env("LINES", "24")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1738,20 +1740,15 @@ mod rex_name_prompt_tests {
         let repair = shown
             .find("Namedrop Doctor lists the repair.")
             .expect(&shown);
-        // Claude Code's package installed, so only Codex's is listed.
-        let listed: Vec<&str> = shown[attention..repair]
+        // The card wraps at word boundaries, and where depends on the temp path's length.
+        let unwrapped = shown[attention..repair]
             .lines()
-            .filter(|line| {
-                line.trim_start_matches('│')
-                    .trim_start()
-                    .starts_with("codex: ")
-            })
-            .collect();
-        assert_eq!(listed.len(), 1, "{shown}");
-        assert!(
-            shown[attention..repair].contains("is not a directory"),
-            "{shown}"
-        );
+            .map(|line| line.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        // Claude Code's package installed, so only Codex's is listed.
+        assert_eq!(unwrapped.matches("codex: ").count(), 1, "{shown}");
+        assert!(unwrapped.contains("is not a directory"), "{shown}");
         assert!(
             attention < shown.find("↑↓ type  ↵ next").expect(&shown),
             "{shown}"
