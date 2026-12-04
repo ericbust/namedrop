@@ -967,7 +967,7 @@ def scenario_two_lanes(run, args, request):
         shown = rx(run, lane_b, "capture", "-s", session, "-b", layer, "--trim", ok=False).stdout
         if shown not in screens:
             screens.append(shown)
-        if ("Pane type:" in shown or "Enter Save" in shown) and (
+        if ("pane type" in shown or "↵ save" in shown) and (
                 shown != pressed or time.monotonic() - pressed_at > 5):
             rx(run, lane_b, "send-key", "-s", session, "-b", layer, "enter", ok=False)
             pressed, pressed_at = shown, time.monotonic()

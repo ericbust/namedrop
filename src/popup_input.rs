@@ -40,6 +40,10 @@ pub(crate) fn is_rex(
 pub(crate) fn wait_for_key() -> Result<(), String> {
     eprint!("\nPress any key to close: ");
     io::stderr().flush().map_err(|e| e.to_string())?;
+    read_close_key()
+}
+
+pub(crate) fn read_close_key() -> Result<(), String> {
     let _mode = InputMode::enter()?;
     io::stdin().read_exact(&mut [0]).map_err(|e| e.to_string())
 }

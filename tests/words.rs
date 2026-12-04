@@ -12,6 +12,9 @@ mod binary;
 #[path = "support/cleanup.rs"]
 mod cleanup;
 #[allow(dead_code)]
+#[path = "../src/popup_chrome.rs"]
+mod popup_chrome;
+#[allow(dead_code)]
 #[path = "../src/popup_input.rs"]
 mod popup_input;
 #[path = "support/update_profile.rs"]
@@ -293,6 +296,17 @@ impl Words {
             writeln!(dump, "{}", json!({"surface": surface, "text": original})).unwrap();
         }
         self.corpus.push(original.to_owned());
+        let prose = original
+            .lines()
+            .map(|line| {
+                line.strip_prefix("│ ")
+                    .and_then(|line| line.strip_suffix('│'))
+                    .unwrap_or(line)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.corpus
+            .push(prose.split_whitespace().collect::<Vec<_>>().join(" "));
     }
 
     fn json(&mut self, surface: &str, value: &Value) {

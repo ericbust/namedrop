@@ -268,7 +268,7 @@ try:
     before = set(blocks(sock, S))
     nm = rex(sock, 'do', '-s', S, '-b', A, '--origin', 'palette', 'namedrop_name', check=False)
     layer = next(iter(wait_for(lambda: set(blocks(sock, S)) - before, bool, 'namedrop_name opened no layer')))
-    text = wait_for(lambda: capture(sock, S, layer), lambda t: 'Name this pane' in t and 'Mention name: @' in t,
+    text = wait_for(lambda: capture(sock, S, layer), lambda t: 'Name this pane' in t and 'mention name' in t,
                     'name screen did not paint')
     (out / 'name-layer.txt').write_text(text)
     rex(sock, 'send', '-s', S, '-b', layer, 'probe-u6')

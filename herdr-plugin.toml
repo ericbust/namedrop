@@ -1,6 +1,6 @@
 id = "namedrop"
 name = "Namedrop"
-version = "1.12.0"
+version = "1.13.0"
 min_herdr_version = "0.7.5"
 description = "Name and @mention AI agents and terminal panes inside Herdr"
 platforms = ["macos", "linux"]
@@ -66,7 +66,7 @@ command = ["sh", "./scripts/run.sh", "ui", "run"]
 
 [[panes]]
 id = "management"
-title = "Namedrop names and agents"
+title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "manage"]
 
@@ -78,7 +78,7 @@ command = ["sh", "./scripts/run.sh", "ui", "launch", "doctor"]
 
 [[panes]]
 id = "doctor"
-title = "Namedrop Doctor"
+title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "doctor"]
 
@@ -96,7 +96,7 @@ command = ["sh", "./scripts/run.sh", "ui", "launch", "status"]
 
 [[panes]]
 id = "agent-status"
-title = "Agent status"
+title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "status"]
 
@@ -126,7 +126,7 @@ command = ["sh", "./scripts/run.sh", "ui", "launch", "tour"]
 
 [[panes]]
 id = "tour"
-title = "Namedrop tour"
+title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "tour"]
 

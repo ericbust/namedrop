@@ -5,6 +5,7 @@
 //! supplies prose, so nothing it returns can change an identity, a status or a
 //! delivery state. Pane transcripts reach this module as untrusted text and are
 //! stripped of terminal control sequences before they are ever printed.
+use super::popup_chrome::{self as chrome, Color, Row, Style};
 use super::popup_input::InputMode;
 use namedrop::{
     LifecycleRuntime,
@@ -37,7 +38,7 @@ const DEFAULT_HEIGHT: usize = 24;
 const SPACED_HEIGHT: usize = 8;
 const ROOMY_HEIGHT: usize = 10;
 /// Wider than this and lines get hard to read, so they stop growing.
-const MAX_WIDTH: usize = 200;
+const MAX_WIDTH: usize = 100;
 /// Below this the two-column rows stop fitting and every row becomes stacked.
 const NARROW_WIDTH: usize = 48;
 /// How much of a pane's terminal tail the panel will show. Enough to recognise
@@ -70,20 +71,45 @@ pub(super) fn run(
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Keep actionable errors visible instead of closing immediately.
-            eprintln!("\nNamedrop: {}", error.escape_debug());
+            let (width, _) = popup_size();
+            let color =
+                io::stdout().is_terminal() && io::stderr().is_terminal() && chrome::color_allowed();
+            eprintln!("{}", error_frame(&error, width, color));
             if super::popup_input::is_rex(options, inherited) {
-                if super::popup_input::wait_for_key().is_ok() {
+                if super::popup_input::read_close_key().is_ok() {
                     return ExitCode::SUCCESS;
                 }
             } else if io::stdin().is_terminal() {
-                eprint!("\nEnter or Esc closes: ");
+                // The footer says any key closes, so read one key uncooked.
                 let _ = io::stderr().flush();
-                let mut byte = [0];
-                let _ = io::stdin().read(&mut byte);
+                let _ = super::popup_input::read_close_key();
             }
             ExitCode::from(65)
         }
     }
+}
+
+pub(crate) fn error_frame(error: &str, width: usize, color: bool) -> String {
+    let width = width.clamp(1, MAX_WIDTH);
+    let body = wrap(&sanitize(error), chrome::inner_width(width))
+        .into_iter()
+        .map(|line| vec![chrome::text(&line)])
+        .collect();
+    let mut rows = vec![
+        chrome::header(&["Agent status"], Vec::new(), width),
+        Vec::new(),
+    ];
+    rows.extend(chrome::card(
+        "✕ unavailable",
+        body,
+        Color::Red,
+        "",
+        width,
+        None,
+    ));
+    rows.push(Vec::new());
+    rows.push(chrome::footer(&[("any key", "close")], "", width));
+    chrome::render(&rows, color)
 }
 
 fn run_popup(
@@ -115,7 +141,7 @@ fn run_popup(
         .ok()
         .filter(|value| !value.is_empty());
     let (width, height) = popup_size();
-    let interactive = io::stdin().is_terminal();
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
     // Entered before the first frame and restored on every return, including
     // the error path above. Polling, not blocking: a slow pass must never hold
     // the keyboard.
@@ -542,7 +568,7 @@ fn render<R, W: Write>(
     // A real terminal gets the painted frame; scripted output stays plain text.
     // NO_COLOR is the common convention for turning colour off.
     let text = if screen.interactive {
-        let color = env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        let color = chrome::color_allowed();
         painted(state, screen.width, screen.height, now_ms(), color)
     } else {
         frame(state, screen.width, screen.height, now_ms())
@@ -619,7 +645,7 @@ fn key<R: Read>(input: &mut R, interactive: bool) -> Result<Key, String> {
     })
 }
 
-fn popup_size() -> (usize, usize) {
+pub(crate) fn popup_size() -> (usize, usize) {
     if let Some(size) = terminal_size() {
         return size;
     }
@@ -636,7 +662,7 @@ fn popup_size() -> (usize, usize) {
     )
 }
 
-fn terminal_size() -> Option<(usize, usize)> {
+pub(crate) fn terminal_size() -> Option<(usize, usize)> {
     let output = Command::new("/bin/stty")
         .arg("size")
         .stdin(Stdio::inherit())
@@ -674,111 +700,18 @@ fn now_ms() -> u64 {
 pub(crate) enum Tone {
     #[default]
     Plain,
-    Strong,
-    Name,
     Muted,
     Good,
     Warn,
     Bad,
     Info,
-    /// A command someone may copy.
-    Code,
-    /// The selected entry of a menu.
-    Selected,
-    /// A key hint: each key bold, its label muted.
-    Keys,
-    /// A menu of actions: each key bold, its label plain.
-    Menu,
 }
 
-impl Tone {
-    /// Basic ANSI colours, so the panel follows the terminal's own theme.
-    fn sgr(self) -> &'static str {
-        match self {
-            Self::Plain | Self::Keys | Self::Menu => "",
-            Self::Strong => "1",
-            Self::Name => "1;36",
-            Self::Muted => "2",
-            Self::Good => "32",
-            Self::Warn => "33",
-            Self::Bad => "31",
-            Self::Info => "34",
-            Self::Code => "36",
-            Self::Selected => "7",
-        }
-    }
-}
-
-/// `text` wrapped in `tone`'s colour codes. Callers pass text that is already
-/// sanitized or their own, so these are the only codes that reach the screen.
-pub(crate) fn tint(tone: Tone, text: &str) -> String {
-    if let Tone::Keys | Tone::Menu = tone {
-        let label = if tone == Tone::Keys {
-            Tone::Muted
-        } else {
-            Tone::Plain
-        };
-        return text
-            .split(' ')
-            .map(|word| tint(if is_key(word) { Tone::Strong } else { label }, word))
-            .collect::<Vec<_>>()
-            .join(" ");
-    }
-    let code = tone.sgr();
-    if code.is_empty() || text.trim().is_empty() {
-        text.to_owned()
-    } else {
-        format!("\x1b[{code}m{text}\x1b[0m")
-    }
-}
-
-/// A word of a key hint that names a key rather than what it does.
-fn is_key(word: &str) -> bool {
-    matches!(word, "↑/↓" | "←/→" | "Enter" | "Esc" | "Enter/Esc")
-        || (word.len() == 1 && word.as_bytes()[0].is_ascii_uppercase())
-}
-
-/// How one line is coloured: a name in its first `lead` cells, a state word in
-/// its last `tail` cells, and `body` for everything between.
-#[derive(Clone, Copy, Debug, Default)]
-struct Look {
-    lead: usize,
-    body: Tone,
-    tail: usize,
-    tone: Tone,
-}
-
-type Line = (Look, String);
-
-fn toned(tone: Tone, texts: Vec<String>) -> Vec<Line> {
-    let look = Look {
-        body: tone,
-        ..Look::default()
-    };
-    texts.into_iter().map(|text| (look, text)).collect()
-}
-
-fn heading(text: &str) -> Line {
-    let look = Look {
-        body: Tone::Strong,
-        ..Look::default()
-    };
-    (look, text.to_owned())
-}
-
-/// Renders the whole popup, header and footer included, as exactly `height`
-/// lines of at most `width` columns.
+/// Plain and painted output share the same rows, including all padding.
 pub(crate) fn frame(state: &State, width: usize, height: usize, now_ms: u64) -> String {
-    layout(state, width, height, now_ms)
-        .0
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect::<Vec<_>>()
-        .join("\n")
+    painted(state, width, height, now_ms, false)
 }
 
-/// The frame as a terminal shows it: inside a one-cell gutter so text never
-/// touches the popup's border, and coloured unless `color` is off.
 pub(crate) fn painted(
     state: &State,
     width: usize,
@@ -786,173 +719,116 @@ pub(crate) fn painted(
     now_ms: u64,
     color: bool,
 ) -> String {
-    let gutter = gutter(width);
-    let margin = " ".repeat(gutter);
-    layout(state, width - 2 * gutter, height, now_ms)
-        .0
-        .iter()
-        .map(|line| {
-            let text = if color { paint(line) } else { line.1.clone() };
-            format!("{margin}{text}")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    chrome::render(&layout(state, width, height, now_ms).0, color)
 }
 
-/// Columns kept blank on each side of a painted frame.
-fn gutter(width: usize) -> usize {
-    usize::from(width > 2)
-}
-
-/// The furthest the body can scroll on this screen. Scroll keys clamp to it,
-/// so holding Down at the bottom does not bank presses Up must work off.
 fn scroll_limit<R, W: Write>(screen: &Screen<R, W>, state: &State) -> usize {
-    let width = if screen.interactive {
-        screen.width - 2 * gutter(screen.width)
-    } else {
-        screen.width
-    };
-    layout(state, width, screen.height, now_ms()).1
+    layout(state, screen.width, screen.height, now_ms()).1
 }
 
-/// The popup's lines, and the furthest its body can scroll.
-fn layout(state: &State, width: usize, height: usize, now_ms: u64) -> (Vec<Line>, usize) {
-    // The pane's real size wins. Rounding a small popup up to a comfortable
-    // size would simply draw past the edge of the pane it has to fit in.
+/// The body scrolls independently of the header and the last-line controls.
+fn layout(state: &State, width: usize, height: usize, now_ms: u64) -> (Vec<Row>, usize) {
     let width = width.clamp(1, MAX_WIDTH);
     let height = height.max(1);
     let with_header = height >= 2;
     let space_below_header = height >= SPACED_HEIGHT;
     let space_above_footer = height >= ROOMY_HEIGHT;
-    let reserved = 1
-        + usize::from(with_header)
+    let reserved = usize::from(with_header)
         + usize::from(space_below_header)
         + usize::from(space_above_footer);
-    let visible = height - reserved;
-
-    let (title, name, timing) = header_parts(state, now_ms);
-    let mut raw = Vec::new();
-    let header = if timing.is_empty() || count(&title) + 2 + count(&timing) > width {
-        // Too narrow for both halves: the timing keeps its own body line rather
-        // than pushing the title off the screen.
-        if !timing.is_empty() {
-            raw.extend(toned(Tone::Muted, vec![timing, String::new()]));
-        }
-        let title = clip(&title, width);
-        let look = Look {
-            lead: name.min(count(&title)),
-            ..Look::default()
-        };
-        (look, title)
-    } else {
-        let gap = width - count(&title) - count(&timing);
-        let look = Look {
-            lead: name,
-            tail: count(&timing),
-            tone: Tone::Muted,
-            ..Look::default()
-        };
-        (look, format!("{title}{}{timing}", " ".repeat(gap)))
-    };
-    raw.extend(sections(state, width));
-    // Rows arrive already fitted; headings, notes and the narrow-popup timing
-    // line pass through one guard so no line can ever run past the popup.
-    let mut body = Vec::new();
-    for (look, text) in raw {
-        if count(&text) <= width {
-            body.push((look, text));
+    let body = sections(state, width);
+    let mut footer_height = 1;
+    let (visible, furthest, scroll, footer) = loop {
+        let visible = height - reserved - footer_height;
+        let furthest = body.len().saturating_sub(visible);
+        let scroll = state.scroll.min(furthest);
+        let scroll_label = if furthest > 0 {
+            format!("scroll {}/{}", scroll + 1, furthest + 1)
         } else {
-            body.extend(toned(look.body, wrap(&text, width)));
+            "scroll".to_owned()
+        };
+        let pairs = [
+            ("↑↓", scroll_label.as_str()),
+            ("r", "refresh"),
+            ("esc", "close"),
+        ];
+        let timing = timing(state, now_ms);
+        let controls = |right: &str| {
+            if width < 30 {
+                vec![chrome::footer(&pairs, right, width)]
+            } else {
+                chrome::footer_rows(&pairs, right, width)
+            }
+        };
+        let mut footer = controls("");
+        if !timing.is_empty() {
+            if chrome::width(footer.last().unwrap()) + 2 + count(&timing) <= width {
+                footer = controls(&timing);
+            } else {
+                footer.insert(0, chrome::clip(&vec![chrome::dim(&timing)], width));
+            }
         }
-    }
-    while body.last().is_some_and(|(_, text)| text.is_empty()) {
-        body.pop();
-    }
-    let furthest = body.len().saturating_sub(visible);
-    let scroll = state.scroll.min(furthest);
-
+        // On very short panes, retain the final controls before timing or prose.
+        let available = height - reserved;
+        if footer.len() > available {
+            footer.drain(..footer.len() - available);
+        }
+        if footer.len() <= footer_height {
+            break (visible, furthest, scroll, footer);
+        }
+        // Reserving another row can lengthen the scroll count, so recompute it.
+        footer_height = footer.len();
+    };
+    let origin = state
+        .snapshot
+        .as_ref()
+        .and_then(|snapshot| snapshot.get("origin"));
+    let pane = origin
+        .map(|origin| chrome::place(&sanitize(field(origin, "pane_id"))))
+        .unwrap_or_default();
     let mut lines = Vec::with_capacity(height);
     if with_header {
-        lines.push(header);
+        lines.push(chrome::header(
+            &["Agent status"],
+            vec![chrome::dim(&pane)],
+            width,
+        ));
     }
     if space_below_header {
-        lines.push(Line::default());
+        lines.push(Vec::new());
     }
     for index in 0..visible {
         lines.push(body.get(scroll + index).cloned().unwrap_or_default());
     }
     if space_above_footer {
-        lines.push(Line::default());
+        lines.push(Vec::new());
     }
-    let footer = clip(&footer(scroll, furthest, width), width);
-    lines.extend(toned(Tone::Keys, vec![footer]));
+    lines.extend(std::iter::repeat_n(
+        Vec::new(),
+        footer_height - footer.len(),
+    ));
+    lines.extend(footer);
     (lines, furthest)
 }
 
-fn paint((look, text): &Line) -> String {
-    let (lead, rest) = split_at_cells(text, look.lead);
-    let (body, tail) = split_at_cells(rest, count(rest).saturating_sub(look.tail));
-    tint(Tone::Name, lead) + &tint(look.body, body) + &tint(look.tone, tail)
-}
-
-/// Splits after `at` display cells. A zero-width mark stays with the character
-/// it combines with instead of starting the next colour run.
-fn split_at_cells(text: &str, at: usize) -> (&str, &str) {
-    let mut used = 0;
-    for (index, character) in text.char_indices() {
-        let cell = cells(character);
-        if used >= at && cell > 0 {
-            return text.split_at(index);
-        }
-        used += cell;
-    }
-    (text, "")
-}
-
-fn footer(scroll: usize, furthest: usize, width: usize) -> String {
-    let mut options = Vec::new();
-    if furthest > 0 {
-        options.push(format!(
-            "R Refresh · ↑/↓ Scroll {}/{} · Esc Close",
-            scroll + 1,
-            furthest + 1
-        ));
-        options.push("R Refresh · ↑/↓ · Esc Close".to_owned());
-        options.push("R · ↑/↓ · Esc".to_owned());
-    } else {
-        options.push("R Refresh · Esc Close".to_owned());
-        options.push("R · Esc".to_owned());
-    }
-    let last = options.len() - 1;
-    options
+fn styled_lines(tone: Tone, texts: Vec<String>) -> Vec<Row> {
+    texts
         .into_iter()
-        .enumerate()
-        .find(|(index, option)| *index == last || count(option) <= width)
-        .map(|(_, option)| option)
-        .unwrap_or_default()
+        .map(|text| vec![chrome::styled(&text, tone_style(tone))])
+        .collect()
 }
 
-/// The title, the cells its leading name takes, and the timing. Herdr already
-/// writes "Agent status" on the popup's border, so the title does not repeat it.
-fn header_parts(state: &State, now_ms: u64) -> (String, usize, String) {
-    let origin = state.snapshot.as_ref().and_then(|s| s.get("origin"));
-    let mut title = String::new();
-    let mut name = 0;
-    if let Some(origin) = origin {
-        let label = sanitize(field(origin, "label"));
-        if !label.is_empty() {
-            title = mention(&label);
-            name = count(&title);
-        }
-        let host = host_name(field(origin, "host"));
-        if !host.is_empty() {
-            if !title.is_empty() {
-                title.push_str(" · ");
-            }
-            title.push_str(&host);
-        }
+fn tone_style(tone: Tone) -> Style {
+    let mut style = Style::default();
+    match tone {
+        Tone::Plain => {}
+        Tone::Muted => style.dim = true,
+        Tone::Good => style.fg = Some(Color::Green),
+        Tone::Warn => style.fg = Some(Color::Yellow),
+        Tone::Bad => style.fg = Some(Color::Red),
+        Tone::Info => style.fg = Some(Color::Blue),
     }
-    (title, name, timing(state, now_ms))
+    style
 }
 
 fn timing(state: &State, now_ms: u64) -> String {
@@ -975,64 +851,88 @@ fn timing(state: &State, now_ms: u64) -> String {
         // Separate stamps whenever the description is meaningfully older or
         // newer than the facts it describes.
         Some(summarized) if summarized.abs_diff(collected) >= 1_000 => format!(
-            "Facts {} · summary {}",
+            "facts {} · summary {}",
             ago(now_ms, collected),
             ago(now_ms, summarized)
         ),
-        Some(_) => format!("Updated {}", ago(now_ms, collected)),
-        None if state.working => format!("Facts {} · summarizing", ago(now_ms, collected)),
-        None => format!("Facts {}", ago(now_ms, collected)),
+        Some(_) => format!("updated {}", ago(now_ms, collected)),
+        None if state.working => format!("facts {} · summarizing", ago(now_ms, collected)),
+        None => format!("facts {}", ago(now_ms, collected)),
     }
 }
 
-fn sections(state: &State, width: usize) -> Vec<Line> {
+fn sections(state: &State, width: usize) -> Vec<Row> {
     let snapshot = state.snapshot.as_ref();
     let panes = array(snapshot, "panes");
     let waits = array(snapshot, "waits");
-    let origin = snapshot.and_then(|s| s.get("origin"));
-    let origin_pane = origin.map(|o| field(o, "pane_id")).unwrap_or_default();
+    let origin = snapshot.and_then(|snapshot| snapshot.get("origin"));
+    let origin_pane = origin
+        .map(|origin| field(origin, "pane_id"))
+        .unwrap_or_default();
     let descriptions = peer_descriptions(state, &panes);
-    let mut lines = vec![heading("Now")];
-    lines.extend(toned(Tone::Plain, wrap(&now_text(state, origin), width)));
-    // Keep loading compact. Raw output is a fallback after summarization ends,
-    // not a temporary description that is replaced moments later.
+    let inner = chrome::inner_width(width);
+    let mut identity = Vec::new();
+    if let Some(origin) = origin {
+        let mut status = chrome::pill(&status_word(field(origin, "status")));
+        status.push(chrome::dim(&format!(
+            "  {}",
+            host_name(field(origin, "host"))
+        )));
+        identity.push(status);
+        identity.push(Vec::new());
+    }
+    identity.extend(styled_lines(
+        if state.facts_error.is_some() {
+            Tone::Bad
+        } else {
+            Tone::Plain
+        },
+        wrap(&now_text(state, origin), inner),
+    ));
     if snapshot.is_some() && !state.working && !state.frozen && origin_description(state).is_none()
     {
         let pane = panes
             .iter()
             .find(|pane| field(pane, "pane_id") == origin_pane);
         let output = recent_output(pane).unwrap_or_else(|| "No recent output captured.".to_owned());
-        lines.extend(toned(Tone::Muted, wrap(&output, width)));
+        identity.extend(styled_lines(Tone::Muted, wrap(&output, inner)));
     }
-    // What the agent is *for*, kept on its own line so it can never be read as
-    // what it is doing. The origin says so even when it has none, because
-    // Generic is a choice the user made rather than an absence.
     if let Some(origin) = origin {
-        lines.extend(toned(Tone::Muted, wrap(&origin_persona(origin), width)));
+        identity.extend(styled_lines(
+            Tone::Muted,
+            wrap(&origin_persona(origin), inner),
+        ));
     }
-    lines.push(Line::default());
-    lines.extend(dependency_section(
-        state,
-        &waits,
-        &panes,
-        &descriptions,
+    // Collection warnings belong beside the facts even when peer cards scroll.
+    for warning in array(snapshot, "warnings") {
+        if let Some(warning) = warning.as_str() {
+            identity.extend(styled_lines(Tone::Info, wrap(&sanitize(warning), inner)));
+        }
+    }
+    let title = origin
+        .map(|origin| mention(field(origin, "label")))
+        .unwrap_or_else(|| "now".to_owned());
+    let mut lines = chrome::card(&title, identity, Color::Cyan, "", width, None);
+    let awaiting = dependency_section(state, &waits, &panes, &descriptions, inner);
+    lines.extend(chrome::card(
+        "awaiting replies",
+        awaiting,
+        Color::Green,
+        "",
         width,
+        None,
     ));
-    lines.push(Line::default());
-
     let mut missing = 0usize;
     let mut peers = Vec::new();
     let mut previous = None;
     for pane in &panes {
         let pane_id = field(pane, "pane_id");
-        if pane_id == origin_pane || waits.iter().any(|w| field(w, "pane_id") == pane_id) {
+        if pane_id == origin_pane || waits.iter().any(|wait| field(wait, "pane_id") == pane_id) {
             continue;
         }
         let mut description = lookup(&descriptions, pane_id);
         if description.is_empty() {
             missing += 1;
-            // A pane with nothing to show keeps an empty column rather than a
-            // row of filler; filler pushed the real notes below the fold.
             description = if state.working {
                 "Preparing summary…".to_owned()
             } else {
@@ -1040,47 +940,55 @@ fn sections(state: &State, width: usize) -> Vec<Line> {
             };
         }
         let entry = row(
-            &mention(&sanitize(field(pane, "label"))),
+            &mention(field(pane, "label")),
             &description,
             &status_word(field(pane, "status")),
             &persona_note(pane),
-            width,
+            inner,
         );
         separate(&mut peers, &mut previous, entry.len());
         peers.extend(entry);
     }
-    lines.push(heading(super::popup_input::host().text(
-        "Elsewhere in this workspace",
-        "Elsewhere in this Rex session",
-    )));
+    let space = origin
+        .map(|origin| chrome::place(&sanitize(field(origin, "workspace_id"))))
+        .unwrap_or_default();
+    let elsewhere = if space.is_empty() {
+        super::popup_input::host()
+            .text(
+                "elsewhere in this workspace",
+                "elsewhere in this Rex session",
+            )
+            .to_owned()
+    } else {
+        format!("elsewhere in {space}")
+    };
     if peers.is_empty() {
-        lines.extend(toned(
+        peers.extend(styled_lines(
             Tone::Muted,
-            indented(
+            wrap(
                 super::popup_input::host().text(
                     "No other agents in this workspace.",
                     "No other agents in this Rex session.",
                 ),
-                width,
+                inner,
             ),
         ));
-    } else {
-        lines.extend(peers);
     }
-
+    lines.extend(chrome::card(
+        &elsewhere,
+        peers,
+        Color::Magenta,
+        "",
+        width,
+        None,
+    ));
     let notes = notes(state, snapshot, missing);
     if !notes.is_empty() {
-        lines.push(Line::default());
-        lines.push(heading("Notes"));
-        let mut bullets = Vec::new();
-        for note in notes {
-            let mut wrapped = wrap(&note, width.saturating_sub(2)).into_iter();
-            if let Some(first) = wrapped.next() {
-                bullets.push(format!("- {first}"));
-            }
-            bullets.extend(wrapped.map(|line| format!("  {line}")));
-        }
-        lines.extend(toned(Tone::Plain, bullets));
+        let rows = notes
+            .into_iter()
+            .flat_map(|note| styled_lines(Tone::Plain, wrap(&note, inner)))
+            .collect();
+        lines.extend(chrome::card("notes", rows, Color::Blue, "", width, None));
     }
     lines
 }
@@ -1277,7 +1185,7 @@ fn dependency_section(
     panes: &[Value],
     descriptions: &[(String, String)],
     width: usize,
-) -> Vec<Line> {
+) -> Vec<Row> {
     let available = state
         .snapshot
         .as_ref()
@@ -1285,14 +1193,12 @@ fn dependency_section(
     let mut lines = Vec::new();
     match available {
         None => {
-            lines.push(heading("Awaiting replies"));
-            lines.extend(toned(Tone::Muted, indented("Not known yet.", width)));
+            lines.extend(styled_lines(Tone::Muted, indented("Not known yet.", width)));
             return lines;
         }
         // An unreadable handoff store is missing evidence, never a clean bill.
         Some(false) => {
-            lines.push(heading("Awaiting replies"));
-            lines.extend(toned(
+            lines.extend(styled_lines(
                 Tone::Warn,
                 indented(
                     "Handoff state could not be read, so outstanding replies are unknown.",
@@ -1302,16 +1208,19 @@ fn dependency_section(
             return lines;
         }
         Some(true) if waits.is_empty() => {
-            lines.push(heading("No outstanding replies"));
+            lines.push(vec![chrome::styled(
+                "✓ Nothing outstanding",
+                tone_style(Tone::Good),
+            )]);
             return lines;
         }
         Some(true) => {}
     }
-    lines.push(heading(&format!(
+    lines.push(vec![chrome::dim(&format!(
         "Awaiting {} {}",
         waits.len(),
         if waits.len() == 1 { "reply" } else { "replies" }
-    )));
+    ))]);
     // Delivery states do not all mean the same kind of wait, and the panel must
     // not blur them: a request that was never submitted is not evidence about
     // its recipient, and one needing a decision here is not progress at all.
@@ -1371,7 +1280,7 @@ fn dependency_section(
         let (rank, label, tone) = wait_group(delivery);
         if group != Some(rank) {
             group = Some(rank);
-            lines.extend(toned(tone, vec![label.to_owned()]));
+            lines.extend(styled_lines(tone, vec![label.to_owned()]));
         }
         lines.extend(entry);
     }
@@ -1403,11 +1312,6 @@ fn notes(state: &State, snapshot: Option<&Value>, missing: usize) -> Vec<String>
         && snapshot.is_some()
     {
         notes.push(format!("Refresh failed: {}", sanitize(error)));
-    }
-    for warning in array(snapshot, "warnings") {
-        if let Some(warning) = warning.as_str() {
-            notes.push(sanitize(warning));
-        }
     }
     let omitted = snapshot
         .and_then(|s| number(s, "omitted_panes"))
@@ -1466,120 +1370,56 @@ fn lookup(descriptions: &[(String, String)], pane_id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// One agent: name, the headline, the plain state word, and any secondary
-/// lines. Narrow popups stack the columns rather than dropping the state word,
-/// which is the load-bearing fact in the row.
-fn row(name: &str, headline: &str, state: &str, notes: &[String], width: usize) -> Vec<Line> {
-    let state = clip(state, 12);
-    let tone = state_tone(&state);
-    let notes = notes.iter().filter(|note| !note.is_empty());
-    let mut lines = Vec::new();
-    if width < NARROW_WIDTH {
-        let head = if state.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{name}  {state}")
-        };
-        let clipped = clip(&head, width);
-        // A clipped head may have lost its state word, so only an intact one
-        // is coloured as one.
-        let look = if clipped == head {
-            Look {
-                lead: count(name),
-                tail: count(&state),
-                tone,
-                ..Look::default()
-            }
-        } else {
-            Look {
-                lead: count(name).min(count(&clipped)),
-                ..Look::default()
-            }
-        };
-        lines.push((look, clipped));
-        let hang = |text: &str| -> Vec<String> {
-            wrap(text, width.saturating_sub(2))
-                .into_iter()
-                .map(|line| format!("  {line}"))
-                .collect()
-        };
-        if !headline.is_empty() {
-            lines.extend(toned(Tone::Plain, hang(headline)));
-        }
-        for note in notes {
-            lines.extend(toned(Tone::Muted, hang(note)));
-        }
-        return lines;
-    }
-    let name_width = 12;
+/// The widest common pill, ` ▲ needs you `, so shorter ones pad to it.
+const PILL_COLUMN: usize = 13;
+
+/// Names and status pills come from facts. Descriptions can only fill prose spans.
+fn row(name: &str, headline: &str, state: &str, notes: &[String], width: usize) -> Vec<Row> {
+    let name_width = 12.min(width);
     let name = clip(name, name_width);
-    let indent = " ".repeat(name_width + 1);
-    let text_width = width - name_width - 1;
-    let state_width = if state.is_empty() {
-        0
+    let mut prefix = chrome::pad(&vec![chrome::bold(&name, Color::Cyan)], name_width);
+    prefix.push(chrome::text("  "));
+    // Pills differ in width; padding them keeps every description in one column.
+    let pill = chrome::pill(state);
+    let pill_pad = PILL_COLUMN.saturating_sub(chrome::width(&pill));
+    prefix.extend(pill);
+    prefix.push(chrome::text(&" ".repeat(2 + pill_pad)));
+    let prefix_width = chrome::width(&prefix);
+    let mut lines = Vec::new();
+    let text_width = width.saturating_sub(prefix_width);
+    if width < NARROW_WIDTH || text_width < 12 {
+        lines.extend(chrome::wrap(&prefix, width));
+        lines.extend(styled_lines(Tone::Plain, indented(headline, width)));
     } else {
-        count(&state) + 2
-    };
-    // Only the first line shares the row with the state word, so the lines
-    // under it take the full width instead of leaving that column empty.
-    let chunks = wrap_hanging(headline, text_width - state_width, text_width);
-    for (index, chunk) in chunks.into_iter().enumerate() {
-        if index > 0 {
-            lines.push((Look::default(), format!("{indent}{chunk}")));
-            continue;
+        let chunks = wrap_hanging(headline, text_width, text_width);
+        for (index, chunk) in chunks.into_iter().enumerate() {
+            let mut line = if index == 0 {
+                prefix.clone()
+            } else {
+                vec![chrome::text(&" ".repeat(prefix_width))]
+            };
+            line.push(chrome::text(&chunk));
+            lines.push(line);
         }
-        let mut line = format!("{} {chunk}", pad(&name, name_width));
-        if !state.is_empty() {
-            line = pad(&line, width - state_width) + &pad_left(&state, state_width);
-        }
-        let look = Look {
-            lead: count(&name),
-            tail: count(&state),
-            tone,
-            ..Look::default()
-        };
-        lines.push((look, line.trim_end().to_owned()));
     }
-    for note in notes {
-        let wrapped = wrap(note, text_width);
-        lines.extend(toned(
-            Tone::Muted,
-            wrapped
-                .into_iter()
-                .map(|l| format!("{indent}{l}"))
-                .collect(),
-        ));
+    for note in notes.iter().filter(|note| !note.is_empty()) {
+        lines.extend(styled_lines(Tone::Muted, indented(note, width)));
     }
     lines
 }
 
-/// A blank line between two rows when either wraps, so a wrapped row reads as
-/// one unit while a list of one-line rows stays dense.
-fn separate(lines: &mut Vec<Line>, previous: &mut Option<usize>, next: usize) {
+fn separate(lines: &mut Vec<Row>, previous: &mut Option<usize>, next: usize) {
     if previous.is_some_and(|rows| rows > 1 || next > 1) {
-        lines.push(Line::default());
+        lines.push(Vec::new());
     }
     *previous = Some(next);
 }
 
-/// The colour of a state word, keyed on the words `status_word` and
-/// `wait_word` write. Anything else, including an unrecognised state, stays
-/// uncoloured rather than guessed into a meaning.
-fn state_tone(word: &str) -> Tone {
-    match word {
-        "Working" => Tone::Good,
-        "Needs you" | "Held" | "Cancelled" => Tone::Warn,
-        "Failed" => Tone::Bad,
-        "Sent" | "Received" | "Settled" => Tone::Info,
-        "Idle" | "No agent" | "Queued" | "Sending" => Tone::Muted,
-        _ => Tone::Plain,
-    }
-}
-
 fn indented(text: &str, width: usize) -> Vec<String> {
-    wrap(text, width.saturating_sub(2))
+    let indent = " ".repeat(2.min(width.saturating_sub(1)));
+    wrap(text, width.saturating_sub(count(&indent)))
         .into_iter()
-        .map(|line| format!("  {line}"))
+        .map(|line| format!("{indent}{line}"))
         .collect()
 }
 
@@ -1654,21 +1494,6 @@ fn count(text: &str) -> usize {
 
 fn cells(character: char) -> usize {
     UnicodeWidthChar::width(character).unwrap_or(0)
-}
-
-/// Pads to `width` cells. `format!`'s own alignment counts characters, so a
-/// name holding two-cell glyphs would be padded two columns too far and push
-/// the rest of the row past the edge.
-fn pad(text: &str, width: usize) -> String {
-    let mut out = text.to_owned();
-    out.push_str(&" ".repeat(width.saturating_sub(count(text))));
-    out
-}
-
-fn pad_left(text: &str, width: usize) -> String {
-    let mut out = " ".repeat(width.saturating_sub(count(text)));
-    out.push_str(text);
-    out
 }
 
 fn clip(text: &str, width: usize) -> String {
@@ -1837,9 +1662,9 @@ fn ago(now_ms: u64, then_ms: u64) -> String {
     let seconds = now_ms.saturating_sub(then_ms) / 1_000;
     match seconds {
         0 => "just now".to_owned(),
-        1..=59 => format!("{seconds}s ago"),
-        60..=3599 => format!("{}m ago", seconds / 60),
-        _ => format!("{}h ago", seconds / 3_600),
+        1..=59 => format!("{seconds}s"),
+        60..=3599 => format!("{}m", seconds / 60),
+        _ => format!("{}h", seconds / 3_600),
     }
 }
 

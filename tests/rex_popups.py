@@ -136,16 +136,21 @@ def main():
                 "flavor": "com.superlogical.terminal.shell", "options": {
                     "shell": "none", "login": False, "command": command}}}})["block_ids"][0]
 
+    # A screen's own error card says "any key close"; a refusal printed before
+    # any screen starts, such as the runtime gate's, keeps the plain prompt.
+    def closes_on_any_key(text):
+        return "any key close" in text or "Press any key to close" in text
+
     def painted(block, needles, description):
         """The screen's own text, which no refusal prints."""
         text = wait_for(lambda: capture(block), lambda text: all(n in text for n in needles)
-                        or "Press any key to close" in text, description)
-        if "Press any key to close" in text or "Namedrop: " in text:
+                        or closes_on_any_key(text), description)
+        if closes_on_any_key(text) or "Namedrop: " in text:
             raise AssertionError(description + ", refused instead: " + repr(text))
         return text
 
     def refused_until_key(block, refusal, description):
-        text = wait_for(lambda: capture(block), lambda text: "Press any key to close" in text, description)
+        text = wait_for(lambda: capture(block), closes_on_any_key, description)
         assert refusal in text, (description, text)
         time.sleep(1)
         assert block in blocks(), description + ": closed before a key"
@@ -171,7 +176,7 @@ def main():
         layer = launch("name")
         wait_for(lambda: capture(layer), lambda text: "Press Enter to activate it" in text, "activation offer")
         send_key(layer, "enter")
-        text = painted(layer, ["Name this pane", "Mention name: @"], "activation did not continue naming")
+        text = painted(layer, ["Name this pane", "mention name"], "activation did not continue naming")
         assert "Press Enter to activate it" not in text, "the offer stayed above naming: " + repr(text)
         # Rust tests pin that this activation opens no tour; this session has no agent for one.
         assert blocks() == {pane, layer}, "activation opened another layer"
@@ -183,11 +188,11 @@ def main():
         assert any(a["alias"] == "u5-terminal" and a["pane_id"] == pane for a in addresses), addresses
         evidence["checks"].append("inactive offer: Esc cancels; Enter activates, clears the offer, opens no other layer, names the original block, layer closes")
         screens = [
-            ("name", ["Name this pane", "Mention name: @"]),
-            ("manage", ["Manage names", "@u5-terminal", "Esc Close"]),
-            ("doctor", ["agents are available", "R Refresh", "Enter or Esc closes"]),
-            ("tour", ["Welcome to Namedrop", "Page 1/", "Enter or Esc closes"]),
-            ("status", ["@u5-terminal", "Facts ", "Elsewhere in this workspace", "Esc Close"]),
+            ("name", ["Name this pane", "mention name"]),
+            ("manage", ["◆ Namedrop › Names", "@u5-terminal", "esc close"]),
+            ("doctor", ["agents", "r refresh", "esc close"]),
+            ("tour", ["Welcome to Namedrop", "1 / 4", "esc close"]),
+            ("status", ["@u5-terminal", "facts ", "elsewhere in", "esc close"]),
         ]
         for mode, needles in screens:
             layer = launch(mode)
@@ -195,8 +200,8 @@ def main():
             (args.out / (mode + ".txt")).write_text(text)
             if mode == "status":
                 # The pane and this layer are the only blocks, and the layer is not a pane to describe.
-                elsewhere = text.split("Elsewhere in this workspace", 1)[1].strip().splitlines()[0]
-                assert elsewhere.startswith("No other agents"), "status listed its own layer: " + repr(text)
+                elsewhere = text.split("elsewhere in", 1)[1]
+                assert "No other agents in this Rex session." in elsewhere, "status listed its own layer: " + repr(text)
             send_key(layer, "escape")
             wait_for(blocks, lambda ids: layer not in ids, mode + " layer did not close")
             evidence["checks"].append(mode + " opens, paints its own screen and closes")
@@ -209,7 +214,8 @@ def main():
         opened = blocks() - before
         assert len(opened) == 1, opened
         layer = opened.pop()
-        painted(layer, ["agents are available"], "typed launch did not paint Doctor")
+        painted(layer, ["◆ Namedrop › Doctor", "agents", "r refresh", "esc close"],
+                "typed launch did not paint Doctor")
         send_key(layer, "escape")
         wait_for(blocks, lambda ids: layer not in ids, "typed launch layer did not close")
         evidence["checks"].append("ui launch typed in the target pane opens its layer")

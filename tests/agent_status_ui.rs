@@ -17,6 +17,9 @@ use unicode_width::UnicodeWidthStr;
 #[allow(dead_code)]
 #[path = "../src/agent_status_ui.rs"]
 mod agent_status_ui;
+#[allow(dead_code)]
+#[path = "../src/popup_chrome.rs"]
+mod popup_chrome;
 /// The real shared terminal guard, compiled in exactly as the binary does: the
 /// popup module reaches it as `super::popup_input`. It no-ops without a TTY, so
 /// nothing here has to mock it.
@@ -126,7 +129,13 @@ fn ready() -> State {
 /// Prose is wrapped and columns are padded, so assertions about wording run
 /// against the panel with its layout whitespace collapsed.
 fn flat(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.lines()
+        .map(|line| line.trim_matches('│').trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn render(state: &State) -> String {
@@ -136,12 +145,12 @@ fn render(state: &State) -> String {
 /// A pane wide enough that a row's prose is not wrapped around its state
 /// column, so a whole sentence can be asserted as one string.
 fn wide(state: &State) -> String {
-    frame(state, 100, HEIGHT, NOW)
+    frame(state, 100, 100, NOW)
 }
 
 /// Scripted frames are written back to back, each ending in its footer.
 fn last_frame(text: &str) -> &str {
-    text.rsplit("Esc Close").nth(1).unwrap_or(text)
+    text.rsplit("esc close").nth(1).unwrap_or(text)
 }
 
 fn line_of(text: &str, needle: &str) -> usize {
@@ -302,20 +311,28 @@ fn stalled(gate: &Gate, sources: &Sources<'_>, keys: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_rex_session_id_never_titles_the_elsewhere_card() {
+    let mut state = ready();
+    let origin = &mut state.snapshot.as_mut().unwrap()["origin"];
+    origin["workspace_id"] = json!("session:01a1d75e-a97c-7000-8000-000000000000");
+    let text = wide(&state);
+    assert!(!text.contains("session:"), "{text}");
+    assert!(text.contains("elsewhere in this"), "{text}");
+}
+
+#[test]
 fn the_panel_answers_its_three_questions_in_order() {
-    let text = render(&ready());
-    // Herdr titles the popup's border "Agent status"; the header names the
-    // agent instead of repeating it.
-    assert!(text.starts_with("@lead · Codex"), "{text}");
-    assert!(!text.contains("Agent status"), "{text}");
+    let text = wide(&ready());
+    assert!(text.starts_with("◆ Namedrop › Agent status"), "{text}");
+    assert!(text.contains("@lead"), "{text}");
     assert!(
         text.contains("Implementing the status panel and checking popup behavior."),
         "{text}"
     );
     // Waiting-on agents come before the rest of the workspace.
-    let now = line_of(&text, "Now");
+    let now = line_of(&text, "Implementing the status panel");
     let awaiting = line_of(&text, "Awaiting 2 replies");
-    let elsewhere = line_of(&text, "Elsewhere in this workspace");
+    let elsewhere = line_of(&text, "elsewhere in w44");
     assert!(now < awaiting && awaiting < elsewhere, "{text}");
     assert!(line_of(&text, "@reviewer") < elsewhere, "{text}");
     assert!(line_of(&text, "@docs") > elsewhere, "{text}");
@@ -333,18 +350,11 @@ fn the_panel_answers_its_three_questions_in_order() {
     assert!(!text.contains("can continue working"), "{text}");
     assert!(!text.contains("Waiting on"), "{text}");
     // Identifiers, delivery IDs and raw JSON stay out of the panel.
-    for hidden in [
-        "w44",
-        "pane_id",
-        "session_id",
-        "delivery-",
-        "gpt-5.6-luna",
-        "{",
-    ] {
+    for hidden in ["pane_id", "session_id", "delivery-", "gpt-5.6-luna", "{"] {
         assert!(!text.contains(hidden), "{hidden:?} leaked into:\n{text}");
     }
-    assert!(text.contains("R Refresh"), "{text}");
-    assert!(text.contains("Esc Close"), "{text}");
+    assert!(text.contains("r refresh"), "{text}");
+    assert!(text.contains("esc close"), "{text}");
 }
 
 #[test]
@@ -359,7 +369,7 @@ fn a_persona_is_shown_apart_from_what_an_agent_is_doing() {
 
     // The origin's persona sits under Now, beside the description rather than
     // inside it: what the agent is for is not what it is doing.
-    let now = line_of(&text, "Now");
+    let now = line_of(&text, "Implementing the status panel");
     let persona = line_of(&text, "Persona: Leads the release.");
     let awaiting = line_of(&text, "Awaiting 2 replies");
     assert!(now < persona && persona < awaiting, "{text}");
@@ -396,10 +406,10 @@ fn a_persona_is_shown_apart_from_what_an_agent_is_doing() {
 
 #[test]
 fn collection_and_description_times_are_shown_separately_when_they_differ() {
-    assert!(render(&ready()).contains("Facts 2s ago · summary 1s ago"));
+    assert!(render(&ready()).contains("facts 2s · summary 1s"));
     let mut together = ready();
     together.summary.as_mut().unwrap()["summarized_at_ms"] = json!(NOW - 2_000);
-    assert!(render(&together).contains("Updated 2s ago"));
+    assert!(render(&together).contains("updated 2s"));
     // Facts in hand, description still running.
     let pending = State {
         snapshot: Some(snapshot()),
@@ -407,7 +417,7 @@ fn collection_and_description_times_are_shown_separately_when_they_differ() {
         ..State::default()
     };
     let text = render(&pending);
-    assert!(text.contains("Facts 2s ago · summarizing"), "{text}");
+    assert!(text.contains("facts 2s · summarizing"), "{text}");
     assert!(text.contains("Preparing summary…"), "{text}");
 }
 
@@ -416,12 +426,12 @@ fn handoff_states_keep_the_distinctions_the_report_makes() {
     // Every DeliveryState the snapshot can put in a wait, with the group it
     // belongs to. Nothing else is a delivery state.
     let states = [
-        ("held", "Held", "Needs attention here"),
-        ("failed", "Failed", "Needs attention here"),
-        ("cancelled", "Cancelled", "Needs attention here"),
-        ("settled", "Settled", "Sent, no result yet"),
-        ("acknowledged", "Received", "Sent, no result yet"),
-        ("submitted", "Sent", "Sent, no result yet"),
+        ("held", "held", "Needs attention here"),
+        ("failed", "failed", "Needs attention here"),
+        ("cancelled", "cancelled", "Needs attention here"),
+        ("settled", "settled", "Sent, no result yet"),
+        ("acknowledged", "received", "Sent, no result yet"),
+        ("submitted", "sent", "Sent, no result yet"),
         ("queued", "Queued", "Not sent to the recipient yet"),
         ("dispatching", "Sending", "Not sent to the recipient yet"),
     ];
@@ -478,12 +488,15 @@ fn unreadable_handoff_state_is_never_reported_as_nothing_outstanding() {
     state.snapshot.as_mut().unwrap()["waits"] = json!([]);
     state.snapshot.as_mut().unwrap()["handoffs_available"] = json!(false);
     let text = render(&state);
-    assert!(text.contains("outstanding replies are unknown"), "{text}");
-    assert!(!text.contains("No outstanding replies"), "{text}");
+    assert!(
+        flat(&text).contains("outstanding replies are unknown"),
+        "{text}"
+    );
+    assert!(!text.contains("Nothing outstanding"), "{text}");
 
     // Readable and genuinely empty is a different, sayable answer.
     state.snapshot.as_mut().unwrap()["handoffs_available"] = json!(true);
-    assert!(render(&state).contains("No outstanding replies"));
+    assert!(render(&state).contains("Nothing outstanding"));
 }
 
 #[test]
@@ -563,8 +576,8 @@ fn model_text_cannot_rename_a_pane_change_a_status_or_invent_one() {
         .lines()
         .find(|line| line.contains("@reviewer"))
         .unwrap_or_default();
-    assert!(reviewer.contains("Received"), "{reviewer:?}");
-    assert!(!reviewer.contains("Idle"), "{reviewer:?}");
+    assert!(reviewer.contains("received"), "{reviewer:?}");
+    assert!(!reviewer.contains("idle"), "{reviewer:?}");
 
     // A request whose recipient pane is not in the snapshot keeps its own alias
     // and its own wording, and takes no description the model wrote for a pane
@@ -606,7 +619,7 @@ fn untrusted_text_cannot_carry_terminal_control_sequences_into_the_panel() {
     assert!(text.contains("reversed"), "{text}");
     // Every line still fits, so nothing can push the footer off the popup.
     assert_eq!(text.lines().count(), HEIGHT);
-    assert!(text.lines().last().unwrap().contains("Esc Close"), "{text}");
+    assert!(text.lines().last().unwrap().contains("esc close"), "{text}");
 }
 
 /// Removes the panel's own colour codes, leaving the exact text beneath.
@@ -624,34 +637,23 @@ fn strip_colour(text: &str) -> String {
 }
 
 #[test]
-fn painting_adds_colour_and_a_gutter_without_changing_a_word() {
+fn painting_preserves_the_plain_layout_and_never_colours_from_prose() {
     let mut state = ready();
-    // Sanitized before any colour is added, so it brings no escape of its own.
     state.summary.as_mut().unwrap()["origin_description"] = json!("Done.\u{1b}[31m\u{1b}[2J FAKE");
-    let plain = frame(&state, WIDTH - 2, HEIGHT, NOW);
-    let shown = painted(&state, WIDTH, HEIGHT, NOW, true);
-    assert_eq!(shown.lines().count(), HEIGHT, "{shown}");
-    for (shown, plain) in shown.lines().zip(plain.lines()) {
-        let text = strip_colour(shown);
-        assert_eq!(text, format!(" {plain}"));
-        assert!(UnicodeWidthStr::width(text.as_str()) <= WIDTH, "{text:?}");
+    for (width, height) in [(74, 24), (76, 100), (40, 12), (20, 8), (1, 1)] {
+        let plain = frame(&state, width, height, NOW);
+        let shown = painted(&state, width, height, NOW, true);
+        assert_eq!(shown.lines().count(), height, "{shown}");
+        assert_eq!(strip_colour(&shown), plain);
+        assert_eq!(painted(&state, width, height, NOW, false), plain);
+        for line in plain.lines() {
+            assert!(UnicodeWidthStr::width(line) <= width, "{line:?}");
+        }
+        assert!(!shown.contains("[31m") && !shown.contains("[2J"), "{shown}");
     }
-    for coloured in [
-        "\u{1b}[1mNow\u{1b}[0m",
-        "\u{1b}[1;36m@lead\u{1b}[0m",
-        "\u{1b}[1;36m@reviewer\u{1b}[0m",
-        "\u{1b}[33mHeld\u{1b}[0m",
-        "\u{1b}[34mReceived\u{1b}[0m",
-        "\u{1b}[32mWorking\u{1b}[0m",
-        "\u{1b}[1mEsc\u{1b}[0m",
-    ] {
-        assert!(shown.contains(coloured), "{coloured:?} missing:\n{shown}");
-    }
-    assert!(!shown.contains("[31m") && !shown.contains("[2J"), "{shown}");
-    // Colour off keeps the gutter and adds nothing else.
-    let uncoloured = painted(&state, WIDTH, HEIGHT, NOW, false);
-    let gutter: Vec<_> = plain.lines().map(|line| format!(" {line}")).collect();
-    assert_eq!(uncoloured, gutter.join("\n"));
+    let shown = painted(&state, 76, 100, NOW, true);
+    assert!(shown.contains("\u{1b}[1;35m◆ Namedrop\u{1b}[0m"), "{shown}");
+    assert!(shown.contains("\u{1b}[1;36m@reviewer\u{1b}[0m"), "{shown}");
 }
 
 #[test]
@@ -674,7 +676,7 @@ fn narrow_and_short_popups_keep_every_column_and_the_footer() {
         let columns = width;
         let rows = height;
         let mut reachable = String::new();
-        for scroll in 0..40 {
+        for scroll in 0..200 {
             let state = State { scroll, ..ready() };
             let text = frame(&state, width, height, NOW);
             assert_eq!(text.lines().count(), rows, "{width}x{height}:\n{text}");
@@ -688,14 +690,21 @@ fn narrow_and_short_popups_keep_every_column_and_the_footer() {
             // the way to reload.
             let footer = text.lines().last().unwrap();
             assert!(
-                footer.contains("Esc") && footer.contains('R'),
+                footer.contains("esc") && footer.contains('r'),
                 "{width}x{height} lost its controls: {footer:?}"
             );
             reachable.push_str(&text);
         }
         // Nothing is stranded off the bottom: scrolling reaches every section,
         // including the state words that carry the dependency facts.
-        for needed in ["Now", "Awaiting 2", "Held", "Working", "Elsewhere", "@docs"] {
+        for needed in [
+            "@lead",
+            "Awaiting 2",
+            "held",
+            "working",
+            "elsewhere",
+            "@docs",
+        ] {
             assert!(
                 reachable.contains(needed),
                 "{needed:?} unreachable at {width}x{height}"
@@ -712,13 +721,13 @@ fn long_lists_scroll_and_clamp_at_both_ends() {
         .collect();
     state.snapshot.as_mut().unwrap()["panes"] = json!(panes);
     let top = render(&state);
-    assert!(top.contains("R Refresh · ↑/↓ Scroll 1/"), "{top}");
-    assert!(top.contains("Now"), "{top}");
+    assert!(top.contains("↑↓ scroll 1/"), "{top}");
+    assert!(top.contains("Implementing the status"), "{top}");
 
     state.scroll = 6;
     let middle = render(&state);
     assert_ne!(top, middle);
-    assert!(middle.contains("Scroll 7/"), "{middle}");
+    assert!(middle.contains("scroll 7/"), "{middle}");
 
     // Past the end clamps to the last page instead of showing blank rows.
     state.scroll = 10_000;
@@ -752,7 +761,7 @@ fn the_first_frame_is_painted_before_any_collection_finishes() {
     // really is the one painted before any facts exist.
     let text = stalled(&gate, &sources, "\u{1b}");
     assert!(text.contains("Collecting facts…"), "{text}");
-    assert!(text.contains("Esc Close"), "{text}");
+    assert!(text.contains("esc close"), "{text}");
     // Closing cancelled the pass rather than waiting it out.
     assert!(gate.cancelled.load(Ordering::SeqCst));
     assert_eq!(gate.entered.load(Ordering::SeqCst), 1);
@@ -827,10 +836,10 @@ fn arrow_keys_move_the_window_while_the_panel_is_open() {
         recheck: &recheck,
     };
     let text = text(&sources, "\u{1b}[B\u{1b}[B\u{1b}[6~", false);
-    assert!(text.contains("Scroll 1/"), "{text}");
-    assert!(text.contains("Scroll 3/"), "{text}");
+    assert!(text.contains("scroll 1/"), "{text}");
+    assert!(text.contains("scroll 3/"), "{text}");
     // Page Down moves by a screenful, not a line.
-    assert!(text.contains("Scroll 22/"), "{text}");
+    assert!(text.contains("scroll 22/"), "{text}");
 }
 
 #[test]
@@ -857,7 +866,7 @@ fn holding_down_at_the_bottom_does_not_delay_scrolling_back_up() {
     );
     let text = text(&sources, &keys, false);
     let positions: Vec<(usize, usize)> = text
-        .match_indices("Scroll ")
+        .match_indices("scroll ")
         .filter_map(|(at, _)| {
             let (shown, total) = text[at + 7..].split_whitespace().next()?.split_once('/')?;
             Some((shown.parse().ok()?, total.parse().ok()?))
@@ -1115,7 +1124,10 @@ fn a_pane_smaller_than_the_layout_is_drawn_at_its_real_size() {
             );
         }
         assert!(
-            text.lines().last().unwrap().contains('R'),
+            text.lines()
+                .last()
+                .unwrap()
+                .contains(if width < 3 { "e" } else { "esc" }),
             "{width}x{height} lost its controls:\n{text}"
         );
     }
@@ -1124,7 +1136,7 @@ fn a_pane_smaller_than_the_layout_is_drawn_at_its_real_size() {
     assert!(
         very_wide
             .lines()
-            .all(|line| UnicodeWidthStr::width(line) <= 200)
+            .all(|line| UnicodeWidthStr::width(line) <= 100)
     );
 }
 
@@ -1179,7 +1191,7 @@ fn closing_cancels_an_identity_recheck_that_is_still_running() {
         recheck: &recheck,
     };
     let text = stalled(&gate, &sources, "\u{1b}");
-    assert!(text.contains("Esc Close"), "{text}");
+    assert!(text.contains("esc close"), "{text}");
     assert!(
         gate.cancelled.load(Ordering::SeqCst),
         "Esc must cancel a recheck in flight"
@@ -1471,7 +1483,7 @@ fn double_width_and_combining_text_is_measured_in_display_cells() {
     }
 
     // Wide text still reaches the reader rather than being dropped.
-    let roomy = frame(&state, 100, 30, NOW);
+    let roomy = frame(&state, 100, 80, NOW);
     assert!(
         roomy.contains("タイムアウト処理のレビューをお願いします"),
         "{roomy}"
@@ -1483,31 +1495,25 @@ fn double_width_and_combining_text_is_measured_in_display_cells() {
     );
     assert!(roomy.contains("cafe\u{301}-de\u{0301}v"), "{roomy}");
 
-    // A name wider than its column is clipped to the column, in cells, with the
-    // elision marked; the columns after it still line up.
+    // The clipped alias keeps its marker and the snapshot status before prose.
     let row = roomy
         .lines()
         .find(|line| line.contains("タイムアウト処理"))
         .unwrap();
-    assert!(row.starts_with("@レビュー"), "{row:?}");
+    assert!(row.contains("@レビュー"), "{row:?}");
     assert!(row.contains('…'), "{row:?}");
-    assert!(row.ends_with("Received"), "{row:?}");
+    assert!(row.contains("received"), "{row:?}");
     assert_eq!(UnicodeWidthStr::width(row), 100, "{row:?}");
-    // The right-hand column is right-aligned by cells as well, so a wide state
-    // word ends flush with the edge instead of two columns past it.
     let unknown = roomy
         .lines()
         .find(|line| line.contains("Update the shortcut page"))
         .unwrap();
-    assert!(unknown.ends_with("配達済み"), "{unknown:?}");
+    assert!(unknown.contains("配達済み"), "{unknown:?}");
     assert_eq!(UnicodeWidthStr::width(unknown), 100, "{unknown:?}");
     assert!(
         roomy.contains("Delivery state this panel does not recognise"),
         "{roomy}"
     );
-
-    // The same row rendered from an all-ASCII fixture is the same width, so the
-    // alignment does not drift with the script.
     let ascii = frame(&ready(), 100, 30, NOW);
     let ascii_row = ascii
         .lines()
@@ -1738,11 +1744,14 @@ fn a_refresh_never_shows_the_previous_passs_descriptions_over_new_output() {
         summarize: &summarize,
         recheck: &recheck,
     };
-    let text = text(&sources, "r", false);
+    let text = text(&sources, "r\u{1b}[6~\u{1b}[6~", false);
     let last = last_frame(&text);
     assert!(!last.contains("Stale peer prose."), "{text}");
     assert!(!last.contains("First pass prose."), "{text}");
-    assert!(last.contains("now running the release checks"), "{text}");
+    assert!(
+        flat(last).contains("now running the release checks"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1801,16 +1810,12 @@ fn panes_with_no_output_do_not_spend_rows_saying_so() {
     // Filler rows pushed the real failure notes below the fold at 84x24.
     let mut quiet = snapshot();
     quiet["warnings"] = json!(["Collection stopped at its 2000 ms budget."]);
-    let text = frame(
-        &State {
-            snapshot: Some(quiet),
-            summary_error: Some("the status worker did not answer within 10000 ms".to_owned()),
-            ..State::default()
-        },
-        84,
-        24,
-        NOW,
-    );
+    let state = State {
+        snapshot: Some(quiet),
+        summary_error: Some("the status worker did not answer within 10000 ms".to_owned()),
+        ..State::default()
+    };
+    let text = frame(&state, 84, 24, NOW);
     assert_eq!(
         text.matches("No recent output captured.").count(),
         1,
@@ -1887,7 +1892,6 @@ fn host_prompt_and_footer_chrome_never_stands_in_for_task_output() {
     // The chrome does not.
     for chrome in [
         "❯",
-        "›",
         "Crunched for",
         "Update installed",
         "ctx",
@@ -1898,9 +1902,6 @@ fn host_prompt_and_footer_chrome_never_stands_in_for_task_output() {
         "Ask Codex to do anything",
         "Context 50% left",
         "gpt-6-astra",
-        "╭",
-        "╰",
-        "─",
         "⠋",
         "⠙",
     ] {
@@ -1947,4 +1948,143 @@ fn host_prompt_and_footer_chrome_never_stands_in_for_task_output() {
     unknown["panes"][1]["excerpt"] = json!("› my own prompt marker\n• Working (2m 04s • esc)");
     let text = panel(unknown);
     assert!(flat(&text).contains("my own prompt marker"), "{text}");
+}
+
+#[test]
+#[ignore = "writes terminal preview files to /tmp/nd-tui-render"]
+fn render_popup_fixtures() {
+    let mut state = ready();
+    state.snapshot.as_mut().unwrap()["waits"] = json!([]);
+    state.snapshot.as_mut().unwrap()["panes"] = json!([
+        pane("p1", "lead", "idle"),
+        pane("p2", "reviewer", "working"),
+        pane("p4", "docs", "attention"),
+    ]);
+    state.snapshot.as_mut().unwrap()["origin"]["status"] = json!("idle");
+    state.summary.as_mut().unwrap()["origin_description"] =
+        json!("Finished running echo hello on @shell (exit 0). Waiting for the next task.");
+    std::fs::create_dir_all("/tmp/nd-tui-render").unwrap();
+    std::fs::write(
+        "/tmp/nd-tui-render/agent-status.ansi",
+        painted(&state, 74, 24, NOW, true),
+    )
+    .unwrap();
+    std::fs::write(
+        "/tmp/nd-tui-render/agent-status.txt",
+        frame(&state, 74, 24, NOW),
+    )
+    .unwrap();
+}
+
+#[test]
+fn model_prose_never_selects_a_chrome_style() {
+    let mut state = ready();
+    state.snapshot.as_mut().unwrap()["waits"] = json!([]);
+    state.summary.as_mut().unwrap()["origin_description"] =
+        json!("@attacker ● idle failed blocked");
+    let shown = painted(&state, 74, 24, NOW, true);
+    assert!(shown.contains("@attacker ● idle failed blocked"), "{shown}");
+    assert!(!shown.contains("\u{1b}[1;36m@attacker"), "{shown}");
+    assert!(!shown.contains("\u{1b}[31mfailed"), "{shown}");
+    assert_eq!(strip_colour(&shown), frame(&state, 74, 24, NOW));
+}
+
+#[test]
+fn entry_errors_use_the_same_chrome_and_plain_layout() {
+    for width in [1, 20, 40, 74, 200] {
+        let error = "Cannot read pane.\u{1b}[2J\u{1b}[31m Check the session.";
+        let plain = agent_status_ui::error_frame(error, width, false);
+        let shown = agent_status_ui::error_frame(error, width, true);
+        assert_eq!(strip_colour(&shown), plain);
+        assert!(!plain.contains('\u{1b}'));
+        assert!(!plain.contains("[2J"));
+        for line in plain.lines() {
+            assert!(UnicodeWidthStr::width(line) <= width.min(100), "{line:?}");
+        }
+        if width >= 40 {
+            assert!(plain.starts_with("◆ Namedrop › Agent status"));
+            assert!(plain.contains("✕ unavailable"));
+            assert!(plain.ends_with("any key close"));
+        }
+    }
+}
+
+#[test]
+fn peer_names_use_twelve_display_cells_before_the_status() {
+    let mut state = ready();
+    state.snapshot.as_mut().unwrap()["waits"] = json!([]);
+    let names = ["a", "longer-name", "界界界界界界界", "cafe\u{301}"];
+    let states = ["idle", "working", "attention", "unknown"];
+    state.snapshot.as_mut().unwrap()["panes"] = json!(
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| pane(&format!("peer-{i}"), name, states[i]))
+            .collect::<Vec<_>>()
+    );
+    state.summary.as_mut().unwrap()["peers"] = json!(names.iter().enumerate().map(|(i, _)| json!({"pane_id": format!("peer-{i}"), "description": "ALIGNED_DESCRIPTION"})).collect::<Vec<_>>());
+    let text = frame(&state, 100, 80, NOW);
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("ALIGNED_DESCRIPTION"))
+        .collect();
+    assert_eq!(rows.len(), names.len(), "{text}");
+    for row in rows {
+        let before_pill = row.split(['●', '▲', '○']).next().unwrap();
+        assert_eq!(UnicodeWidthStr::width(before_pill), 17, "{row:?}");
+        let before_description = row.split("ALIGNED_DESCRIPTION").next().unwrap();
+        assert_eq!(UnicodeWidthStr::width(before_description), 31, "{row:?}");
+    }
+}
+
+#[test]
+fn status_uses_up_to_one_hundred_columns() {
+    for width in [84, 100, 150] {
+        let text = frame(&ready(), width, 40, NOW);
+        assert_eq!(
+            text.lines().map(UnicodeWidthStr::width).max(),
+            Some(width.min(100))
+        );
+    }
+}
+
+#[test]
+fn timing_survives_on_its_own_dim_row_when_the_footer_is_full() {
+    for (state, timing) in [
+        (ready(), "facts 2s · summary 1s"),
+        (
+            State {
+                working: true,
+                ..State::default()
+            },
+            "Collecting…",
+        ),
+    ] {
+        for width in [40, 41] {
+            let plain = frame(&state, width, 24, NOW);
+            let shown = painted(&state, width, 24, NOW, true);
+            assert_eq!(plain.lines().count(), 24);
+            assert_eq!(strip_colour(&shown), plain);
+            let timing_line = line_of(&plain, timing);
+            let controls = line_of(&plain, "↑↓");
+            assert_eq!(timing_line + 1, controls, "{width}: {plain}");
+            assert!(
+                plain.lines().last().unwrap().contains("esc close"),
+                "{plain}"
+            );
+            assert!(
+                shown.contains(&format!("\u{1b}[2m{timing}\u{1b}[0m")),
+                "{shown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn attention_status_keeps_the_original_words() {
+    let mut state = ready();
+    state.snapshot.as_mut().unwrap()["origin"]["status"] = json!("attention");
+    let text = frame(&state, 100, 40, NOW);
+    assert!(text.contains("▲ needs you"), "{text}");
+    assert!(!text.contains("▲ blocked"), "{text}");
 }

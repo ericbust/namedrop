@@ -1,9 +1,13 @@
 //! Terminal popups; operations own naming rules and health diagnostics.
 use super::popup_input::InputMode;
 use super::*;
-use crate::agent_status_ui::{Tone, sanitize, tint, wrap};
+use crate::{
+    agent_status_ui::sanitize,
+    naming_chrome,
+    popup_chrome::{self as chrome, Color, Row},
+};
 use namedrop::{
-    DiscoveredPane, HealthStatus, MAX_PERSONA_CHARS, PaneAddressRecord, PaneType, SpaceId,
+    DiscoveredPane, MAX_PERSONA_CHARS, PaneAddressRecord, PaneType, SpaceId,
     cli::UiMode,
     discover_worktree_for_workspace,
     mux::{PaneFacts, PaneId, PopupScreen},
@@ -18,20 +22,6 @@ use std::{
     },
     time::Instant,
 };
-
-/// Columns the popups wrap their prose to. Herdr is asked for 72 and a popup
-/// can be clamped narrower, so this leaves the same margin the doctor page
-/// already keeps.
-const POPUP_COLUMNS: usize = 68;
-
-/// Wrapped lines one block of persona text may occupy. A migrated description
-/// can run to many lines, and neither the draft nor a suggestion may push the
-/// editor's own controls out of the popup.
-const MAX_PERSONA_LINES: usize = 4;
-
-/// Doctor report lines per page. The page, its controls and the popup's
-/// border fit a 24-row popup with room to spare.
-const DOCTOR_PAGE_LINES: usize = 16;
 
 /// Longest a non-interactive run defers a scripted key while a suggestion is
 /// still in flight. The interactive editor never waits: it polls.
@@ -137,14 +127,35 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Keep actionable errors visible instead of closing the popup immediately.
-            eprintln!("\nNamedrop: {}", error.escape_debug());
+            let width = popup_dimensions().0;
+            let screen = match mode {
+                UiMode::Name => "Name this pane",
+                UiMode::Manage => "Names",
+                UiMode::Doctor => "Doctor",
+                UiMode::Tour => "Tour",
+                UiMode::Status => "Agent status",
+            };
+            let rows = naming_chrome::message(
+                &[screen],
+                "✕ unavailable",
+                &error,
+                Color::Red,
+                // Any key closes an error screen, so the footer says so.
+                &[("any key", "close")],
+                width,
+            );
+            let color =
+                io::stdout().is_terminal() && io::stderr().is_terminal() && chrome::color_allowed();
+            clear_screen();
+            let _ = io::stdout().flush();
+            let _ = write_frame(&mut io::stderr().lock(), &rows, popup_dimensions().1, color);
             if super::popup_input::is_rex(options, inherited) {
                 // Rex retains quick nonzero exits, even after the error was acknowledged.
-                if super::popup_input::wait_for_key().is_ok() {
+                if super::popup_input::read_close_key().is_ok() {
                     return ExitCode::SUCCESS;
                 }
             } else if io::stdin().is_terminal() {
-                let _ = prompt_line("Enter or Esc closes: ");
+                let _ = menu_key();
             }
             ExitCode::from(65)
         }
@@ -229,51 +240,12 @@ fn doctor_prompt(runtime: &Runtime<'_>, terminal: &str, session: &str) -> Result
         // A space with no names is where the tour helps most, and it always
         // has an issue to report too: no agent, or an agent without a name.
         let offer_tour = space_has_no_names(runtime);
-        let report = namedrop::render_health_report_to_text(&diagnosis);
-        // A refusal leads the page, wrapped and paged with the diagnostics so
-        // it is never cut.
-        let mut sources = Vec::new();
-        if !notice.is_empty() {
-            sources.extend([(Tone::Warn, notice.as_str()), (Tone::Plain, "")]);
-        }
-        let mut after_blank = false;
-        for (index, line) in report.lines().enumerate() {
-            sources.push((
-                report_tone(index, line, after_blank, diagnosis.status),
-                line,
-            ));
-            after_blank = line.is_empty();
-        }
-        if offer_tour {
-            sources.extend([(Tone::Plain, ""), (Tone::Muted, TOUR_OFFER)]);
-        }
-        // Bound bytes as well as lines so wide text cannot push the controls
-        // below the popup. Keep every character of diagnostics and commands.
-        let lines: Vec<(Tone, String)> = sources
-            .into_iter()
-            .flat_map(|(tone, line)| wrap_exact(line, 68).into_iter().map(move |l| (tone, l)))
-            .collect();
-        let pages = lines.len().div_ceil(DOCTOR_PAGE_LINES).max(1);
+        let (width, height) = popup_dimensions();
+        let frames = crate::doctor_ui::pages(&diagnosis, &notice, offer_tour, width, height);
+        let pages = frames.len();
         let mut page = 0;
         loop {
-            // Herdr titles the popup "Namedrop Doctor", so the page opens on
-            // the verdict instead of repeating that.
-            clear_screen();
-            let shown = lines.iter().skip(page * DOCTOR_PAGE_LINES);
-            for (tone, line) in shown.take(DOCTOR_PAGE_LINES) {
-                say(*tone, line);
-            }
-            println!();
-            let mut controls = Vec::new();
-            if pages > 1 {
-                controls.push(format!("Page {}/{pages} · ←/→ Page", page + 1));
-            }
-            controls.push("R Refresh".to_owned());
-            if has_issues {
-                controls.push("A Ask agent to help".to_owned());
-            }
-            say(Tone::Keys, &controls.join(" · "));
-            say(Tone::Keys, "Enter or Esc closes");
+            show(&frames[page]);
             // Read through the menu's key reader: an arrow key starts with the
             // Esc byte, and reading that byte alone closed the popup.
             match menu_key()? {
@@ -297,9 +269,14 @@ fn doctor_prompt(runtime: &Runtime<'_>, terminal: &str, session: &str) -> Result
                     }
                     match namedrop::request_doctor_assistance(runtime, session) {
                         Ok(accepted) => {
-                            clear_screen();
-                            say(Tone::Plain, accepted);
-                            say(Tone::Keys, "Enter or Esc closes");
+                            show(&naming_chrome::message(
+                                &["Doctor"],
+                                "asked an agent",
+                                accepted,
+                                Color::Green,
+                                &[("any key", "close")],
+                                popup_dimensions().0,
+                            ));
                             io::stdout().flush().map_err(|e| e.to_string())?;
                             let mut key = [0];
                             io::stdin().read(&mut key).map_err(|e| e.to_string())?;
@@ -326,6 +303,7 @@ fn doctor_prompt(runtime: &Runtime<'_>, terminal: &str, session: &str) -> Result
 /// Names the invoking pane and returns the confirmation it printed, or
 /// `None` when the person cancelled.
 fn name_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<Option<String>, String> {
+    let mut activation_notice = String::new();
     if runtime.mux.endpoint().kind == namedrop::mux::MuxKind::Rex {
         let workspace = runtime
             .workspace_id
@@ -345,10 +323,14 @@ fn name_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<Option<String>, 
             None => false,
         };
         if !active {
-            say(
-                Tone::Warn,
+            show(&naming_chrome::message(
+                &["Name this pane", "Activate"],
+                "activate Namedrop",
                 "Namedrop is not active in this session. Press Enter to activate it, or Esc to cancel.",
-            );
+                Color::Yellow,
+                &[("↵", "activate"), ("esc", "cancel")],
+                popup_dimensions().0,
+            ));
             if menu_key()? != MenuKey::Enter {
                 return Ok(None);
             }
@@ -357,54 +339,31 @@ fn name_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<Option<String>, 
             // The CLI fails an incomplete activation. Naming continues here,
             // so what needs attention stays above it.
             if !activation_complete(&activation) {
-                say(
-                    Tone::Warn,
-                    "Namedrop is active, but part of its setup needs attention:",
-                );
+                activation_notice
+                    .push_str("Namedrop is active, but part of its setup needs attention:\n");
                 let packages = activation["integration_packages"].as_object();
                 for (agent, package) in packages.into_iter().flatten() {
                     if package["installed"] != true || !package["error"].is_null() {
                         let error = package["error"].as_str().unwrap_or("not installed");
-                        say(
-                            Tone::Plain,
-                            &format!("{}: {}", sanitize(agent), sanitize(error)),
-                        );
+                        activation_notice.push_str(&format!(
+                            "{}: {}\n",
+                            sanitize(agent),
+                            sanitize(error)
+                        ));
                     }
                 }
-                say(Tone::Muted, "Namedrop Doctor lists the repair.\n");
+                activation_notice.push_str("Namedrop Doctor lists the repair.");
             }
         }
     }
     let default = namedrop::default_pane_type(runtime)?;
-    say(Tone::Strong, "Name this pane\n");
-    say(
-        Tone::Muted,
-        "Letters, digits and single hyphens. Esc cancels without saving.\n",
-    );
-    let Some(alias) = prompt_line("Mention name: @")?.filter(|s| !s.trim().is_empty()) else {
+    let Some((alias, kind)) = name_entry(
+        default,
+        runtime.current_pane_id.unwrap_or(""),
+        &activation_notice,
+    )?
+    else {
         return Ok(None);
-    };
-    println!();
-    say(
-        Tone::Muted,
-        "Terminal runs shell commands; Agent receives tasks.",
-    );
-    let kind = loop {
-        let label = format!(
-            "Pane type: terminal / agent{}: ",
-            default
-                .map(|p| format!(" [{}]", p.as_str()))
-                .unwrap_or_default()
-        );
-        let Some(answer) = prompt_line(&label)? else {
-            return Ok(None);
-        };
-        match answer.trim().to_ascii_lowercase().as_str() {
-            "" if default.is_some() => break default.unwrap(),
-            "terminal" | "t" => break PaneType::Terminal,
-            "agent" | "a" => break PaneType::Agent,
-            _ => say(Tone::Warn, "Choose terminal (t) or agent (a)."),
-        }
     };
     // A named terminal runs shell commands and has no persona, so it is never
     // asked for one.
@@ -459,42 +418,39 @@ fn name_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<Option<String>, 
         result["alias"].as_str().unwrap_or("pane"),
         kind.as_str()
     );
-    println!();
-    say(Tone::Good, &named);
     let advice = &result["codex_app_server"];
     if advice.is_object() {
-        println!();
-        show_app_server_advice(advice);
-        println!();
-        prompt_line("Enter or Esc closes: ")?;
+        show_app_server_advice(advice, &named)?;
+    } else {
+        show(&naming_chrome::message(
+            &["Name this pane"],
+            "named",
+            &named,
+            Color::Green,
+            &[("esc", "close")],
+            popup_dimensions().0,
+        ));
     }
     Ok(Some(named))
 }
 
 /// Codex's shared app-server advice from a `name` result.
-fn show_app_server_advice(advice: &serde_json::Value) {
-    let text = |key: &str| advice[key].as_str().unwrap_or_default().to_owned();
-    let steps = advice["steps"].as_array().into_iter().flatten();
-    let lines = [(Tone::Warn, text("summary"))]
-        .into_iter()
-        .chain(["explanation", "fix"].map(|key| (Tone::Plain, text(key))))
-        .chain(steps.filter_map(|step| step.as_str()).map(|step| {
-            let tone = if step.starts_with("codex ") {
-                Tone::Code
-            } else {
-                Tone::Plain
-            };
-            (tone, step.to_owned())
-        }));
-    for (tone, line) in lines {
-        for wrapped in wrap_exact(&line, POPUP_COLUMNS) {
-            say(tone, &wrapped);
+fn show_app_server_advice(advice: &serde_json::Value, named: &str) -> Result<(), String> {
+    let (width, height) = popup_dimensions();
+    let pages = naming_chrome::advice_pages(advice, named, width, height);
+    let mut page = 0;
+    loop {
+        show(&pages[page]);
+        match menu_key()? {
+            MenuKey::Right | MenuKey::Down | MenuKey::Char(b'>') => {
+                page = (page + 1).min(pages.len() - 1)
+            }
+            MenuKey::Left | MenuKey::Up | MenuKey::Char(b'<') => page = page.saturating_sub(1),
+            MenuKey::Close | MenuKey::Enter | MenuKey::Char(b'q') => return Ok(()),
+            _ => {}
         }
     }
 }
-
-/// The line Manage and Doctor add when the space has no names yet.
-const TOUR_OFFER: &str = "Press T for the tour.";
 
 /// The tour popup. Opening it counts as showing the current presentation, so
 /// a tour someone opened by hand never pops up again on its own.
@@ -536,31 +492,16 @@ fn tour_pages(
     let mut index = 0;
     let mut named: Option<String> = None;
     while let Some(page) = presentation.pages.get(index) {
-        clear_screen();
-        let notice = named.take().map(|text| (Tone::Good, text)).or_else(|| {
-            warning
-                .filter(|_| index == 0)
-                .map(|text| (Tone::Warn, text.to_owned()))
-        });
-        if let Some((tone, text)) = notice {
-            for line in wrap_exact(&text, POPUP_COLUMNS) {
-                say(tone, &line);
-            }
-            println!();
-        }
-        say(Tone::Strong, &page.title);
-        println!();
-        for line in tour::wrapped_body(page, tour::BODY_WIDTH) {
-            say(Tone::Plain, &line);
-        }
-        println!();
+        let notice = named
+            .take()
+            .or_else(|| warning.filter(|_| index == 0).map(str::to_owned));
+        show(&naming_chrome::tour(
+            presentation,
+            index,
+            notice.as_deref(),
+            popup_dimensions().0,
+        ));
         let offers_naming = page.action == Some(PageAction::Name);
-        let mut controls = format!("Page {}/{count} · ←/→ Page", index + 1);
-        if offers_naming {
-            controls.push_str(" · N Name this pane");
-        }
-        say(Tone::Keys, &controls);
-        say(Tone::Keys, "Enter or Esc closes");
         match menu_key()? {
             MenuKey::Close | MenuKey::Enter | MenuKey::Char(b'q') => return Ok(()),
             MenuKey::Right | MenuKey::Down | MenuKey::Char(b'>' | b' ') => {
@@ -614,77 +555,19 @@ fn manage_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<(), String> {
             Err(error) => (Vec::new(), Some(error)),
         };
         let offer_tour = load_error.is_none() && addresses.is_empty();
-        let pages = addresses.len().div_ceil(8).max(1);
+        let (width, height) = popup_dimensions();
         selected = selected.min(addresses.len().saturating_sub(1));
-        let page = selected / 8;
-        clear_screen();
-        say(Tone::Strong, "Manage names\n");
-        if !notice.is_empty() {
-            say(Tone::Plain, &format!("{notice}\n"));
-        }
-        if let Some(error) = load_error {
-            let error = format!("Could not list names: {}", error.escape_debug());
-            say(Tone::Warn, &error);
-        } else if addresses.is_empty() {
-            say(
-                Tone::Muted,
-                "No named panes yet. Press N to name this pane.",
-            );
-            say(Tone::Muted, TOUR_OFFER);
-        }
-        for (index, address) in addresses.iter().enumerate().skip(page * 8).take(8) {
-            let location = address
-                .pane_label
-                .as_deref()
-                .or(address.pane_id.as_deref())
-                .unwrap_or("No pane");
-            let status = if address.collaboration_disabled {
-                "delivery off"
-            } else {
-                address
-                    .agent_status
-                    .as_deref()
-                    .unwrap_or(address.pane_type.as_str())
-            };
-            let name = format!("@{:<20}", menu_text(&address.alias, 20));
-            // The selection highlights the fixed-width name cell, so the bar
-            // is the same length on every row.
-            let marked = if index == selected {
-                (Tone::Selected, format!("> {name}"))
-            } else {
-                (Tone::Name, format!("  {name}"))
-            };
-            let kind = format!("{:<8}", address.pane_type.as_str());
-            let state = format!("{:<12}", menu_text(status, 12));
-            println!(
-                "{}",
-                dress(&[
-                    (marked.0, &marked.1),
-                    (Tone::Plain, "  "),
-                    (Tone::Muted, &kind),
-                    (Tone::Plain, "  "),
-                    (status_tone(status), &state),
-                    (Tone::Plain, "  "),
-                    (Tone::Muted, &menu_text(location, 16)),
-                ])
-            );
-        }
-        if pages > 1 {
-            println!();
-            let paging = format!("Page {}/{} · ←/→ Page", page + 1, pages);
-            say(Tone::Keys, &paging);
-        }
-        // What the selected agent is for, kept off the status column so the
-        // two facts are never read as one.
-        if let Some(address) = addresses.get(selected) {
-            println!();
-            say(Tone::Muted, &format!("Persona: {}", persona_text(address)));
-        }
-        println!();
-        say(Tone::Keys, "N Name this pane · R Refresh · Esc Close");
-        if !addresses.is_empty() {
-            say(Tone::Keys, "↑/↓ Select · Enter Manage");
-        }
+        let view = naming_chrome::ManageView {
+            addresses: &addresses,
+            selected,
+            notice: &notice,
+            error: load_error.as_deref(),
+            context: runtime.workspace_id.unwrap_or(""),
+            page_size: 8,
+        };
+        let (frame, page_size) = naming_chrome::manage_page(&view, width, height);
+        let page = selected / page_size;
+        show(&frame);
         match menu_key()? {
             MenuKey::Close => return Ok(()),
             MenuKey::Char(b'n') => {
@@ -702,11 +585,11 @@ fn manage_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<(), String> {
                 continue;
             }
             MenuKey::Right | MenuKey::Char(b'>') => {
-                selected = ((page + 1) * 8).min(addresses.len().saturating_sub(1));
+                selected = ((page + 1) * page_size).min(addresses.len().saturating_sub(1));
                 continue;
             }
             MenuKey::Left | MenuKey::Char(b'<') => {
-                selected = page.saturating_sub(1) * 8;
+                selected = page.saturating_sub(1) * page_size;
                 continue;
             }
             MenuKey::Char(b'r') => {
@@ -725,30 +608,7 @@ fn manage_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<(), String> {
             continue;
         };
         let is_agent = address.pane_type == PaneType::Agent;
-        clear_screen();
-        say(Tone::Name, &format!("@{}\n", address.alias));
-        say(
-            Tone::Muted,
-            &format!("Persona: {}\n", persona_text(address)),
-        );
-        say(
-            Tone::Menu,
-            "R Rename\nB Attach to this pane\nU Detach from pane",
-        );
-        if is_agent {
-            say(Tone::Menu, "P Edit persona");
-        }
-        say(
-            Tone::Menu,
-            &format!(
-                "{}\nX Remove name\nEnter/Esc Back\n",
-                if address.collaboration_disabled {
-                    "E Enable delivery"
-                } else {
-                    "D Disable delivery"
-                }
-            ),
-        );
+        show(&naming_chrome::action(address, width, popup_dimensions().1));
         let MenuKey::Char(action) = menu_key()? else {
             continue;
         };
@@ -1029,81 +889,19 @@ impl Editor {
         })
     }
 
-    /// One block of persona text, bounded so neither a long draft nor a long
-    /// suggestion can push the controls out of the popup.
-    fn block(&self, text: &str) -> Vec<String> {
-        let mut lines = wrap(&sanitize(text), POPUP_COLUMNS - 2);
-        if lines.len() > MAX_PERSONA_LINES {
-            lines.truncate(MAX_PERSONA_LINES);
-            lines[MAX_PERSONA_LINES - 1].push('…');
-        }
-        lines.into_iter().map(|line| format!("  {line}")).collect()
-    }
-
-    fn frame(&self, alias: &str) -> Vec<(Tone, String)> {
-        let blank = || (Tone::Plain, String::new());
-        let mut lines = vec![
-            (
-                Tone::Strong,
-                format!("Persona for @{}", menu_text(alias, 40)),
-            ),
-            blank(),
-            (Tone::Strong, "Persona".to_owned()),
-        ];
-        if self.draft.is_empty() && !self.editing {
-            lines.push((
-                Tone::Muted,
-                "  Generic. No specialization; still takes ordinary work.".to_owned(),
-            ));
-        } else {
-            let mut block = self.block(&self.text());
-            // The terminal cursor is hidden, so typing shows where it lands.
-            if self.editing
-                && let Some(last) = block.last_mut()
-            {
-                last.push('▌');
-            }
-            lines.extend(block.into_iter().map(|line| (Tone::Plain, line)));
-        }
-        lines.push(blank());
-        lines.push(match &self.suggestion {
-            _ if self.working => (
-                Tone::Muted,
-                format!("Suggesting… {}s", self.started.elapsed().as_secs()),
-            ),
-            Some(Ok(_)) => (Tone::Strong, "Suggestion".to_owned()),
-            Some(Err(_)) => (Tone::Strong, "No suggestion".to_owned()),
-            None => (Tone::Muted, "No suggestion asked for".to_owned()),
-        });
-        // Why there is none is wrapped like the suggestion itself, so a
-        // provider's own wording is readable rather than cut to a column.
-        match &self.suggestion {
-            Some(Ok(suggestion)) => {
-                let block = self.block(suggestion);
-                lines.extend(block.into_iter().map(|line| (Tone::Plain, line)));
-            }
-            Some(Err(error)) => {
-                let block = self.block(error);
-                lines.extend(block.into_iter().map(|line| (Tone::Warn, line)));
-            }
-            None => {}
-        }
-        if !self.notice.is_empty() {
-            lines.push(blank());
-            let notice = wrap(&sanitize(&self.notice), POPUP_COLUMNS);
-            lines.extend(notice.into_iter().map(|line| (Tone::Warn, line)));
-        }
-        lines.push(blank());
-        let hints: &[&str] = if self.editing {
-            &["Typing · Enter Done · Esc Discard this edit"]
-        } else {
-            &[
-                "Enter Save · E Edit text · G Generic",
-                "A Use suggestion · S Suggest again · Esc Cancel",
-            ]
-        };
-        lines.extend(hints.iter().map(|hint| (Tone::Keys, (*hint).to_owned())));
-        lines
+    fn frame(&self, alias: &str, width: usize) -> Vec<Row> {
+        naming_chrome::persona(
+            &naming_chrome::PersonaView {
+                alias,
+                draft: &self.text(),
+                editing: self.editing,
+                suggestion: self.suggestion.as_ref(),
+                working: self.working,
+                elapsed: self.started.elapsed().as_secs(),
+                notice: &self.notice,
+            },
+            width,
+        )
     }
 }
 
@@ -1166,6 +964,8 @@ fn persona_editor(
         // for: a suggestion per keystroke is neither wanted nor paid for.
         ask(generation, editor.text(), sender.clone());
         let mut shown = Vec::new();
+        let mut width = popup_dimensions().0;
+        let mut sized = Instant::now();
         loop {
             // An answer to superseded text describes a draft the editor has
             // already moved past, so it is dropped rather than displayed.
@@ -1187,12 +987,13 @@ fn persona_editor(
                     Err(_) => break,
                 }
             }
-            let frame = editor.frame(alias);
+            if interactive && sized.elapsed() >= Duration::from_secs(1) {
+                width = popup_dimensions().0;
+                sized = Instant::now();
+            }
+            let frame = editor.frame(alias, width);
             if frame != shown {
-                clear_screen();
-                for (tone, line) in &frame {
-                    say(*tone, line);
-                }
+                show(&frame);
                 io::stdout().flush().map_err(|e| e.to_string())?;
                 shown = frame;
             }
@@ -1201,7 +1002,7 @@ fn persona_editor(
                 editor.notice.clear();
             }
             match key {
-                EditorKey::Idle | EditorKey::Other => {}
+                EditorKey::Idle | EditorKey::Other | EditorKey::Up | EditorKey::Down => {}
                 EditorKey::Cancel if editor.editing => {
                     editor.draft = std::mem::take(&mut editor.before_edit);
                     editor.editing = false;
@@ -1272,6 +1073,8 @@ enum EditorKey {
     Char(u8),
     Enter,
     Backspace,
+    Up,
+    Down,
     Cancel,
     /// The poll expired with no key pressed.
     Idle,
@@ -1310,29 +1113,15 @@ fn editor_key(interactive: bool) -> Result<EditorKey, String> {
                     break;
                 }
             }
-            EditorKey::Other
+            match byte[0] {
+                b'A' => EditorKey::Up,
+                b'B' => EditorKey::Down,
+                _ => EditorKey::Other,
+            }
         }
         byte if !byte.is_ascii_control() => EditorKey::Char(byte),
         _ => EditorKey::Other,
     })
-}
-
-/// The persona the popup shows for one name, Generic spelled out. Saved text is
-/// displayed safely without being rewritten: a description migrated from an
-/// older Namedrop may be longer than today's bound or carry control bytes.
-fn persona_text(address: &PaneAddressRecord) -> String {
-    // Retyping a named agent to a terminal keeps its persona stored but inert,
-    // because only explicit user direction changes one. A terminal has no
-    // persona to show, so the text stays saved and out of sight.
-    if address.pane_type != PaneType::Agent {
-        return "—".to_owned();
-    }
-    match address.persona.as_deref() {
-        Some(persona) => {
-            wrap(&sanitize(persona), POPUP_COLUMNS - "Persona: ".len()).join("\n         ")
-        }
-        None => "Generic".to_owned(),
-    }
 }
 
 fn clear_screen() {
@@ -1342,98 +1131,36 @@ fn clear_screen() {
     }
 }
 
-/// Prints popup text, one tone for every line of it.
-fn say(tone: Tone, text: &str) {
-    for line in text.split('\n') {
-        println!("{}", dress(&[(tone, line)]));
-    }
+fn popup_dimensions() -> (usize, usize) {
+    let (width, height) = crate::agent_status_ui::popup_size();
+    (width.clamp(1, 100), height.max(1))
 }
 
-/// One popup line of coloured spans. On a real terminal it gets a one-cell
-/// gutter, so text never touches the popup's border, and colour unless
-/// NO_COLOR is set. Piped output, which tests and logs read, stays the plain
-/// text exactly.
-fn dress(spans: &[(Tone, &str)]) -> String {
-    let terminal = io::stdout().is_terminal();
-    let color = terminal && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-    let text: String = spans
-        .iter()
-        .map(|&(tone, text)| {
-            if color {
-                tint(tone, text)
-            } else {
-                text.to_owned()
-            }
-        })
-        .collect();
-    if terminal { format!(" {text}") } else { text }
+fn show(rows: &[Row]) {
+    static DRAWN: AtomicBool = AtomicBool::new(false);
+    if !io::stdout().is_terminal() && DRAWN.swap(true, Ordering::Relaxed) {
+        println!();
+    }
+    clear_screen();
+    let color = io::stdout().is_terminal() && chrome::color_allowed();
+    write_frame(&mut io::stdout().lock(), rows, popup_dimensions().1, color)
+        .expect("could not draw screen");
 }
 
-/// How the doctor colours one report line: the verdict by the report's own
-/// status, each issue's summary (it follows a blank line) in bold, and the
-/// labelled lines by how the report writes them.
-fn report_tone(index: usize, line: &str, after_blank: bool, status: HealthStatus) -> Tone {
-    if index == 0 {
-        return match status {
-            HealthStatus::Healthy => Tone::Good,
-            HealthStatus::NeedsAttention => Tone::Warn,
-            HealthStatus::Unavailable => Tone::Bad,
-        };
+fn write_frame(
+    output: &mut impl Write,
+    rows: &[Row],
+    height: usize,
+    color: bool,
+) -> io::Result<()> {
+    let mut visible: Vec<Row> = rows.iter().take(height).cloned().collect();
+    if rows.len() > height
+        && let Some(last) = visible.last_mut()
+    {
+        *last = rows.last().expect("nonempty frame").clone();
     }
-    if line.starts_with("Command: ") {
-        Tone::Code
-    } else if line.starts_with("Target: ") {
-        Tone::Muted
-    } else if after_blank {
-        Tone::Strong
-    } else {
-        Tone::Plain
-    }
-}
-
-/// The colour of a name's status in the manager. Anything that is not work
-/// or a problem, including the pane type shown when no agent reports a
-/// status, stays quiet.
-fn status_tone(status: &str) -> Tone {
-    match status {
-        "working" | "busy" | "running" => Tone::Good,
-        "blocked" | "attention" | "delivery off" => Tone::Warn,
-        _ => Tone::Muted,
-    }
-}
-
-/// Wraps to `limit` bytes without dropping or changing a character, since
-/// diagnostics and commands are copied from here. A line breaks after its last
-/// space that fits, and mid-word only when a word alone is too long.
-fn wrap_exact(line: &str, limit: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut rest = line;
-    while rest.len() > limit {
-        let mut end = limit;
-        while !rest.is_char_boundary(end) {
-            end -= 1;
-        }
-        if let Some(space) = rest[..end].rfind(' ').filter(|&space| space > 0) {
-            end = space + 1;
-        }
-        lines.push(rest[..end].to_owned());
-        rest = &rest[end..];
-    }
-    lines.push(rest.to_owned());
-    lines
-}
-
-fn menu_text(value: &str, limit: usize) -> String {
-    let safe = value.escape_debug().to_string();
-    if safe.len() <= limit {
-        return safe;
-    }
-    // A byte limit also bounds displayed columns for UTF-8 labels.
-    let mut end = limit - 3;
-    while !safe.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...", &safe[..end])
+    output.write_all(chrome::render(&visible, color).as_bytes())?;
+    output.flush()
 }
 
 #[derive(Debug, PartialEq)]
@@ -1499,61 +1226,218 @@ fn menu_key() -> Result<MenuKey, String> {
 }
 
 fn prompt_line(label: &str) -> Result<Option<String>, String> {
-    if io::stdout().is_terminal() {
-        print!("\x1b[?25h");
-    }
-    let lines: Vec<_> = label
-        .split('\n')
-        .map(|line| dress(&[(Tone::Plain, line)]))
-        .collect();
-    print!("{}", lines.join("\n"));
-    io::stdout().flush().map_err(|e| e.to_string())?;
     let _mode = InputMode::enter()?;
     let interactive = io::stdin().is_terminal();
     let mut bytes = Vec::new();
     loop {
+        let width = popup_dimensions().0;
+        let rows = naming_chrome::input(label, &String::from_utf8_lossy(&bytes), width);
+        if interactive || bytes.is_empty() {
+            show(&rows);
+        }
+        io::stdout().flush().map_err(|e| e.to_string())?;
         let mut byte = [0];
         if io::stdin().read(&mut byte).map_err(|e| e.to_string())? == 0 {
             return Ok(None);
         }
         match byte[0] {
             b'\n' | b'\r' => {
-                println!();
                 return String::from_utf8(bytes)
                     .map(Some)
                     .map_err(|e| e.to_string());
             }
-            0x1b | 0x04 => {
-                println!();
-                return Ok(None);
-            }
-            0x08 | 0x7f => {
-                if !bytes.is_empty() {
-                    let mut start = bytes.len() - 1;
-                    while start > 0 && bytes[start] & 0xc0 == 0x80 {
-                        start -= 1;
-                    }
-                    bytes.truncate(start);
-                    if interactive {
-                        print!("\u{8} \u{8}");
-                    }
-                }
-            }
-            b if !b.is_ascii_control() => {
-                bytes.push(b);
-                if interactive {
-                    io::stdout().write_all(&byte).map_err(|e| e.to_string())?;
-                }
-            }
+            0x1b | 0x04 => return Ok(None),
+            0x08 | 0x7f => while bytes.pop().is_some_and(|byte| !starts_character(byte)) {},
+            b if !b.is_ascii_control() => bytes.push(b),
             _ => (),
         }
-        io::stdout().flush().map_err(|e| e.to_string())?;
+    }
+}
+
+struct TypeChoice {
+    selected: Option<PaneType>,
+    answer: String,
+}
+
+impl TypeChoice {
+    fn new(selected: Option<PaneType>) -> Self {
+        Self {
+            selected,
+            answer: String::new(),
+        }
+    }
+
+    // The rendered choice and Enter's result always come from the same answer.
+    fn kind(&self) -> Option<PaneType> {
+        let answer = self.answer.trim().to_ascii_lowercase();
+        match answer.as_str() {
+            "" => self.selected,
+            "agent" => Some(PaneType::Agent),
+            "terminal" => Some(PaneType::Terminal),
+            value if value.bytes().all(|byte| matches!(byte, b'a' | b't')) => {
+                Some(if value.ends_with('a') {
+                    PaneType::Agent
+                } else {
+                    PaneType::Terminal
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle(&mut self) {
+        self.selected = Some(if self.kind() == Some(PaneType::Agent) {
+            PaneType::Terminal
+        } else {
+            PaneType::Agent
+        });
+        self.answer.clear();
+    }
+
+    fn reject(&mut self) {
+        self.selected = None;
+        self.answer.clear();
+    }
+}
+
+fn name_entry(
+    default: Option<PaneType>,
+    context: &str,
+    initial_notice: &str,
+) -> Result<Option<(String, PaneType)>, String> {
+    let _mode = InputMode::polling()?;
+    let interactive = io::stdin().is_terminal();
+    let mut alias = Vec::new();
+    let mut choice = TypeChoice::new(default);
+    let mut choosing = false;
+    let mut notice = initial_notice.to_owned();
+    let mut redraw = true;
+    loop {
+        if redraw {
+            show(&naming_chrome::name(
+                &String::from_utf8_lossy(&alias),
+                choice.kind(),
+                choosing,
+                &choice.answer,
+                context,
+                &notice,
+                popup_dimensions().0,
+            ));
+            io::stdout().flush().map_err(|e| e.to_string())?;
+            redraw = false;
+        }
+        match editor_key(interactive)? {
+            EditorKey::Cancel => return Ok(None),
+            EditorKey::Idle | EditorKey::Other => {}
+            EditorKey::Up | EditorKey::Down => {
+                choice.toggle();
+                redraw = true;
+            }
+            EditorKey::Enter if !choosing => {
+                // A blank name cancels without saving, as it did in 1.12.0.
+                if String::from_utf8_lossy(&alias).trim().is_empty() {
+                    return Ok(None);
+                }
+                choosing = true;
+                redraw = true;
+            }
+            EditorKey::Enter => {
+                let Some(kind) = choice.kind() else {
+                    notice = "Choose terminal (t) or agent (a).".into();
+                    choice.reject();
+                    redraw = true;
+                    continue;
+                };
+                return String::from_utf8(alias)
+                    .map(|alias| Some((alias, kind)))
+                    .map_err(|error| error.to_string());
+            }
+            EditorKey::Backspace => {
+                if choosing {
+                    if choice.answer.pop().is_none() {
+                        choosing = false;
+                    }
+                } else {
+                    while alias.pop().is_some_and(|byte| !starts_character(byte)) {}
+                }
+                redraw = true;
+            }
+            EditorKey::Char(byte) if choosing => {
+                choice.answer.push(char::from(byte));
+                redraw = true;
+            }
+            EditorKey::Char(byte) => {
+                alias.push(byte);
+                redraw = interactive;
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{observing_pane, wrap_exact};
+    #[test]
+    fn full_height_frames_write_exactly_the_height_without_a_final_newline() {
+        let rows = (0..24)
+            .map(|i| vec![crate::popup_chrome::text(&format!("row {i}"))])
+            .collect::<Vec<_>>();
+        for color in [false, true] {
+            let mut output = Vec::new();
+            super::write_frame(&mut output, &rows, 24, color).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(output.lines().count(), 24);
+            assert!(!output.ends_with('\n'));
+            assert!(output.starts_with("row 0"));
+            let mut clipped = Vec::new();
+            super::write_frame(&mut clipped, &rows, 8, color).unwrap();
+            let clipped = String::from_utf8(clipped).unwrap();
+            assert_eq!(clipped.lines().count(), 8);
+            assert!(clipped.ends_with("row 23"));
+        }
+    }
+    use super::{TypeChoice, observing_pane};
+    use namedrop::PaneType;
+
+    #[test]
+    fn undetected_type_requires_an_accepted_choice() {
+        let mut choice = TypeChoice::new(None);
+        assert_eq!(choice.kind(), None);
+        for answer in ["bash", "tmux", "agen", "ter"] {
+            choice.answer = answer.into();
+            assert_eq!(choice.kind(), None, "{answer}");
+            choice.reject();
+            assert_eq!(choice.kind(), None, "bare Enter after {answer}");
+        }
+        choice.toggle();
+        assert_eq!(choice.kind(), Some(PaneType::Agent));
+        choice.toggle();
+        assert_eq!(choice.kind(), Some(PaneType::Terminal));
+    }
+
+    #[test]
+    fn type_highlight_tracks_complete_words_and_shortcut_backspaces() {
+        let mut choice = TypeChoice::new(Some(PaneType::Terminal));
+        for (answer, expected) in [
+            ("a", PaneType::Agent),
+            ("at", PaneType::Terminal),
+            ("ata", PaneType::Agent),
+            ("agent", PaneType::Agent),
+            ("terminal", PaneType::Terminal),
+            ("TERMINAL", PaneType::Terminal),
+        ] {
+            choice.answer = answer.into();
+            assert_eq!(choice.kind(), Some(expected), "{answer}");
+        }
+        choice.answer = "at".into();
+        choice.answer.pop();
+        assert_eq!(choice.kind(), Some(PaneType::Agent));
+        choice.answer.pop();
+        assert_eq!(choice.kind(), Some(PaneType::Terminal));
+        choice.answer = "terminal".into();
+        choice.answer.pop();
+        assert_eq!(choice.kind(), None);
+    }
+
     use clap::Parser;
     use namedrop::mux::home::{Claimed, Inherited};
     use std::{collections::BTreeMap, ffi::OsString, io, path::Path};
@@ -1632,21 +1516,6 @@ mod tests {
             Some("popup-pane")
         );
     }
-
-    #[test]
-    fn doctor_wrapping_breaks_at_spaces_and_keeps_every_character() {
-        let line = "Command: 'namedrop' 'address' 'bind' --input-json '{\"alias\":\"w1\"}' done";
-        let wrapped = wrap_exact(line, 20);
-        assert_eq!(wrapped.concat(), line);
-        assert!(wrapped.iter().all(|piece| piece.len() <= 20), "{wrapped:?}");
-        // Words stay whole where a space fits; only an overlong word is cut.
-        assert_eq!(wrapped[0], "Command: 'namedrop' ");
-        let long = format!("x {}", "é".repeat(30));
-        let wrapped = wrap_exact(&long, 9);
-        assert_eq!(wrapped.concat(), long);
-        assert!(wrapped.iter().all(|piece| piece.len() <= 9), "{wrapped:?}");
-        assert_eq!(wrap_exact("", 9), [""]);
-    }
 }
 
 /// `name_prompt` reads the popup's own stdin, so each case runs it in a child
@@ -1674,8 +1543,7 @@ mod rex_name_prompt_tests {
 
     const CASE: &str = "NAMEDROP_TEST_REX_NAME_PROMPT";
     const ROOT: &str = "NAMEDROP_TEST_REX_NAME_ROOT";
-    const OFFER: &str =
-        "Namedrop is not active in this session. Press Enter to activate it, or Esc to cancel.";
+    const OFFER: &str = "Namedrop is not active in this session.";
     const ENDPOINT: &str = "rex:/tmp/nd-name-prompt.sock";
 
     fn mux() -> FakeMux {
@@ -1786,6 +1654,8 @@ mod rex_name_prompt_tests {
             .env(CASE, case)
             .env(ROOT, &root)
             .env("HOME", root.join("home"))
+            .env("COLUMNS", "72")
+            .env("LINES", "24")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1811,7 +1681,7 @@ mod rex_name_prompt_tests {
     fn an_inactive_rex_session_offers_activation_and_enter_activates_without_a_tour() {
         let (shown, report) = run("inactive", b"\nu5-term\nt\n");
         let offer = shown.find(OFFER).expect(&shown);
-        let naming = shown.find("Name this pane").expect(&shown);
+        let naming = shown.find("mention name").expect(&shown);
         assert!(offer < naming, "{shown}");
         assert_eq!(
             report["result"]["Ok"], "Named @u5-term as terminal.",
@@ -1826,7 +1696,7 @@ mod rex_name_prompt_tests {
     fn escape_at_the_offer_names_nothing_and_activates_nothing() {
         let (shown, report) = run("inactive", b"\x1b");
         assert!(shown.contains(OFFER), "{shown}");
-        assert!(!shown.contains("Name this pane"), "{shown}");
+        assert!(!shown.contains("mention name"), "{shown}");
         assert_eq!(report["result"], json!({"Ok": null}));
         assert_eq!(report["activated"], false);
         assert_eq!(report["popups"], 0);
@@ -1850,7 +1720,7 @@ mod rex_name_prompt_tests {
             let (shown, report) = run(case, b"\nu5-term\nt\n");
             let offer = shown.find(OFFER).expect(&shown);
             assert!(
-                offer < shown.find("Name this pane").expect(&shown),
+                offer < shown.find("mention name").expect(&shown),
                 "{case}: {shown}"
             );
             assert_eq!(
@@ -1870,16 +1740,17 @@ mod rex_name_prompt_tests {
         let repair = shown
             .find("Namedrop Doctor lists the repair.")
             .expect(&shown);
+        // The card wraps at word boundaries, and where depends on the temp path's length.
+        let unwrapped = shown[attention..repair]
+            .lines()
+            .map(|line| line.trim_matches(|c: char| c == '│' || c.is_whitespace()))
+            .collect::<Vec<_>>()
+            .join(" ");
         // Claude Code's package installed, so only Codex's is listed.
-        let listed: Vec<&str> = shown[attention..repair].lines().skip(1).collect();
+        assert_eq!(unwrapped.matches("codex: ").count(), 1, "{shown}");
+        assert!(unwrapped.contains("is not a directory"), "{shown}");
         assert!(
-            listed.len() == 1
-                && listed[0].starts_with("codex: ")
-                && listed[0].ends_with("is not a directory"),
-            "{shown}"
-        );
-        assert!(
-            attention < shown.find("Name this pane").expect(&shown),
+            attention < shown.find("↑↓ type  ↵ next").expect(&shown),
             "{shown}"
         );
         assert_eq!(

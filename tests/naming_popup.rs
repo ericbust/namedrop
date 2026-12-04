@@ -15,6 +15,7 @@ use std::{
     process::{Command, Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
+use unicode_width::UnicodeWidthStr;
 
 /// Stands in for the host CLI a persona suggestion runs. It records exactly
 /// what reached the model, answers with a numbered description so a superseded
@@ -226,6 +227,18 @@ impl Drop for Fixture {
     }
 }
 
+fn prose_text(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            line.strip_prefix("│ ")
+                .and_then(|line| line.strip_suffix('│'))
+                .unwrap_or(line)
+                .trim()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[test]
 fn naming_shortcut_has_a_real_popup_entrypoint() {
     let manifest = fs::read_to_string("herdr-plugin.toml").unwrap();
@@ -337,9 +350,9 @@ fn doctor_popup_keeps_diagnostics_visible_and_refresh_is_read_only() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     // Every page, including each refresh, ends in its controls.
-    assert!(text.matches("Enter or Esc closes").count() >= 3, "{text}");
-    assert!(text.contains("Namedrop needs attention"), "{text}");
-    assert!(text.contains("Enter or Esc closes"), "{text}");
+    assert!(text.matches("esc close").count() >= 3, "{text}");
+    assert!(text.contains("▲ needs attention"), "{text}");
+    assert!(text.contains("esc close"), "{text}");
     assert!(!text.contains("popup-workspace"), "{text}");
     assert!(!f.0.join("state/namedrop.sqlite3").exists());
     assert!(!f.0.join("run").exists());
@@ -361,13 +374,22 @@ fn doctor_popup_pages_long_guidance_without_hiding_the_controls() {
     );
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.matches("Page 2/").count() >= 2, "{text}");
-    assert!(text.matches("Page 1/").count() >= 3, "{text}");
+    assert!(
+        drawn_pages(&text).iter().filter(|&&page| page == 2).count() >= 2,
+        "{text}"
+    );
+    assert!(
+        drawn_pages(&text).iter().filter(|&&page| page == 1).count() >= 3,
+        "{text}"
+    );
     assert!(
         text.replace('\n', "").contains("'w1'"),
         "repair command's final target is missing: {text}"
     );
-    assert!(text.lines().all(|line| line.len() <= 70), "{text}");
+    assert!(
+        text.lines().all(|line| UnicodeWidthStr::width(line) <= 72),
+        "{text}"
+    );
     assert!(!state.exists());
 }
 
@@ -398,7 +420,7 @@ fn doctor_popup_asks_the_invoking_agent_and_leaves_the_issues_open() {
     );
     assert!(quiet.status.success(), "{quiet:?}");
     let text = String::from_utf8_lossy(&quiet.stdout);
-    assert!(text.contains("A Ask agent to help"), "{text}");
+    assert!(text.contains("a ask an agent to help"), "{text}");
     assert!(!text.contains("Asked @"), "{text}");
     assert!(
         !f.0.join("prompt").exists(),
@@ -443,7 +465,8 @@ fn doctor_popup_asks_an_unnamed_agent_pane_without_inventing_a_mention() {
     assert!(text.contains("Herdr accepted the prompt."), "{text}");
     assert!(text.contains("no issue is fixed yet."), "{text}");
     // The pane has no Namedrop name, so the popup must not print one.
-    assert!(!text.contains('@'), "{text}");
+    let accepted = text.rsplit("◆ Namedrop › Doctor").next().unwrap();
+    assert!(!accepted.contains('@'), "{accepted}");
     let prompt = fs::read_to_string(f.0.join("prompt")).unwrap();
     let arguments = prompt.lines().collect::<Vec<_>>();
     assert_eq!(arguments[0..3], ["agent", "prompt", "p1"], "{prompt}");
@@ -478,11 +501,11 @@ fn doctor_popup_keeps_diagnostics_usable_when_no_agent_can_be_asked() {
         "a stale session still prompted"
     );
     // The popup stays open on its diagnostics instead of closing on the error.
+    assert!(text.matches("▲ needs attention").count() >= 2, "{text}");
     assert!(
-        text.matches("Namedrop needs attention").count() >= 2,
+        text.lines().all(|line| UnicodeWidthStr::width(line) <= 72),
         "{text}"
     );
-    assert!(text.lines().all(|line| line.len() <= 70), "{text}");
 }
 
 #[test]
@@ -498,7 +521,7 @@ fn doctor_popup_shows_unavailable_state_without_modifying_it() {
         text.contains("could not complete its health check"),
         "{text}"
     );
-    assert!(text.contains("Enter or Esc closes"), "{text}");
+    assert!(text.contains("esc close"), "{text}");
     assert_eq!(fs::read_to_string(state).unwrap(), "not a database");
 }
 
@@ -546,7 +569,7 @@ fn management_renames_and_toggles_delivery_without_replacing_the_identity() {
     let out = f.manage("\nrchecks\n\nd");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Manage names"), "{text}");
+    assert!(text.contains("◆ Namedrop › Names"), "{text}");
     assert!(text.contains("@build"), "{text}");
     assert!(text.contains("@checks"), "{text}");
     let changed = f.addresses()[0].clone();
@@ -564,7 +587,7 @@ fn management_offers_naming_in_a_fresh_space_without_activating_on_open() {
     let f = Fixture::new();
     let out = f.manage("\u{1b}");
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("N Name this pane"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("n name this pane"));
     let list = f
         .command()
         .args(["--herdr-workspace", "w1", "address", "list"])
@@ -661,7 +684,7 @@ fn management_refuses_removal_with_pending_work() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("requires every queued delivery to be terminal"),
+        prose_text(&text).contains("requires every queued delivery to be terminal"),
         "{text}"
     );
     assert_eq!(f.addresses()[0]["alias"], "build");
@@ -713,8 +736,8 @@ fn management_enable_retries_busy_terminal_work_while_the_menu_stays_open() {
     let mut displayed = Vec::new();
     let mut byte = [0];
     while displayed
-        .windows("↑/↓ Select · Enter Manage".len())
-        .filter(|part| *part == "↑/↓ Select · Enter Manage".as_bytes())
+        .windows("↑↓ select  ↵ manage".len())
+        .filter(|part| *part == "↑↓ select  ↵ manage".as_bytes())
         .count()
         < 2
     {
@@ -723,10 +746,13 @@ fn management_enable_retries_busy_terminal_work_while_the_menu_stays_open() {
     }
     fs::remove_file(f.0.join("busy")).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while !f.0.join("run").exists() && std::time::Instant::now() < deadline {
+    let dispatched = || {
+        fs::read_to_string(f.0.join("run")).is_ok_and(|text| text.starts_with("pane\nrun\np1\n"))
+    };
+    while !dispatched() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let dispatched_while_open = f.0.join("run").exists();
+    let dispatched_while_open = dispatched();
     // Closing this fixture emits no Herdr events. Only the manager's watcher
     // can notice the shell becoming idle without further human input.
     input.write_all(b"\x04").unwrap();
@@ -813,12 +839,12 @@ fn management_pages_through_names_and_edits_the_selected_identity() {
     let keys = format!("{}\u{1b}[A\u{1b}OB\nrrenamed\n", "\u{1b}[B".repeat(10));
     let out = f.manage(&keys);
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("Page 2/2"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("←→ page"));
     for line in String::from_utf8_lossy(&out.stdout)
         .lines()
-        .filter(|line| line.starts_with("  @") || line.starts_with("> @"))
+        .filter(|line| line.starts_with("│"))
     {
-        assert!(line.len() <= 70, "menu row wraps: {line}");
+        assert!(UnicodeWidthStr::width(line) <= 72, "menu row wraps: {line}");
     }
     let addresses = f.addresses();
     assert_eq!(addresses.as_array().unwrap().len(), 9);
@@ -851,7 +877,7 @@ fn management_rechecks_the_physical_pane_after_the_menu_choice() {
     input.write_all(b"\n").unwrap();
     let mut displayed = Vec::new();
     let mut byte = [0];
-    while !displayed.ends_with(b"Enter/Esc Back\n\n") {
+    while !displayed.ends_with(b"esc back") {
         assert_eq!(child.stdout.as_mut().unwrap().read(&mut byte).unwrap(), 1);
         displayed.push(byte[0]);
     }
@@ -903,7 +929,7 @@ fn shell_defaults_terminal_and_rename_retains_type_when_agent_starts() {
     let f = Fixture::new();
     let out = f.run("build\n\n", false);
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("[terminal]"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("● terminal"));
     let addresses = f.addresses();
     assert_eq!(addresses[0]["alias"], "build");
     assert_eq!(addresses[0]["pane_type"], "terminal");
@@ -917,7 +943,7 @@ fn agent_defaults_agent_and_type_can_be_overridden_independent_of_name() {
     let f = Fixture::new();
     let out = f.run("review\n\n\n", true);
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("[agent]"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("● agent"));
     assert_eq!(f.addresses()[0]["pane_type"], "agent");
     assert!(f.run("review\nterminal\n", false).status.success());
     assert_eq!(f.addresses()[0]["pane_type"], "terminal");
@@ -947,7 +973,7 @@ fn origin_replaced_while_choosing_a_type_saves_nothing() {
         let out = f.run_origin_change("ghost\n\n", change);
         assert!(!out.status.success(), "{change}: {out:?}");
         let prompted = String::from_utf8_lossy(&out.stdout);
-        assert!(prompted.contains("Pane type:"), "{change}: {prompted}");
+        assert!(prompted.contains("pane type"), "{change}: {prompted}");
         let reported = String::from_utf8_lossy(&out.stderr);
         assert!(reported.contains(expected), "{change}: {reported}");
         assert!(!f.0.join("state/namedrop.sqlite3").exists(), "{change}");
@@ -974,12 +1000,12 @@ fn naming_an_agent_offers_a_suggestion_and_saves_only_what_is_accepted() {
     let out = f.run_on_claude("reviewer\n\nA\n");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Persona for @reviewer"), "{text}");
+    assert!(text.contains("Names › @reviewer › Persona"), "{text}");
     assert!(text.contains("Suggested persona 1"), "{text}");
-    assert!(text.contains("A Use suggestion"), "{text}");
-    assert!(text.contains("Enter Save"), "{text}");
-    assert!(text.contains("G Generic"), "{text}");
-    assert!(text.contains("S Suggest again"), "{text}");
+    assert!(text.contains("a use suggestion"), "{text}");
+    assert!(text.contains("↵ save"), "{text}");
+    assert!(text.contains("g generic"), "{text}");
+    assert!(text.contains("s suggest again"), "{text}");
     assert_eq!(f.persona(), "Suggested persona 1");
     assert_eq!(f.addresses()[0]["pane_type"], "agent");
 
@@ -1004,7 +1030,7 @@ fn a_named_terminal_is_never_asked_for_a_persona() {
     );
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("Persona for"), "{text}");
+    assert!(!text.contains("› Persona"), "{text}");
     assert_eq!(f.addresses()[0]["pane_type"], "terminal");
     assert_eq!(f.persona(), Value::Null);
     assert_eq!(f.calls(), 0, "a terminal asked for a suggestion");
@@ -1012,8 +1038,8 @@ fn a_named_terminal_is_never_asked_for_a_persona() {
     let out = f.manage_on_claude("\n\u{1b}\u{1b}");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("P Edit persona"), "{text}");
-    assert!(text.contains("Persona: —"), "{text}");
+    assert!(!text.contains("p Edit persona"), "{text}");
+    assert!(text.contains("Runs shell commands."), "{text}");
 }
 
 #[test]
@@ -1024,7 +1050,7 @@ fn custom_text_generic_and_cancellation_each_leave_the_state_they_promise() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Hunts flaky tests."), "{text}");
-    assert!(text.contains("Typing · Enter Done"), "{text}");
+    assert!(text.contains("↵ done"), "{text}");
     assert_eq!(f.persona(), "Hunts flaky tests.");
 
     // Cancelling the editor leaves the saved persona exactly as it was.
@@ -1043,7 +1069,7 @@ fn custom_text_generic_and_cancellation_each_leave_the_state_they_promise() {
     // Generic is spelled out rather than shown as an empty field.
     let out = f.manage_on_claude("\u{1b}");
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("Persona: Generic"),
+        String::from_utf8_lossy(&out.stdout).contains("Generic. No specialization"),
         "{out:?}"
     );
 }
@@ -1061,7 +1087,7 @@ fn naming_an_existing_agent_shows_and_suggests_from_its_saved_persona() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("Generic. No specialization"), "{text}");
-    assert!(text.contains("\nPersona\n  Hunts flaky tests.\n"), "{text}");
+    assert!(text.contains("│ Hunts flaky tests."), "{text}");
     assert!(
         f.worker_input()
             .contains(r#"STDIN<{"draft":"Hunts flaky tests.","name":"checks"}>"#)
@@ -1110,7 +1136,7 @@ fn a_failed_or_unsupported_suggestion_never_blocks_a_save() {
     let out = f.run_on_claude("reviewer\n\nEWrites release notes.\n\n");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("No suggestion"), "{text}");
+    assert!(text.contains("no suggestion"), "{text}");
     assert!(text.contains("the provider is unavailable"), "{text}");
     assert_eq!(f.persona(), "Writes release notes.");
     fs::remove_file(f.0.join("fail")).unwrap();
@@ -1145,7 +1171,7 @@ fn the_origin_is_rechecked_after_the_persona_step() {
     assert!(!out.status.success(), "{out:?}");
     // The editor ran to the end; only the check that follows it refused.
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("Persona for @ghost"),
+        String::from_utf8_lossy(&out.stdout).contains("Names › @ghost › Persona"),
         "{out:?}"
     );
     assert!(
@@ -1167,7 +1193,7 @@ fn cancelling_the_persona_step_names_nothing_and_generic_still_names() {
         let out = f.run_on_claude(input);
         assert!(out.status.success(), "{input:?}: {out:?}");
         assert!(
-            String::from_utf8_lossy(&out.stdout).contains("Persona for @reviewer"),
+            String::from_utf8_lossy(&out.stdout).contains("Names › @reviewer › Persona"),
             "{input:?}: {out:?}"
         );
         assert!(
@@ -1263,8 +1289,8 @@ fn an_inert_persona_on_a_retyped_terminal_is_hidden_but_preserved() {
         !text.contains("Suggested persona 1"),
         "an inert persona was displayed: {text}"
     );
-    assert!(text.contains("Persona: —"), "{text}");
-    assert!(!text.contains("P Edit persona"), "{text}");
+    assert!(text.contains("Runs shell commands."), "{text}");
+    assert!(!text.contains("p Edit persona"), "{text}");
     assert_eq!(f.calls(), 1, "the manager asked for a suggestion");
 }
 
@@ -1307,16 +1333,16 @@ def started(call, timeout=20):
         assert time.monotonic() < deadline, (call, bytes(transcript))
         pump(0.1)
 try:
-    expect('Enter Manage')
+    expect('↵ manage')
     os.write(master, b'\r')
-    expect('P Edit persona')
+    expect('p Edit persona')
     os.write(master, b'p')
     # The editor paints and starts counting before any answer exists.
     expect('Suggesting… 0s')
     expect('Suggested persona 1')
     # Typing is accepted and echoed while that request is still running.
     os.write(master, b'E')
-    expect('Typing')
+    expect('↵ done')
     for byte in b' Handles migrations.':
         os.write(master, bytes([byte]))
         time.sleep(0.01)
@@ -1334,7 +1360,7 @@ try:
     os.write(master, b'S')
     started(4)
     os.write(master, b'\r')
-    expect('Persona: Suggested persona 1 Handles migrations.')
+    expect('@reviewer  Suggested persona 1 Handles migrations.')
     os.write(master, b'\x1b')
     assert child.wait(timeout=5) == 0, bytes(transcript)
 finally:
@@ -1399,31 +1425,31 @@ def expect(text):
             transcript.extend(chunk)
     return received
 try:
-    empty = expect('Esc Close')
+    empty = expect('esc close')
     assert b'No named panes yet. Press N' in empty
     assert b'Select a name' not in empty
     os.write(master, b'R')
-    expect('Esc Close')
+    expect('esc close')
     os.write(master, b'N')
-    expect('Mention name: @')
+    expect('mention name')
     os.write(master, b'first\n')
-    expect('Pane type:')
+    expect('pane type')
     os.write(master, b'\n')
-    expect('Enter Manage')
+    expect('↵ manage')
     # Send one complete key: a sleep between bytes can exceed the Esc timeout
     # on a busy runner, turning the simulated arrow into a standalone Esc.
     os.write(master, b'\x1b[A')
-    expect('Enter Manage')
+    expect('↵ manage')
     os.write(master, b'\r')
-    expect('Enter/Esc Back')
+    expect('esc back')
     os.write(master, b'R')
-    expect('New name: @')
+    expect('new name')
     os.write(master, b'updated\n')
-    expect('Enter Manage')
+    expect('↵ manage')
     os.write(master, b'\r')
-    expect('Enter/Esc Back')
+    expect('esc back')
     os.write(master, b'\x1b')
-    expect('Enter Manage')
+    expect('↵ manage')
     os.write(master, b'\x1b')
     assert child.wait(timeout=3) == 0, bytes(transcript)
     restored = termios.tcgetattr(slave)
@@ -1479,8 +1505,10 @@ impl Fixture {
 /// The page numbers the popup drew, in the order it drew them.
 fn drawn_pages(text: &str) -> Vec<usize> {
     text.lines()
-        .filter_map(|line| line.strip_prefix("Page "))
-        .map(|rest| rest.split('/').next().unwrap().parse().unwrap())
+        .filter(|line| line.contains("←→ page"))
+        .filter_map(|line| line.rsplit_once(" / "))
+        .filter_map(|(left, _)| left.split_whitespace().next_back())
+        .map(|page| page.parse().unwrap())
         .collect()
 }
 
@@ -1516,33 +1544,39 @@ fn tour_popup_pages_and_marks_the_presentation_shown() {
     let mut from = 0;
     for page in &presentation.pages {
         let at = text[from..]
-            .find(&format!("{}\n\n", page.title))
+            .find(&format!("╭─ {} ", page.title))
             .unwrap_or_else(|| panic!("page {:?} is missing or out of order: {text}", page.title));
-        from += at + page.title.len();
+        from += at;
         let body = namedrop::tour::wrapped_body(page, namedrop::tour::BODY_WIDTH);
         assert!(
-            text[from..].starts_with(&format!("\n\n{}\n", body[0])),
+            text[from..].lines().nth(1).is_some_and(|line| line
+                .strip_prefix("│ ")
+                .and_then(|line| line.strip_suffix('│'))
+                .is_some_and(|line| line.trim_end() == body[0])),
             "{text}"
         );
     }
     for (index, page) in presentation.pages.iter().enumerate() {
-        let mut controls = format!("Page {}/{count} · ←/→ Page", index + 1);
-        if page.action == Some(namedrop::tour::PageAction::Name) {
-            controls.push_str(" · N Name this pane");
-        }
-        assert!(
-            text.lines().any(|line| line == controls),
-            "missing {controls:?}: {text}"
+        let controls = text
+            .lines()
+            .find(|line| {
+                line.contains("←→ page") && line.ends_with(&format!("{} / {count}", index + 1))
+            })
+            .expect("missing tour footer");
+        assert!(controls.contains("esc close"), "{controls}");
+        assert_eq!(
+            controls.contains("n name this pane"),
+            page.action == Some(namedrop::tour::PageAction::Name),
+            "{controls}"
         );
     }
-    assert_eq!(
-        text.matches("Enter or Esc closes").count(),
-        expected.len(),
-        "{text}"
-    );
+    assert_eq!(text.matches("esc close").count(), expected.len(), "{text}");
     // Piped output is plain text: no colour, cursor or clearing sequences.
     assert!(!text.contains('\u{1b}'), "{text:?}");
-    assert!(text.lines().all(|line| line.len() <= 70), "{text}");
+    assert!(
+        text.lines().all(|line| UnicodeWidthStr::width(line) <= 72),
+        "{text}"
+    );
     assert!(f.marker().is_file(), "the tour was not recorded as shown");
     // Opening it again still works and leaves the marker in place.
     let again = f.tour("\u{1b}");
@@ -1577,15 +1611,12 @@ fn tour_popup_n_opens_the_name_prompt() {
     let out = f.tour(&keys);
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(text.matches("Mention name: @").count(), 1, "{text}");
+    assert_eq!(text.matches("╭─ mention name ").count(), 2, "{text}");
     let after = &text[text
         .find("Named @guide as terminal.")
         .expect("no confirmation")..];
     // The page is drawn again with what was named at its top.
-    let redrawn = format!(
-        "Named @guide as terminal.\n\n{}\n",
-        presentation.pages[action].title
-    );
+    let redrawn = format!("╭─ {} ", presentation.pages[action].title);
     assert!(after.contains(&redrawn), "{text}");
     assert_eq!(drawn_pages(after), [action + 1], "{text}");
     let addresses = f.addresses();
@@ -1600,7 +1631,7 @@ fn tour_popup_n_opens_the_name_prompt() {
     let out = f.tour(&keys);
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Mention name: @"), "{text}");
+    assert!(text.contains("mention name"), "{text}");
     assert_eq!(drawn_pages(&text).last(), Some(&(action + 1)), "{text}");
     assert!(!text.contains("Named "), "{text}");
 }
@@ -1640,13 +1671,15 @@ fn manage_and_doctor_offer_the_tour_when_nothing_is_named() {
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.contains("No named panes yet. Press N to name this pane.\nPress T for the tour."),
+        text.contains("No named panes yet. Press N to name this pane.")
+            && text.contains("Press T for the tour.")
+            && text.contains("t tour"),
         "{text}"
     );
     let tour = text
-        .find(&format!("{first}\n\n"))
+        .find(&format!("╭─ {first} "))
         .expect("T showed no tour");
-    assert!(text[tour..].contains("Manage names"), "{text}");
+    assert!(text[tour..].contains("◆ Namedrop › Names"), "{text}");
     assert!(
         !f.marker().exists(),
         "only the tour popup records it as shown"
@@ -1657,12 +1690,15 @@ fn manage_and_doctor_offer_the_tour_when_nothing_is_named() {
     let out = f.doctor("tq\n");
     assert!(out.status.success(), "{out:?}");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("Namedrop needs attention"), "{text}");
-    assert!(text.contains("\n\nPress T for the tour.\n\n"), "{text}");
+    assert!(text.contains("▲ needs attention"), "{text}");
+    assert!(
+        text.contains("Press T for the tour.") && text.contains("t tour"),
+        "{text}"
+    );
     let tour = text
-        .find(&format!("{first}\n\n"))
+        .find(&format!("╭─ {first} "))
         .expect("T showed no tour");
-    assert!(text[tour..].contains("Namedrop needs attention"), "{text}");
+    assert!(text[tour..].contains("▲ needs attention"), "{text}");
     // A fresh space is offered it too, and Doctor still creates no state.
     let fresh = Fixture::new();
     let out = fresh.doctor("tq\n");
@@ -1789,13 +1825,26 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
     };
     let text = || String::from_utf8_lossy(&shown.lock().unwrap()).into_owned();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !text().contains("Enter or Esc closes") {
+    while !text().contains("1 / ") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the advice first page never appeared: {}",
+            text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "advice closed before paging"
+    );
+    while !text().contains(codex_app_server::ENABLE) {
         assert!(
             std::time::Instant::now() < deadline,
             "the popup never offered to close: {}",
             text()
         );
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        stdin.write_all(b">").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(
@@ -1815,8 +1864,128 @@ fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key
     assert!(named < summary, "{shown}");
     for command in codex_app_server::COMMANDS {
         assert!(
-            shown.lines().any(|line| line.trim() == command),
+            shown.lines().any(|line| line
+                .strip_prefix("│ ")
+                .and_then(|line| line.strip_suffix('│'))
+                .and_then(|line| line.strip_prefix("$ "))
+                .is_some_and(|line| line.trim() == command)),
             "{command} is copyable on its own line: {shown}"
         );
+    }
+}
+
+#[test]
+fn a_blank_name_cancels_without_saving() {
+    let fixture = Fixture::new();
+    // The second Enter would accept the detected type if the blank name
+    // had moved on to the type list.
+    let out = fixture.run("   \n\n", true);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fixture.0.join("state/namedrop.sqlite3").exists());
+}
+
+#[test]
+fn pane_type_arrows_and_repeated_shortcuts_select_the_latest_choice() {
+    for input in ["arrow\n\u{1b}[B\n", "shortcut\nat\n", "word\nterminal\n"] {
+        let fixture = Fixture::new();
+        let out = fixture.run(input, true);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fixture.addresses()[0]["pane_type"], "terminal", "{input:?}");
+        assert_eq!(fixture.calls(), 0, "terminal choice requested a persona");
+    }
+    let fixture = Fixture::new();
+    let out = fixture.run("cancel\n\u{1b}[B\u{1b}", true);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fixture.0.join("state/namedrop.sqlite3").exists());
+}
+
+#[test]
+fn rejected_pane_type_cannot_be_saved_by_a_following_bare_enter() {
+    for answer in ["bash", "tmux"] {
+        let f = Fixture::new();
+        let out = f.run(&format!("build\n{answer}\n\n\u{1b}"), false);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            !f.0.join("state/namedrop.sqlite3").exists(),
+            "{answer} saved a type"
+        );
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            shown.matches("Choose terminal (t) or agent (a).").count() >= 2,
+            "bare Enter accepted a rejected {answer}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn backspace_from_empty_type_answer_returns_to_name() {
+    let f = Fixture::new();
+    let out = f.run("build\n\u{7f}-logs\nterminal\n", false);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(f.addresses()[0]["alias"], "build-logs");
+    assert_eq!(f.addresses()[0]["pane_type"], "terminal");
+}
+
+#[test]
+fn pane_type_steps_and_words_match_the_saved_type_in_a_real_terminal() {
+    for answer in ["t", "terminal"] {
+        let f = Fixture::new();
+        let command = f.command();
+        let out = crate::binary::command("/usr/bin/python3")
+            .envs(command.get_envs().filter_map(|(key, value)| value.map(|v| (key, v))))
+            .env("NO_COLOR", "1")
+            .env("TEST_AGENT", "1")
+            .args(["-c", r#"
+import os, pty, select, subprocess, sys, time
+master, slave = pty.openpty()
+child = subprocess.Popen([sys.argv[1], 'ui', 'run', 'name'], stdin=slave, stdout=slave, stderr=slave)
+transcript = bytearray()
+def expect(text):
+    received = bytearray()
+    deadline = time.monotonic() + 5
+    while text.encode() not in received:
+        assert time.monotonic() < deadline, (text, bytes(transcript))
+        if select.select([master], [], [], 0.1)[0]:
+            chunk = os.read(master, 65536)
+            assert chunk, bytes(transcript)
+            received.extend(chunk)
+            transcript.extend(chunk)
+    return received.decode()
+try:
+    first = expect('esc cancel')
+    assert '↵ next' in first, first
+    for letter in 'build':
+        os.write(master, letter.encode())
+        named = expect('esc cancel')
+    assert '@build▌' in named, named
+    os.write(master, b'\n')
+    choosing = expect('esc cancel')
+    assert '↵ save' in choosing and '↑↓ choose' in choosing, choosing
+    assert '@build▌' not in choosing, choosing
+    for letter in sys.argv[2]:
+        os.write(master, letter.encode())
+        chosen = expect('esc cancel')
+    assert '❯ ● terminal' in chosen, chosen
+    assert '❯ ● agent' not in chosen, chosen
+    os.write(master, b'\n')
+    assert child.wait(timeout=5) == 0, bytes(transcript)
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    os.close(master)
+    os.close(slave)
+"#])
+            .arg(crate::binary::namedrop_path())
+            .arg(answer)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(f.addresses()[0]["alias"], "build");
+        assert_eq!(f.addresses()[0]["pane_type"], "terminal");
     }
 }
