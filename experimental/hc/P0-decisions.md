@@ -105,8 +105,6 @@ All commands used `unset CODEX_HOME CLAUDE_CONFIG_DIR` and `PATH=/tmp/nd-test-pl
 | Source guard with reintroduced `kind == MuxKind::Rex` | Exit 101; diagnostic names the exhaustive-match fix; restored source exits 0 |
 | `git diff --check` | Exit 0 |
 
-Initial failures exposed the daemon's old environment count, the test process-door requirement, stale host metadata overriding a legacy Herdr takeover, and Words classification/pin gaps. These were corrected before the final full run. No flaky-test retry was needed. No baseline production bug was changed. No commits were made.
-
 ## Round 2 verification
 
 The final complete run uses the corrected source pins and CLI usage assertion. All commands unset `CODEX_HOME` and `CLAUDE_CONFIG_DIR` and prepend `/tmp/nd-test-platform-copy-bin` to `PATH`. The full suite and standalone screen fixtures require process access for their isolated child-process checks.
@@ -117,7 +115,7 @@ The final complete run uses the corrected source pins and CLI usage assertion. A
 | `cargo clippy --locked --all-targets --all-features -- -D warnings` | Exit 0 |
 | `cargo test --locked --all-targets --no-fail-fast` | Exit 0; 78 targets; 2879 passed, 0 failed, 30 ignored |
 | `python3 tests/words_literals.py && python3 tests/words_literals_regression.py` | Exit 0; 742 inventory entries; 23 rejected mutations plus relocation/alias/three-arm regressions |
-| `NAMEDROP_WORDS_CAPTURE=/private/tmp/hc-0r2-evidence/words-screens.jsonl python3 tests/words_screens.py "$PWD/target/debug/namedrop"` | Exit 0; 68 captured outputs |
+| `NAMEDROP_WORDS_CAPTURE=<scratch>/words-screens.jsonl python3 tests/words_screens.py "$PWD/target/debug/namedrop"` | Exit 0; 68 captured outputs |
 | `python3 tests/runtime_activation.py` | Exit 0; 17 passed |
 | `git diff --check` | Exit 0 |
 
@@ -125,6 +123,3 @@ The generated-hook pin is `1.0.0+codex.0d5fac4beb1c7595` for the fixed test path
 
 Compiler probes reject qualified, glob-imported, aliased, referenced, Option-wrapped, method, slice-membership and Self equality forms. Source fixtures reject partial patterns, fallback matches, local aliases, long grouped imports and braced scrutinees. Independent review rechecked its scanner and CLI findings after the corrections and found them resolved.
 
-Initial verification exposed sandbox process restrictions and a deliberately mutated build; that run was stopped with exit 143. The next full run exited 101 only in Words, exposing stale source pins and an overly strict explicit-flag usage assertion. Those were corrected, three pins for deleted host literals were removed, and the affected Words target passed 26/26 before the final complete run. No production behavior was changed to satisfy the assertion. No commits were made; HEAD remains `37609212`.
-
-Evidence is under `/private/tmp/hc-0r2-evidence/`, including `cargo-test-complete.log`, the baseline hook-pin test, the intentional mutation failure, and the empty `codex-hook-source.diff`. The rerunnable source-region check is `verify_codex_hook_source.py` in that directory.
