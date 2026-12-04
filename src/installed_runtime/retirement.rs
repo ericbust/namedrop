@@ -139,7 +139,7 @@ pub(crate) fn exclusive(state: &Path, wait: Duration, operation: &str) -> Result
                 std::thread::sleep(Duration::from_millis(20))
             }
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(match super::packages::owner(state)? {
+                return Err(match super::packages::owner(state).ok().flatten() {
                     Some(super::packages::Owner::Hc) => format!(
                         "Namedrop on the Herdr app is busy. Close any Namedrop screen that is open in the Herdr app, such as the tour, then run {operation} again."
                     ),
@@ -241,6 +241,19 @@ mod tests {
             error,
             "Namedrop on Rex is busy. Close any Namedrop screen that is open in Rex, such as the tour, then run Activate Namedrop again."
         );
+        fs::write(root.join("runtime/owner"), "standalone").unwrap();
+        fs::write(root.join("runtime/host"), "hc").unwrap();
+        assert_eq!(
+            exclusive(&root, Duration::ZERO, "Activate Namedrop").unwrap_err(),
+            "Namedrop on the Herdr app is busy. Close any Namedrop screen that is open in the Herdr app, such as the tour, then run Activate Namedrop again."
+        );
+        for invalid in ["rex", "hc", "invalid"] {
+            fs::write(root.join("runtime/owner"), invalid).unwrap();
+            assert_eq!(
+                exclusive(&root, Duration::ZERO, "Activate Namedrop").unwrap_err(),
+                error
+            );
+        }
         assert!(retirement(&root).unwrap().is_none());
         drop(shared);
         assert!(exclusive(&root, Duration::ZERO, "Activate Namedrop").is_ok());

@@ -243,6 +243,16 @@ impl Cli {
                     .ok()
                     .map(|home| home.kind())
             })
+            .or_else(|| {
+                crate::locator::Locator::Endpoint
+                    .resolve(|name| inherited.var(name))
+                    .and_then(|(_, endpoint)| {
+                        match crate::mux::Endpoint::parse(&endpoint.to_string_lossy()).kind {
+                            crate::mux::MuxKind::Hc => Some(crate::mux::MuxKind::Hc),
+                            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => None,
+                        }
+                    })
+            })
             .unwrap_or(crate::mux::MuxKind::Herdr);
         match kind {
             crate::mux::MuxKind::Herdr => parsed,

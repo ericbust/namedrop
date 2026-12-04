@@ -15,17 +15,34 @@ string_id!(TerminalId);
 /// `session_socket_id` for a connection made from one. A connection with no
 /// socket of its own, such as the CLI's without `--herdr-socket`, has an
 /// empty key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Endpoint {
     pub kind: MuxKind,
     pub key: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Host dispatch must enumerate every host; equality and membership would hide new hosts.
+#[derive(Clone, Copy, Debug)]
 pub enum MuxKind {
     Herdr,
     Rex,
     Hc,
+}
+
+impl PartialEq for Endpoint {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
+            && self.key == other.key
+    }
+}
+
+impl Eq for Endpoint {}
+
+impl std::hash::Hash for Endpoint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&std::mem::discriminant(&self.kind), state);
+        std::hash::Hash::hash(&self.key, state);
+    }
 }
 
 /// What starts a Rex endpoint's key: `rex:` and the absolute path of the
@@ -451,6 +468,25 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_identity_includes_host_and_key() {
+        use std::collections::HashSet;
+
+        let endpoints: HashSet<_> = [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc]
+            .into_iter()
+            .flat_map(|kind| {
+                ["same", "other"].map(|key| Endpoint {
+                    kind,
+                    key: key.into(),
+                })
+            })
+            .collect();
+        assert_eq!(endpoints.len(), 6);
+        for endpoint in &endpoints {
+            assert!(endpoints.contains(&endpoint.clone()));
+        }
+    }
+
+    #[test]
     fn endpoint_prefixes_select_the_host_and_preserve_herdr_keys() {
         for (value, kind, socket) in [
             ("", MuxKind::Herdr, Some("")),
@@ -470,7 +506,13 @@ mod tests {
             ),
         ] {
             let endpoint = Endpoint::parse(value);
-            assert_eq!((endpoint.kind, endpoint.key.as_str()), (kind, value));
+            assert_eq!(
+                endpoint,
+                Endpoint {
+                    kind,
+                    key: value.to_owned()
+                }
+            );
             assert_eq!(endpoint.unix_socket(), socket.map(Path::new), "{value:?}");
         }
     }

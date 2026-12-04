@@ -36,8 +36,6 @@ pub(crate) fn owner(state: &Path) -> Result<Option<Owner>, String> {
         Ok(text) => match text.trim() {
             "herdr" => return Ok(Some(Owner::Herdr)),
             "standalone" => Owner::Rex,
-            "rex" => return Ok(Some(Owner::Rex)),
-            "hc" => return Ok(Some(Owner::Hc)),
             _ => {
                 return Err(format!(
                     "invalid Namedrop runtime owner in {}",
@@ -55,7 +53,6 @@ pub(crate) fn owner(state: &Path) -> Result<Option<Owner>, String> {
     };
     match fs::read_to_string(state.join("runtime/host")) {
         Ok(text) => match text.trim() {
-            "herdr" => Ok(Some(Owner::Herdr)),
             "rex" => Ok(Some(Owner::Rex)),
             "hc" => Ok(Some(Owner::Hc)),
             _ => Err(format!(
@@ -445,31 +442,29 @@ mod tests {
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
         fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
         assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
-        fs::write(state.join("runtime/owner"), "rex\n").unwrap();
-        assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
-        fs::write(state.join("runtime/owner"), "hc\n").unwrap();
-        assert_eq!(owner(&state).unwrap(), Some(Owner::Hc));
-        fs::write(state.join("runtime/owner"), "herdr\n").unwrap();
-        assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
+        for invalid in ["rex", "hc"] {
+            fs::write(state.join("runtime/owner"), invalid).unwrap();
+            assert!(
+                owner(&state)
+                    .unwrap_err()
+                    .contains("invalid Namedrop runtime owner")
+            );
+        }
         fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
-        for (host, expected) in [
-            ("herdr", Owner::Herdr),
-            ("rex", Owner::Rex),
-            ("hc", Owner::Hc),
-        ] {
+        for (host, expected) in [("rex", Owner::Rex), ("hc", Owner::Hc)] {
             fs::write(state.join("runtime/host"), host).unwrap();
             assert_eq!(owner(&state).unwrap(), Some(expected));
         }
-        for (explicit, expected) in [
-            ("herdr", Owner::Herdr),
-            ("rex", Owner::Rex),
-            ("hc", Owner::Hc),
-        ] {
-            fs::write(state.join("runtime/owner"), explicit).unwrap();
-            for host in ["herdr", "rex", "hc"] {
-                fs::write(state.join("runtime/host"), host).unwrap();
-                assert_eq!(owner(&state).unwrap(), Some(expected));
-            }
+        fs::write(state.join("runtime/host"), "herdr").unwrap();
+        assert!(
+            owner(&state)
+                .unwrap_err()
+                .contains("invalid Namedrop runtime host")
+        );
+        fs::write(state.join("runtime/owner"), "herdr").unwrap();
+        for host in ["herdr", "rex", "hc", "invalid"] {
+            fs::write(state.join("runtime/host"), host).unwrap();
+            assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
         }
         fs::remove_file(state.join("runtime/owner")).unwrap();
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
@@ -478,8 +473,10 @@ mod tests {
     fn hc_owner_preserves_standalone_package_isolation_and_names_the_app() {
         let f = Fixture::new();
         let home = f.0.join("home");
-        let app = f.owned("app", Some("hc"));
-        let other = f.owned("other", Some("hc"));
+        let app = f.owned("app", Some("standalone"));
+        fs::write(app.join("runtime/host"), "hc").unwrap();
+        let other = f.owned("other", Some("standalone"));
+        fs::write(other.join("runtime/host"), "hc").unwrap();
         let herdr = f.owned("herdr", Some("herdr"));
         drop(take(&home, &app));
         assert_eq!(record(&home), Some(app.clone()));

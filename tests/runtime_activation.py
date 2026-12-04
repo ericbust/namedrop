@@ -312,7 +312,13 @@ class ActivationChecks(unittest.TestCase):
             with mock.patch.dict(os.environ, env, clear=True), \
                     mock.patch.object(runtime_install, 'Install', return_value=installation), \
                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(runtime.activate(root.resolve(), [], verify='install'), 0)
+                original_run = subprocess.run
+                def run_with_host(args, *positional, **kwargs):
+                    if args[0] == str(base / 'state/runtime/namedrop'):
+                        self.assertEqual((base / 'state/runtime/host').read_text(), 'rex\n')
+                    return original_run(args, *positional, **kwargs)
+                with mock.patch.object(subprocess, 'run', side_effect=run_with_host):
+                    self.assertEqual(runtime.activate(root.resolve(), [], verify='install'), 0)
                 published = base / 'state/runtime'
                 self.assertEqual((published / 'owner').read_text(), 'standalone\n')
                 self.assertEqual((published / 'host').read_text(), 'rex\n')
@@ -324,8 +330,36 @@ class ActivationChecks(unittest.TestCase):
                 self.assertEqual((published / 'host').read_text(), 'rex\n')
                 (published / 'host').unlink()
                 self.assertEqual(runtime.activate(root.resolve(), [], verify='install'), 7)
-                self.assertFalse((published / 'host').exists())
+                self.assertEqual((published / 'host').read_text(), 'rex\n')
                 self.assertEqual((published / 'owner').read_text(), 'standalone\n')
+
+    def test_install_owner_and_host_are_separate_records(self):
+        from runtime_install import Install
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            published = state / 'runtime'
+            published.mkdir()
+            install = Install(state, state, state / 'namedrop')
+            for value in ('rex', 'hc'):
+                (published / 'owner').write_text(value)
+                with self.assertRaisesRegex(RuntimeError, 'Invalid Namedrop runtime owner'):
+                    install.check_owner()
+                self.assertFalse(runtime.standalone_owner(published))
+            (published / 'owner').write_text('standalone')
+            install.check_owner()
+            for value in ('herdr', 'garbage'):
+                (published / 'host').write_text(value)
+                with self.assertRaisesRegex(RuntimeError, 'Invalid Namedrop runtime host'):
+                    install.check_owner()
+            (published / 'host').write_text('hc')
+            with self.assertRaisesRegex(RuntimeError, 'Herdr app install'):
+                install.check_owner()
+            (published / 'host').write_text('rex')
+            install.check_owner()
+            (published / 'host').unlink()
+            (published / 'host').symlink_to(published / 'owner')
+            with self.assertRaisesRegex(RuntimeError, 'unexpected type'):
+                install.check_owner()
 
     def test_legacy_herdr_takeover_overrides_stale_standalone_host(self):
         from runtime_install import Install
@@ -630,7 +664,7 @@ class ActivationChecks(unittest.TestCase):
                         if path.is_symlink():
                             contents = os.readlink(path)
                         elif path.is_file():
-                            if path.name in ('owner', 'host'):
+                            if path.name == 'owner':
                                 self.assertEqual(path.read_text(), 'herdr\n')
                                 continue
                             contents = path.read_bytes()

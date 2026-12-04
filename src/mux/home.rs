@@ -106,13 +106,31 @@ impl Home {
 }
 
 /// What a SessionStart or UserPromptSubmit hook takes from its home.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct HookHome {
     /// The multiplexer whose words the hook's notices use.
     pub kind: MuxKind,
     /// Where the hook records its turn, when its home has a place.
     pub location: Option<Location>,
 }
+
+impl PartialEq for HookHome {
+    fn eq(&self, other: &Self) -> bool {
+        (match (self.kind, other.kind) {
+            (MuxKind::Herdr, MuxKind::Herdr)
+            | (MuxKind::Rex, MuxKind::Rex)
+            | (MuxKind::Hc, MuxKind::Hc) => true,
+            (MuxKind::Herdr, MuxKind::Rex)
+            | (MuxKind::Herdr, MuxKind::Hc)
+            | (MuxKind::Rex, MuxKind::Herdr)
+            | (MuxKind::Rex, MuxKind::Hc)
+            | (MuxKind::Hc, MuxKind::Herdr)
+            | (MuxKind::Hc, MuxKind::Rex) => false,
+        }) && self.location == other.location
+    }
+}
+
+impl Eq for HookHome {}
 
 /// The variable a context hook's wrapper sets on the hook's command line to
 /// name its agent. A binary older than it ignores it, as it would not ignore

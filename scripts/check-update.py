@@ -101,7 +101,7 @@ def standalone(state):
     `installed_runtime::packages::owner` reads it. Any other owner, or none,
     is checked as Herdr's, as every state was before owners existed."""
     try:
-        return (state / 'runtime/owner').read_text().strip() in ('standalone', 'rex', 'hc')
+        return (state / 'runtime/owner').read_text().strip() == 'standalone'
     except (OSError, ValueError):
         return False
 

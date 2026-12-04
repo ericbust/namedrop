@@ -718,7 +718,7 @@ fn local_participant(
     )))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum RouteRefusal {
     UnknownMention {
         alias: String,
@@ -777,6 +777,137 @@ pub(crate) enum RouteRefusal {
         terminals: Vec<(String, WorkspaceLabel)>,
     },
 }
+
+impl PartialEq for RouteRefusal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::UnknownMention { alias: a_alias }, Self::UnknownMention { alias: b_alias }) => {
+                a_alias == b_alias
+            }
+            (Self::NotHere { names: a_names }, Self::NotHere { names: b_names }) => {
+                a_names == b_names
+            }
+            (
+                Self::Ambiguous {
+                    settled: a_settled,
+                    choices: a_choices,
+                },
+                Self::Ambiguous {
+                    settled: b_settled,
+                    choices: b_choices,
+                },
+            ) => a_settled == b_settled && a_choices == b_choices,
+            (
+                Self::UnplacedReply {
+                    choices: a_choices,
+                    retry: a_retry,
+                },
+                Self::UnplacedReply {
+                    choices: b_choices,
+                    retry: b_retry,
+                },
+            ) => a_choices == b_choices && a_retry == b_retry,
+            (
+                Self::UnknownWorkspace {
+                    kind: a_kind,
+                    label: a_label,
+                    known: a_known,
+                },
+                Self::UnknownWorkspace {
+                    kind: b_kind,
+                    label: b_label,
+                    known: b_known,
+                },
+            ) => {
+                (match (a_kind, b_kind) {
+                    (crate::mux::MuxKind::Herdr, crate::mux::MuxKind::Herdr)
+                    | (crate::mux::MuxKind::Rex, crate::mux::MuxKind::Rex)
+                    | (crate::mux::MuxKind::Hc, crate::mux::MuxKind::Hc) => true,
+                    (crate::mux::MuxKind::Herdr, crate::mux::MuxKind::Rex)
+                    | (crate::mux::MuxKind::Herdr, crate::mux::MuxKind::Hc)
+                    | (crate::mux::MuxKind::Rex, crate::mux::MuxKind::Herdr)
+                    | (crate::mux::MuxKind::Rex, crate::mux::MuxKind::Hc)
+                    | (crate::mux::MuxKind::Hc, crate::mux::MuxKind::Herdr)
+                    | (crate::mux::MuxKind::Hc, crate::mux::MuxKind::Rex) => false,
+                }) && a_label == b_label
+                    && a_known == b_known
+            }
+            (
+                Self::DuplicateLabel {
+                    kind: a_kind,
+                    label: a_label,
+                    workspaces: a_workspaces,
+                },
+                Self::DuplicateLabel {
+                    kind: b_kind,
+                    label: b_label,
+                    workspaces: b_workspaces,
+                },
+            ) => {
+                (match (a_kind, b_kind) {
+                    (crate::mux::MuxKind::Herdr, crate::mux::MuxKind::Herdr)
+                    | (crate::mux::MuxKind::Rex, crate::mux::MuxKind::Rex)
+                    | (crate::mux::MuxKind::Hc, crate::mux::MuxKind::Hc) => true,
+                    (crate::mux::MuxKind::Herdr, crate::mux::MuxKind::Rex)
+                    | (crate::mux::MuxKind::Herdr, crate::mux::MuxKind::Hc)
+                    | (crate::mux::MuxKind::Rex, crate::mux::MuxKind::Herdr)
+                    | (crate::mux::MuxKind::Rex, crate::mux::MuxKind::Hc)
+                    | (crate::mux::MuxKind::Hc, crate::mux::MuxKind::Herdr)
+                    | (crate::mux::MuxKind::Hc, crate::mux::MuxKind::Rex) => false,
+                }) && a_label == b_label
+                    && a_workspaces == b_workspaces
+            }
+            (Self::NotActivated { label: a_label }, Self::NotActivated { label: b_label }) => {
+                a_label == b_label
+            }
+            (
+                Self::NotInNamedWorkspaces {
+                    alias: a_alias,
+                    labels: a_labels,
+                },
+                Self::NotInNamedWorkspaces {
+                    alias: b_alias,
+                    labels: b_labels,
+                },
+            ) => a_alias == b_alias && a_labels == b_labels,
+            (
+                Self::NothingForWorkspace { label: a_label },
+                Self::NothingForWorkspace { label: b_label },
+            ) => a_label == b_label,
+            (
+                Self::NoRecipient {
+                    scope: a_scope,
+                    names: a_names,
+                },
+                Self::NoRecipient {
+                    scope: b_scope,
+                    names: b_names,
+                },
+            ) => a_scope == b_scope && a_names == b_names,
+            (
+                Self::TerminalNeedsWorkspace {
+                    alias: a_alias,
+                    label: a_label,
+                },
+                Self::TerminalNeedsWorkspace {
+                    alias: b_alias,
+                    label: b_label,
+                },
+            ) => a_alias == b_alias && a_label == b_label,
+            (
+                Self::TerminalNotShared {
+                    terminals: a_terminals,
+                },
+                Self::TerminalNotShared {
+                    terminals: b_terminals,
+                },
+            ) => a_terminals == b_terminals,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for RouteRefusal {}
 
 /// How a reply refused for names it cannot place is retried.
 #[derive(Clone, Debug, Eq, PartialEq)]

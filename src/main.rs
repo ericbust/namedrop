@@ -1243,7 +1243,7 @@ fn rex_action_in(
 /// screen refused before it starts waits for one key, as its own refusals do.
 fn refuse_before_screen(cli: &Cli, inherited: &dyn Inherited, code: u8) -> ExitCode {
     if matches!(cli.naming_ui(), Some((false, _)))
-        && popup_input::is_rex(&cli.runtime, inherited)
+        && popup_input::keeps_failed_screen_open(&cli.runtime, inherited)
         && popup_input::wait_for_key().is_ok()
     {
         return ExitCode::SUCCESS;
@@ -1765,17 +1765,20 @@ fn run_mailbox_wake_hook(
 ) -> ExitCode {
     let wake = move || -> Result<(), String> {
         let home = home::resolve(&home::Flags::default(), inherited)?;
-        if let Home::Rex(place) = &home {
-            let space = place
-                .space
-                .as_ref()
-                .ok_or("a Rex mailbox wake needs the space its starter gave it")?;
-            return schedule_mailbox_workers(
-                state_directory,
-                &place.endpoint.key,
-                space.as_str(),
-                AfterScheduling::Wait { gate },
-            );
+        match &home {
+            Home::Rex(place) => {
+                let space = place
+                    .space
+                    .as_ref()
+                    .ok_or("a Rex mailbox wake needs the space its starter gave it")?;
+                return schedule_mailbox_workers(
+                    state_directory,
+                    &place.endpoint.key,
+                    space.as_str(),
+                    AfterScheduling::Wait { gate },
+                );
+            }
+            Home::Herdr | Home::RexDeferred(_) => {}
         }
         let location = home
             .location(inherited)

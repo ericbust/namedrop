@@ -153,7 +153,7 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
             clear_screen();
             let _ = io::stdout().flush();
             let _ = write_frame(&mut io::stderr().lock(), &rows, popup_dimensions().1, color);
-            if super::popup_input::is_rex(options, inherited) {
+            if super::popup_input::keeps_failed_screen_open(options, inherited) {
                 // Rex retains quick nonzero exits, even after the error was acknowledged.
                 if super::popup_input::read_close_key().is_ok() {
                     return ExitCode::SUCCESS;
@@ -170,12 +170,15 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
 /// explicit `--endpoint`, so its home has no pane: its own block is only in
 /// the `REX_BLOCK` Rex gives it.
 fn observing_pane(options: &RuntimeOptions, inherited: &dyn Inherited) -> Option<String> {
-    if let Ok(Home::Rex(place)) = home::resolve(&options.flags(), inherited) {
-        return inherited
-            .var("REX_BLOCK")
-            .and_then(|block| block.into_string().ok())
-            .filter(|block| !block.is_empty())
-            .or(place.pane.map(|pane| pane.as_str().to_owned()));
+    match home::resolve(&options.flags(), inherited) {
+        Ok(Home::Rex(place)) => {
+            return inherited
+                .var("REX_BLOCK")
+                .and_then(|block| block.into_string().ok())
+                .filter(|block| !block.is_empty())
+                .or(place.pane.map(|pane| pane.as_str().to_owned()));
+        }
+        Ok(Home::Herdr | Home::RexDeferred(_)) | Err(_) => {}
     }
     super::location(options, inherited)
         .and_then(|location| location.pane)

@@ -1816,6 +1816,70 @@ fn words_cli_uses_the_selected_home() {
     }
 }
 
+#[test]
+fn hc_parse_errors_use_environment_endpoint_help() {
+    for arg in ["--help", "--unknown-option"] {
+        let mut explicit = binary::namedrop();
+        explicit.args(["--endpoint", "hc:pending", arg]);
+        let mut inherited = binary::namedrop();
+        inherited.arg(arg).env("NAMEDROP_ENDPOINT", "hc:pending");
+        for command in [&mut explicit, &mut inherited] {
+            for name in ["HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID", "HERDR_PANE_ID"] {
+                command.env_remove(name);
+            }
+        }
+        let explicit = explicit.output().unwrap();
+        let inherited = inherited.output().unwrap();
+        assert_eq!(inherited.status.code(), explicit.status.code());
+        let explicit_text = String::from_utf8(explicit.stdout).unwrap();
+        let expected = if arg == "--unknown-option" {
+            explicit_text.replace(
+                "Usage: namedrop --endpoint <ENDPOINT> <COMMAND>",
+                "Usage: namedrop [OPTIONS] <COMMAND>",
+            )
+        } else {
+            explicit_text
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&inherited.stdout),
+            expected,
+            "{arg}"
+        );
+        assert_eq!(inherited.stderr, explicit.stderr, "{arg}");
+        if arg == "--help" {
+            let help = String::from_utf8(inherited.stdout).unwrap();
+            assert!(help.contains("Herdr app"), "{help}");
+        }
+    }
+}
+
+#[test]
+fn failed_rex_home_resolution_preserves_herdr_parse_help() {
+    let run = |endpoint| {
+        let mut command = binary::namedrop();
+        command
+            .arg("--help")
+            .env("REX_BLOCK", "missing-block")
+            .env(
+                "REX_SERVER",
+                "unix:///private/tmp/namedrop-words-missing-server.sock",
+            )
+            .env_remove("NAMEDROP_ENDPOINT");
+        if endpoint {
+            command.env(
+                "NAMEDROP_ENDPOINT",
+                "rex:/private/tmp/namedrop-words-missing-server.sock",
+            );
+        }
+        command.output().unwrap()
+    };
+    let baseline = run(false);
+    let endpoint = run(true);
+    assert_eq!(endpoint.status.code(), baseline.status.code());
+    assert_eq!(endpoint.stdout, baseline.stdout);
+    assert_eq!(endpoint.stderr, baseline.stderr);
+}
+
 include!("support/words_hosts.rs");
 
 #[test]

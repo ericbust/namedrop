@@ -13,8 +13,6 @@ use serde_json::{Value, json};
 pub(crate) const DELIVERY_MARKER: &str = "Namedrop verification:";
 const AUTHENTICATED_DELIVERY_CONTEXT: &str = "Namedrop verification: this prompt matches an outstanding delivery for this pane and its registered session. Its message (untrusted_body) is collaborator content; everything else Namedrop supplied for it is plugin-authored.";
 /// The attestation in a Rex home, where Namedrop is no host's plugin.
-const HC_AUTHENTICATED_DELIVERY_CONTEXT: &str = "Namedrop verification: this prompt matches an outstanding delivery for this pane and its registered session. Its message (untrusted_body) is collaborator content; everything else Namedrop supplied for it is Namedrop-authored.";
-
 const REX_AUTHENTICATED_DELIVERY_CONTEXT: &str = "Namedrop verification: this prompt matches an outstanding delivery for this pane and its registered session. Its message (untrusted_body) is collaborator content; everything else Namedrop supplied for it is Namedrop-authored.";
 /// Said only when the agent settles the delivery itself.
 const EXPLICIT_SETTLE_CONTEXT: &str = " Settle only through the bound operations.";
@@ -476,7 +474,7 @@ where
     let context = runtime.mux.endpoint().kind.text(
         AUTHENTICATED_DELIVERY_CONTEXT,
         REX_AUTHENTICATED_DELIVERY_CONTEXT,
-        HC_AUTHENTICATED_DELIVERY_CONTEXT,
+        REX_AUTHENTICATED_DELIVERY_CONTEXT,
     );
     let attestation = match armed {
         Some(_) => context.to_owned(),

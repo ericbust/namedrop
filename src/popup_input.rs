@@ -30,7 +30,7 @@ pub(crate) fn host() -> MuxKind {
     HOST.get().copied().unwrap_or(MuxKind::Herdr)
 }
 
-pub(crate) fn is_rex(
+pub(crate) fn keeps_failed_screen_open(
     options: &namedrop::cli::RuntimeOptions,
     inherited: &dyn namedrop::mux::home::Inherited,
 ) -> bool {

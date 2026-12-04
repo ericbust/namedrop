@@ -75,7 +75,7 @@ pub(super) fn run(
             let color =
                 io::stdout().is_terminal() && io::stderr().is_terminal() && chrome::color_allowed();
             eprintln!("{}", error_frame(&error, width, color));
-            if super::popup_input::is_rex(options, inherited) {
+            if super::popup_input::keeps_failed_screen_open(options, inherited) {
                 if super::popup_input::read_close_key().is_ok() {
                     return ExitCode::SUCCESS;
                 }

@@ -1,0 +1,220 @@
+"""Enforce explicit host dispatch with lexical patterns and local type propagation.
+
+This is not Rust type inference: return types across calls, macro expansion, and
+arbitrary destructuring require compiler-aware analysis. Equality is separately
+forbidden by MuxKind's trait contract and checked with real compiler probes.
+"""
+from pathlib import Path
+from words_literals import rust_tokens
+
+
+def violations(source):
+    tokens = [(v, line) for kind, v, line in rust_tokens(source) if kind != 'str']
+    values = [v for v, _ in tokens]
+    aliases = {'MuxKind'}
+    variants = set()
+    # Imports may be grouped, qualified, renamed, or globbed.
+    for i, value in enumerate(values):
+        if value == 'MuxKind' and values[i + 1:i + 2] == ['as']:
+            aliases.add(values[i + 2])
+    for i, value in enumerate(values):
+        if value != 'use':
+            continue
+        end = next((j for j in range(i + 1, len(values)) if values[j] == ';'), len(values))
+        imported = values[i + 1:end]
+        for j, token in enumerate(imported):
+            if token not in aliases or imported[j + 1:j + 3] != [':', ':']:
+                continue
+            suffix = imported[j + 3:]
+            if '*' in suffix:
+                variants.update(('Herdr', 'Rex', 'Hc'))
+            for k, item in enumerate(suffix):
+                if item in ('Herdr', 'Rex', 'Hc'):
+                    variants.add(suffix[k + 2] if suffix[k + 1:k + 2] == ['as'] else item)
+    if any(values[i] == 'impl' and any(v in aliases for v in values[i + 1:i + 4]) for i in range(len(values))):
+        aliases.add('Self')
+
+    def has_kind(seq):
+        return any(v in variants or (v in aliases and seq[i + 1:i + 3] == [':', ':'])
+                   for i, v in enumerate(seq))
+
+    pairs = {}
+    stack = []
+    for i, value in enumerate(values):
+        if value in ('(', '[', '{'):
+            stack.append(i)
+        elif value in (')', ']', '}') and stack:
+            pairs[stack.pop()] = i
+
+    def typed_bindings(sequence):
+        bindings = {}
+        for n, token in enumerate(sequence):
+            if token != ':' or n == 0 or sequence[n - 1] == ':' or sequence[n + 1:n + 2] == [':']:
+                continue
+            end = next((j for j in range(n + 1, len(sequence)) if sequence[j] in (',', '=')), len(sequence))
+            bindings[sequence[n - 1]] = any(v in aliases for v in sequence[n + 1:end])
+        return bindings
+
+    kind_impls = []
+    for i, value in enumerate(values):
+        if value == 'impl':
+            body = next((j for j in range(i + 1, len(values)) if values[j] == '{'), None)
+            if body is not None and body in pairs and any(v in aliases - {'Self'} for v in values[i + 1:body]):
+                kind_impls.append((body, pairs[body]))
+
+    functions = []
+    for i, value in enumerate(values):
+        if value != 'fn':
+            continue
+        args = next((j for j in range(i + 1, len(values)) if values[j] in ('(', ';', '{')), None)
+        if args is None or values[args] != '(' or args not in pairs:
+            continue
+        body = next((j for j in range(pairs[args] + 1, len(values)) if values[j] in ('{', ';')), None)
+        if body is not None and values[body] == '{' and body in pairs:
+            parameters = typed_bindings(values[args + 1:pairs[args]])
+            if 'self' in values[args + 1:pairs[args]] and any(a < i < b for a, b in kind_impls):
+                parameters['self'] = True
+            functions.append((body, pairs[body], parameters))
+
+    def typed_scrutinee(index, expression):
+        names = [v for v in expression if v not in ('&', '(', ')', '{', '}')]
+        if len(names) != 1:
+            return False
+        contexts = [f for f in functions if f[0] < index < f[1]]
+        if not contexts:
+            return False
+        start, end, parameters = max(contexts, key=lambda f: f[0])
+        bindings = parameters.copy()
+        for j in range(start + 1, index):
+            if values[j] != 'let':
+                continue
+            scope = max((a for a, b in pairs.items() if values[a] == '{' and a < j < b), default=start)
+            if pairs[scope] < index:
+                continue
+            stop = next((k for k in range(j + 1, index) if values[k] in ('=', ';')), index)
+            pattern = values[j + 1:stop]
+            if pattern and pattern[0] == 'mut':
+                pattern = pattern[1:]
+            if pattern:
+                annotations = typed_bindings(pattern)
+                if pattern[0] in annotations:
+                    bindings[pattern[0]] = annotations[pattern[0]]
+                    continue
+                finish = next((k for k in range(stop + 1, index) if values[k] == ';'), index)
+                initializer = [v for v in values[stop + 1:finish] if v not in ('&', 'mut', '(', ')', '{', '}')]
+                alias = len(initializer) == 1 and bindings.get(initializer[0], False)
+                constructor = (len(initializer) == 1 and initializer[0] in variants) or (
+                    len(initializer) >= 4 and initializer[-1] in ('Herdr', 'Rex', 'Hc')
+                    and initializer[-4] in aliases and initializer[-3:-1] == [':', ':']
+                    and all(v == ':' or v.isidentifier() for v in initializer)
+                )
+                bindings[pattern[0]] = alias or constructor
+        return bindings.get(names[0], False)
+
+    found = set()
+    for i, (value, line) in enumerate(tokens):
+        if values[i:i + 2] == ['matches', '!'] and i + 2 in pairs:
+            if has_kind(values[i + 3:pairs[i + 2]]):
+                found.add(line)
+        if value == 'let':
+            end = next((j for j in range(i + 1, len(values)) if values[j] in ('=', ';')), len(values))
+            if has_kind(values[i + 1:end]):
+                found.add(line)
+        if value == 'match':
+            start = next((j for j in range(i + 1, len(values)) if values[j] == '{'), None)
+            while start is not None and start in pairs:
+                cursor = start + 1
+                while cursor < pairs[start] and values[cursor:cursor + 2] != ['=', '>']:
+                    cursor = pairs.get(cursor, cursor) + 1
+                if cursor < pairs[start]:
+                    break
+                following = next((j for j in range(pairs[start] + 1, len(values)) if values[j] in ('{', ';', '}')), None)
+                start = following if following is not None and values[following] == '{' else None
+            if start is None or start not in pairs:
+                continue
+            # Keep only arm patterns, skipping nested arm expressions entirely.
+            arms, cursor = [], start + 1
+            while cursor < pairs[start]:
+                arrow = cursor
+                while arrow < pairs[start] and values[arrow:arrow + 2] != ['=', '>']:
+                    arrow = pairs.get(arrow, arrow) + 1
+                if arrow == pairs[start]:
+                    break
+                pattern = values[cursor:arrow]
+                if 'if' in pattern:
+                    pattern = pattern[:pattern.index('if')]
+                arms.append(pattern)
+                cursor = arrow + 2
+                while cursor < pairs[start] and values[cursor] != ',':
+                    if values[cursor] == '{':
+                        cursor = pairs[cursor] + 1
+                        break
+                    cursor = pairs.get(cursor, cursor) + 1
+                if values[cursor:cursor + 1] == [',']:
+                    cursor += 1
+            scrutinee = values[i + 1:start]
+            endpoint_kind = 'endpoint' in scrutinee and scrutinee[-2:] == ['.', 'kind']
+            if endpoint_kind or typed_scrutinee(i, scrutinee) or any(has_kind(arm) for arm in arms):
+                if any('_' in arm or not has_kind(arm) for arm in arms):
+                    found.add(line)
+    return sorted(found)
+
+
+def check_fixtures():
+    rejected = (
+        'use MuxKind::*; matches!(kind, Rex)',
+        'use namedrop::mux::{Endpoint, ScreenRequest, MuxRead, MuxAct, MuxInput, MuxKind::*}; fn f(kind: MuxKind) -> bool { matches!(kind, Rex) }',
+        'use MuxKind as K; matches!(kind, K::Rex)',
+        'use MuxKind::{Rex as R}; matches!(kind, R)',
+        'if let MuxKind::Rex = kind { a() } else { b() }',
+        'let MuxKind::Rex = kind else { return };',
+        'use MuxKind::*; if let Rex = kind { a() } else { b() }',
+        'use MuxKind as K; let K::Rex = kind else { return };',
+        'impl MuxKind { fn f(self) { let Self::Rex = self else { return }; } }',
+        'match kind { MuxKind::Rex => a(), _ => b() }',
+        'match {kind} { MuxKind::Rex => false, _ => true }',
+        'match if ready { kind } else { other } { MuxKind::Rex => false, _ => true }',
+        'fn f(kind: MuxKind) { match {kind} { _ => true } }',
+        'match endpoint.kind { _ => b() }',
+        'fn f(kind: MuxKind) { match kind { _ => b() } }',
+        'fn f(kind: &crate::mux::MuxKind) { match &kind { _ => b() } }',
+        'fn f() { let kind: MuxKind = host(); match kind { _ => b() } }',
+        'match mux.endpoint().kind { _ => b() }',
+        'fn f(kind: MuxKind) { let other = kind; match other { _ => 1 } }',
+        'fn f() { let other = MuxKind::Rex; match other { _ => 1 } }',
+        'fn f(kind: MuxKind) { let other = &kind; let last = other; match last { _ => 1 } }',
+        'use MuxKind as K; fn f() { let other = K::Rex; match other { _ => 1 } }',
+        'use MuxKind::*; fn f() { let other = Rex; match other { _ => 1 } }',
+        'impl MuxKind { fn f(self) { match self { _ => 1 } } }',
+        'impl Probe for MuxKind { fn f(&self) { match self { _ => 1 } } }',
+        'match kind { MuxKind::Rex => a(), other => b() }',
+        'use MuxKind::*; match kind { Rex => a(), _ => b() }',
+        'use MuxKind as K; match kind { K::Rex => a(), _ => b() }',
+        'impl MuxKind { fn f(self) { matches!(self, Self::Rex); } }',
+        'impl MuxKind { fn f(self) { match self { Self::Rex => a(), _ => b() } } }',
+    )
+    for source in rejected:
+        assert violations(source), source
+    for source in (
+        'match kind { MuxKind::Herdr => 1, MuxKind::Rex => 2, MuxKind::Hc => 3 }',
+        'match kind { MuxKind::Herdr => { match other { _ => 1 } }, MuxKind::Rex | MuxKind::Hc => 2 }',
+        '// matches!(kind, MuxKind::Rex)\nlet s = "if let MuxKind::Rex = kind";',
+        'match value { Other::Rex => 1, _ => 2 }',
+        'fn a(kind: MuxKind) {} fn b(kind: String) { match kind { _ => 1 } }',
+        'impl MuxKind {} impl Other { fn f(self) { match self { _ => 1 } } }',
+        'fn f(kind: MuxKind) { let other = kind; let other = text(); match other { _ => 1 } }',
+        'fn a(kind: MuxKind) { let kind: String = s(); match kind { _ => 1 } }',
+        'fn a(kind: String) { { let kind: MuxKind = host(); } match kind { _ => 1 } }',
+    ):
+        assert not violations(source), source
+
+
+if __name__ == '__main__':
+    check_fixtures()
+    failures = []
+    for path in sorted(Path('src').rglob('*.rs')):
+        if path.as_posix() == 'src/mux/model.rs':
+            continue
+        for line in violations(path.read_text()):
+            failures.append(f'{path}:{line}: write an exhaustive match over MuxKind with deliberate Herdr, Rex, and Hc arms and no fallback patterns')
+    assert not failures, '\n'.join(failures)

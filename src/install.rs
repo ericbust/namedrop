@@ -582,7 +582,9 @@ fn prepare_integration_package(
     }
     let directory = verified_package_directory(root, runtime)?;
     let package = integration_package(runtime);
-    let kind = crate::installed_runtime::packages::owner(state_directory)?
+    let kind = crate::installed_runtime::packages::owner(state_directory)
+        .ok()
+        .flatten()
         .map(crate::installed_runtime::packages::Owner::kind)
         .unwrap_or(MuxKind::Herdr);
     let instructions = installed_instructions(
@@ -1508,7 +1510,7 @@ fn session_start_script(
     })?;
     // Herdr's notice first, as it always was, then Rex's.
     let app_server_notice = match runtime {
-        AgentRuntime::Codex => [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc]
+        AgentRuntime::Codex => [MuxKind::Herdr, MuxKind::Rex]
             .map(|kind| {
                 format!(
                     "if [ \"$output\" = {} ]; then\n  printf '%s' \"$output\"\n  exit 0\nfi\n",
@@ -1567,7 +1569,7 @@ fn forward_update_notice(runtime: AgentRuntime) -> String {
             ),
         ];
         if runtime == AgentRuntime::Codex {
-            for kind in [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc] {
+            for kind in [MuxKind::Herdr, MuxKind::Rex] {
                 let notice = crate::hook::codex_app_server_hook_output(kind).to_string();
                 let start = notice
                     .strip_suffix("\"}")
@@ -1817,7 +1819,7 @@ mod permission_tests {
     use crate::StateNamespace;
 
     #[test]
-    fn installed_packages_use_the_recorded_host_and_accept_legacy_rex_owners() {
+    fn installed_packages_use_only_standalone_host_records() {
         let root =
             std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1825,13 +1827,28 @@ mod permission_tests {
         fs::create_dir_all(state.join("runtime")).unwrap();
         for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
             let mut legacy = None;
-            for (owner, host) in [
-                ("herdr", "Herdr"),
-                ("standalone", "Rex"),
-                ("rex", "Rex"),
-                ("hc", "the Herdr app"),
+            let mut herdr = None;
+            for (owner, host, expected) in [
+                ("herdr", None, "agents or terminals in Herdr;"),
+                ("herdr", Some("hc"), "agents or terminals in Herdr;"),
+                ("standalone", None, "agents or terminals in Rex;"),
+                ("standalone", Some("rex"), "agents or terminals in Rex;"),
+                (
+                    "standalone",
+                    Some("hc"),
+                    "agents or panes in the Herdr app;",
+                ),
+                ("corrupt", None, "agents or terminals in Herdr;"),
+                ("rex", None, "agents or terminals in Herdr;"),
+                ("hc", None, "agents or terminals in Herdr;"),
             ] {
                 fs::write(state.join("runtime/owner"), owner).unwrap();
+                let host_path = state.join("runtime/host");
+                if let Some(host) = host {
+                    fs::write(&host_path, host).unwrap();
+                } else if host_path.exists() {
+                    fs::remove_file(host_path).unwrap();
+                }
                 let package = prepare_integration_package(
                     &root.join("home"),
                     runtime,
@@ -1846,57 +1863,52 @@ mod permission_tests {
                     .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
                     .unwrap()
                     .1;
-                let noun = if owner == "hc" { "panes" } else { "terminals" };
-                assert!(
-                    instructions.contains(&format!("agents or {noun} in {host};")),
-                    "{owner}"
-                );
-                if owner != "herdr" {
-                    assert!(!instructions.contains("HERDR_SOCKET_PATH"), "{owner}");
-                    assert!(!instructions.contains("with Herdr flags"), "{owner}");
-                    assert!(instructions.contains("NAMEDROP_ENDPOINT"), "{owner}");
-                }
-                if owner == "hc" {
-                    assert!(!instructions.contains("Rex"));
-                    let descriptor = &package
-                        .files
-                        .iter()
-                        .find(|(name, _, _)| *name == DESCRIPTOR_FILE)
-                        .unwrap()
-                        .1;
-                    assert!(!descriptor.contains("Rex"));
-                }
-                fs::write(state.join("runtime/host"), "hc").unwrap();
-                let app = prepare_integration_package(
-                    &root.join("home"),
-                    runtime,
-                    Path::new("/test/namedrop"),
-                    &state,
-                    AgentConfigDirectories::default(),
-                )
-                .unwrap();
-                let app_instructions = &app
-                    .files
-                    .iter()
-                    .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
-                    .unwrap()
-                    .1;
-                let expected = match owner {
-                    "herdr" => "agents or terminals in Herdr;",
-                    "rex" => "agents or terminals in Rex;",
-                    "standalone" | "hc" => "agents or panes in the Herdr app;",
-                    _ => unreachable!(),
-                };
-                assert!(app_instructions.contains(expected));
-                fs::remove_file(state.join("runtime/host")).unwrap();
-                if owner == "standalone" {
-                    legacy = Some(package.files);
-                } else if owner == "rex" {
-                    assert_eq!(legacy.as_ref().unwrap(), &package.files);
+                assert!(instructions.contains(expected), "{owner}/{host:?}");
+                match (owner, host) {
+                    ("standalone", None) => legacy = Some(package.files),
+                    ("standalone", Some("rex")) => {
+                        assert_eq!(legacy.as_ref().unwrap(), &package.files)
+                    }
+                    ("standalone", Some("hc")) => {
+                        assert!(!instructions.contains("Rex"));
+                        let descriptor = &package
+                            .files
+                            .iter()
+                            .find(|(name, _, _)| *name == DESCRIPTOR_FILE)
+                            .unwrap()
+                            .1;
+                        assert!(!descriptor.contains("Rex"));
+                    }
+                    ("herdr", None) => herdr = Some(package.files),
+                    _ => assert_eq!(herdr.as_ref().unwrap(), &package.files),
                 }
             }
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_hook_bytes_match_1_13_for_herdr_and_rex() {
+        let files: Vec<_> = HOOK_SCRIPTS
+            .into_iter()
+            .map(|script| {
+                (
+                    script.file(),
+                    script
+                        .render(
+                            AgentRuntime::Codex,
+                            Path::new("/test/namedrop"),
+                            Path::new("/test/state"),
+                        )
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, content)| (*name, content.as_str()))
+            .collect();
+        assert_eq!(package_revision(&files), "1.0.0+codex.0d5fac4beb1c7595");
     }
 
     /// The app-server notice names the multiplexer of the hook's home, and

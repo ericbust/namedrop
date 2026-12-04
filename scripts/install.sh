@@ -61,13 +61,17 @@ def owner(state, which='this Namedrop state'):
     except (OSError, UnicodeDecodeError):
         raise ValueError(f'Namedrop cannot read the owner of {which} in {path}: it is not a readable file. '
                          'Inspect that file, then run sh scripts/install.sh again.') from None
-    require(value in (None, 'standalone', 'herdr', 'rex', 'hc'), f'Invalid Namedrop runtime owner in {state}')
+    require(value in (None, 'standalone', 'herdr'), f'Invalid Namedrop runtime owner in {state}')
     if value == 'standalone':
         host = runtime / 'host'
         require(not host.is_symlink(), f'Runtime file has an unexpected type: {host}')
         if host.exists():
-            value = host.read_text().strip()
-            require(value in ('herdr', 'rex', 'hc'), f'Invalid Namedrop runtime host in {state}')
+            try:
+                value = host.read_text().strip()
+            except (OSError, UnicodeDecodeError):
+                raise ValueError(f'Namedrop cannot read the host of {which} in {host}: it is not a readable file. '
+                                 'Inspect that file, then run sh scripts/install.sh again.') from None
+            require(value in ('rex', 'hc'), f'Invalid Namedrop runtime host in {state}')
     return value
 
 
