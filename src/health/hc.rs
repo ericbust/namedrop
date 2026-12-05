@@ -158,28 +158,30 @@ fn app_call(
 }
 
 fn loaded(status: Result<Value, String>, ping: Result<Value, String>) -> HealthIssue {
-    let good = match (&status, &ping) {
-        (Ok(status), Ok(ping)) => {
-            ping["ok"] == true
-                && status["errors"].as_array().is_some_and(|errors| {
-                    !errors
-                        .iter()
-                        .any(|error| error.to_string().to_ascii_lowercase().contains("namedrop"))
-                })
-        }
-        _ => false,
-    };
+    let errors = status
+        .as_ref()
+        .ok()
+        .and_then(|status| status["errors"].as_array());
+    let mod_errors = errors.is_some_and(|errors| {
+        errors
+            .iter()
+            .any(|error| error.to_string().to_ascii_lowercase().contains("namedrop"))
+    });
+    let good =
+        errors.is_some() && !mod_errors && ping.as_ref().is_ok_and(|ping| ping["ok"] == true);
     let undocked = ping.as_ref().is_err_and(|error| {
         let error = error.to_ascii_lowercase();
-        error.contains("unknown command")
-            && error.contains("namedrop.ping")
-            && error.contains("need the mod loaded")
+        error.contains("unknown command") && error.contains("namedrop.ping")
     });
     let mut result = check(
         "ND-HC-004",
         good,
         if good {
             "Namedrop's Herdr app mod is loaded without errors."
+        } else if errors.is_none() {
+            "Herdr app's mod status could not be checked."
+        } else if mod_errors {
+            "Namedrop's Herdr app mod has errors."
         } else if undocked {
             "Namedrop's Herdr app panel isn't docked."
         } else {
@@ -718,11 +720,88 @@ esac
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn loaded_summary_distinguishes_status_errors_and_undocked_panels() {
+        let ready = "Namedrop's Herdr app mod is loaded without errors.";
+        let undocked = "Namedrop's Herdr app panel isn't docked.";
+        let unconfirmed = "Namedrop's Herdr app mod is not confirmed loaded without errors.";
+        let status_failed = "Herdr app's mod status could not be checked.";
+        let mod_failed = "Namedrop's Herdr app mod has errors.";
+        let unknown = Err("Unknown command: namedrop.ping".to_owned());
+        let cases = [
+            (Ok(json!({"errors":[]})), unknown.clone(), undocked),
+            (
+                Ok(json!({"errors":[]})),
+                Err("UNKNOWN COMMAND NAMEDROP.PING: need the mod loaded".into()),
+                undocked,
+            ),
+            (
+                Ok(json!({"errors":[]})),
+                Err("unknown command other.ping".into()),
+                unconfirmed,
+            ),
+            (
+                Ok(json!({"errors":[]})),
+                Err("namedrop.ping connection failed".into()),
+                unconfirmed,
+            ),
+            (
+                Ok(json!({"errors":[]})),
+                Ok(json!({"ok":false})),
+                unconfirmed,
+            ),
+            (Ok(json!({"errors":[]})), Ok(json!({"ok":true})), ready),
+            (
+                Ok(json!({"errors":["other mod failed"]})),
+                Ok(json!({"ok":true})),
+                ready,
+            ),
+            (Err("status failed".into()), unknown.clone(), status_failed),
+            (
+                Err("status failed".into()),
+                Ok(json!({"ok":true})),
+                status_failed,
+            ),
+            (Ok(json!({})), unknown.clone(), status_failed),
+            (
+                Ok(json!({"errors":null})),
+                Ok(json!({"ok":true})),
+                status_failed,
+            ),
+            (
+                Ok(json!({"errors":["Namedrop failed"]})),
+                unknown,
+                mod_failed,
+            ),
+            (
+                Ok(json!({"errors":[{"mod":"NAMEDROP","error":"broken"}]})),
+                Ok(json!({"ok":true})),
+                mod_failed,
+            ),
+        ];
+        for (status, ping, expected) in cases {
+            let issue = loaded(status.clone(), ping.clone());
+            assert_eq!(issue.summary, expected, "status={status:?}; ping={ping:?}");
+            assert_eq!(
+                issue.severity,
+                if expected == ready {
+                    HealthSeverity::Info
+                } else {
+                    HealthSeverity::Notice
+                }
+            );
+            assert!(issue.repair.prompt.contains("Duplicate layout"));
+            assert_eq!(
+                issue.diagnostic,
+                json!({"status":status.unwrap_or_else(|error| json!({"error":error})), "ping":ping.unwrap_or_else(|error| json!({"error":error}))})
+            );
+        }
+    }
+    #[test]
     fn app_ping_and_status_failures_remain_diagnostic() {
         let cases = [
             (
                 "unknown",
-                "printf '%s' 'Unknown command namedrop.ping: need the mod loaded' >&2; exit 1",
+                "printf '%s' 'Unknown command: namedrop.ping' >&2; exit 1",
                 "{\"errors\":[]}",
                 true,
             ),

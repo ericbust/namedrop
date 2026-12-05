@@ -136,14 +136,14 @@
     },
     {
       "kind": "shared-home",
-      "text": "Install Namedrop for Rex, or adopt the existing Herdr runtime.",
+      "text": "Install Namedrop for Rex or Herdr app, or adopt the existing Herdr runtime.",
       "surfaces": [
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 14, "source": "Install Namedrop for Rex, or adopt the existing Herdr runtime."}
+        {"file": "scripts/install.sh", "line": 14, "source": "Install Namedrop for Rex or Herdr app, or adopt the existing Herdr runtime."}
       ],
-      "reason": "install.sh's help names the adoption it offers. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
+      "reason": "install.sh's shared help names the host choices and the Herdr runtime adoption it offers. Every host can reach this help."
     },
     {
       "kind": "shared-home",
@@ -1333,8 +1333,8 @@
       "file": "scripts/package-release.sh",
       "reason": "Internal script argv, prerequisite check, packaging file list or git object path; not Rex UI text.",
       "literals": [
-        [74, "for doc in operations compatibility releasing herdr rex rex-reference channels-testing"],
-        [89, "sha256 bin/namedrop herdr-plugin.toml runtime.json README.md CHANGELOG.md CONTRIBUTING.md LICENSE scripts/setup.sh scripts/install.sh scripts/update.sh scripts/update.py scripts/run.sh scripts/runtime.py scripts/runtime_install.py scripts/check-linux-prerequisites.sh docs/*.md"]
+        [78, "for doc in operations compatibility releasing herdr herdr-app rex rex-reference channels-testing"],
+        [93, "sha256 bin/namedrop herdr-plugin.toml runtime.json README.md CHANGELOG.md CONTRIBUTING.md LICENSE scripts/setup.sh scripts/install.sh scripts/hc_install.py scripts/update.sh scripts/update.py scripts/run.sh scripts/runtime.py scripts/runtime_install.py scripts/check-linux-prerequisites.sh docs/*.md"]
       ]
     },
     {
@@ -1749,28 +1749,30 @@
         [112, "/Applications/Herdr.app/Contents/MacOS/Herdr"],
         [115, "Applications/Herdr.app/Contents/MacOS/Herdr"],
         [133, "HERDR_APP_HOME"],
-        [182, "Namedrop's Herdr app mod is loaded without errors."],
-        [184, "Namedrop's Herdr app panel isn't docked."],
-        [186, "Namedrop's Herdr app mod is not confirmed loaded without errors."],
-        [211, "Herdr app's mod location is invalid."],
-        [229, "Herdr app's CLI could not be found."],
-        [230, "Doctor needs the Herdr app executable to read its mod state."],
-        [231, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
-        [234, "herdr-app.sock"],
-        [238, "Herdr app's window isn't running."],
-        [240, "Open this Herdr app window and Namedrop from the command palette, then run namedrop doctor again."],
-        [260, "Herdr app's core is reachable."],
-        [262, "Herdr app's core could not be reached."],
-        [265, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
-        [270, "Herdr app's core meets the version floor."],
-        [270, "Herdr app's core needs an update."],
-        [280, "Open the intended Herdr app session and run namedrop doctor again."],
-        [291, "runtime/herdr-app/namedrop"],
-        [298, "Herdr app's Namedrop mod and launcher are current."],
-        [300, "Herdr app's Namedrop mod or launcher needs repair."],
-        [321, "Namedrop's Herdr app keys are in effect."],
-        [323, "Namedrop's Herdr app keys have collisions or missing bindings."],
-        [326, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."]
+        [180, "Namedrop's Herdr app mod is loaded without errors."],
+        [182, "Herdr app's mod status could not be checked."],
+        [184, "Namedrop's Herdr app mod has errors."],
+        [186, "Namedrop's Herdr app panel isn't docked."],
+        [188, "Namedrop's Herdr app mod is not confirmed loaded without errors."],
+        [213, "Herdr app's mod location is invalid."],
+        [231, "Herdr app's CLI could not be found."],
+        [232, "Doctor needs the Herdr app executable to read its mod state."],
+        [233, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
+        [236, "herdr-app.sock"],
+        [240, "Herdr app's window isn't running."],
+        [242, "Open this Herdr app window and Namedrop from the command palette, then run namedrop doctor again."],
+        [262, "Herdr app's core is reachable."],
+        [264, "Herdr app's core could not be reached."],
+        [267, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
+        [272, "Herdr app's core meets the version floor."],
+        [272, "Herdr app's core needs an update."],
+        [282, "Open the intended Herdr app session and run namedrop doctor again."],
+        [293, "runtime/herdr-app/namedrop"],
+        [300, "Herdr app's Namedrop mod and launcher are current."],
+        [302, "Herdr app's Namedrop mod or launcher needs repair."],
+        [323, "Namedrop's Herdr app keys are in effect."],
+        [325, "Namedrop's Herdr app keys have collisions or missing bindings."],
+        [328, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."]
       ]
     },
     {
@@ -1802,7 +1804,6 @@
       "reason": "New Herdr app installation or Doctor text and technical paths. These checks and writes are selected only for hc; Herdr and Rex retain their existing paths.",
       "literals": [
         [12, "--herdr-app"],
-        [14, "Install Namedrop for Rex or Herdr app, or adopt the existing Herdr runtime."],
         [35, "if command -v herdr-app"],
         [38, "Host: Rex [1] or Herdr app (beta) [2]? [1] "]
       ]
@@ -1831,7 +1832,6 @@
         [75, "$package/integrations/herdr-app/mods"],
         [76, "$namedrop_root/integrations/herdr-app/mods/namedrop"],
         [76, "$package/integrations/herdr-app/mods/"],
-        [78, "for doc in operations compatibility releasing herdr herdr-app rex rex-reference channels-testing"],
         [94, "if [ -d integrations/herdr-app/mods/namedrop ]"],
         [95, "sha256 integrations/herdr-app/mods/namedrop/*"]
       ]
