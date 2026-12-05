@@ -1053,11 +1053,11 @@
       "file": "src/main.rs",
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
-        [1445, "HERDR_PLUGIN_EVENT_JSON"],
-        [1459, "HERDR_PLUGIN_EVENT"],
-        [1460, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [1867, "HERDR_PLUGIN_EVENT_JSON"],
-        [1868, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1479, "HERDR_PLUGIN_EVENT_JSON"],
+        [1493, "HERDR_PLUGIN_EVENT"],
+        [1494, "HERDR_PLUGIN_EVENT is required for an event hook"],
+        [1901, "HERDR_PLUGIN_EVENT_JSON"],
+        [1902, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1065,7 +1065,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1708, "PLUGIN_ROOT"]
+        [1742, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1073,7 +1073,7 @@
       "file": "src/main.rs",
       "reason": "An internal invariant that no input reaches.",
       "literals": [
-        [1552, "a Herdr home has a location"]
+        [1586, "a Herdr home has a location"]
       ]
     },
     {
@@ -1081,7 +1081,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1804, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1838, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1718,6 +1718,14 @@
     },
     {
       "kind": "hc-install-doctor",
+      "file": "src/main.rs",
+      "reason": "Confirmation refusal for hc install removal before taking the exclusive command gate. Only the explicit hc install --remove command prints it.",
+      "literals": [
+        [421, "Herdr app removal requires --input-json '{\"confirmed\":true}'"]
+      ]
+    },
+    {
+      "kind": "hc-install-doctor",
       "file": "src/hc_ui/install.rs",
       "reason": "New Herdr app installation or Doctor text and technical paths. These checks and writes are selected only for hc; Herdr and Rex retain their existing paths.",
       "literals": [
@@ -1827,7 +1835,7 @@
       "file": "src/main.rs",
       "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
       "literals": [
-        [1265, "Herdr app core changed while resolving the action target"]
+        [1299, "Herdr app core changed while resolving the action target"]
       ]
     },
     {
@@ -2000,7 +2008,7 @@
   "hc_technical": [
     {
       "file": "src/cli.rs",
-      "line": 682,
+      "line": 690,
       "text": "Install Namedrop's Rex module and shared agent packages",
       "reason": "The shared executable explicitly offers the Rex installer on every host. This command describes the Rex module it actually installs, without claiming Herdr app uses that module."
     }

@@ -265,7 +265,7 @@ fn main() -> ExitCode {
     let selected_state = cli.explicit_state().map(Path::to_path_buf).or_else(|| {
         let rex =
             || locator::state_directory(None, namedrop::mux::MuxKind::Rex, |n| inherited.var(n));
-        if cli.install_options().is_some() {
+        if cli.install_options().is_some() || cli.hc_install_options().is_some() {
             // `install` acts on the state it runs from. Without a named one,
             // an installed runtime's is its own: Herdr's launcher must not
             // reach a standalone state through the record.
@@ -284,7 +284,8 @@ fn main() -> ExitCode {
     if let Some(state) = selected_state.as_deref() {
         let refused = match namedrop::retirement(state) {
             Ok(Some(namedrop::Retirement::Removed { .. }))
-                if cli.install_options() == Some((false, true)) =>
+                if cli.install_options() == Some((false, true))
+                    || cli.hc_install_options() == Some(true) =>
             {
                 None
             }
@@ -409,21 +410,32 @@ fn main() -> ExitCode {
         }
         return run_agent_status_worker(inherited);
     }
-    if cli.install_options() == Some((false, true)) {
+    let hc_remove = cli.hc_install_options() == Some(true);
+    if cli.install_options() == Some((false, true)) || hc_remove {
         let result = (|| {
             let state = selected_state.as_deref().ok_or_else(state_required)?;
-            namedrop::rex_ui::confirm_remove(&cli.input()?)?;
+            let input = cli.input()?;
+            if hc_remove {
+                if input["confirmed"] != true {
+                    return Err(
+                        "Herdr app removal requires --input-json '{\"confirmed\":true}'".into(),
+                    );
+                }
+            } else {
+                namedrop::rex_ui::confirm_remove(&input)?;
+            }
             let _gate = if namedrop::runtime_standalone(state)? {
                 namedrop::runtime_begin_removal(state)?;
                 None
             } else {
                 namedrop::runtime_removal_guard(state, None)?
             };
-            namedrop::rex_ui::remove(
-                state,
-                &namedrop::InheritedDirectories::from_environment(),
-                inherited,
-            )
+            let directories = namedrop::InheritedDirectories::from_environment();
+            if hc_remove {
+                namedrop::hc_ui::run_install(state, &directories, inherited, true, input)
+            } else {
+                namedrop::rex_ui::remove(state, &directories, inherited)
+            }
         })();
         if result.is_err()
             && let Some(state) = selected_state.as_deref()
@@ -434,7 +446,11 @@ fn main() -> ExitCode {
             return ExitCode::from(69);
         }
         return finish(
-            "install.remove",
+            if hc_remove {
+                "hc.install.remove"
+            } else {
+                "install.remove"
+            },
             result,
             cli.result_format(io::stdout().is_terminal()),
         );
@@ -479,6 +495,24 @@ fn main() -> ExitCode {
         // repair here, needs the gate meanwhile.
         drop(command_guard);
         return refuse_before_screen(&cli, inherited, 69);
+    }
+    if cli.hc_install_options() == Some(false) {
+        return finish(
+            "hc.install",
+            selected_state
+                .as_deref()
+                .ok_or_else(state_required)
+                .and_then(|state| {
+                    namedrop::hc_ui::run_install(
+                        state,
+                        &namedrop::InheritedDirectories::from_environment(),
+                        inherited,
+                        false,
+                        cli.input()?,
+                    )
+                }),
+            cli.result_format(io::stdout().is_terminal()),
+        );
     }
     if let Some((print_config, false)) = cli.install_options() {
         return finish(

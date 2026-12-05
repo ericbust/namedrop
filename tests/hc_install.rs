@@ -1,0 +1,266 @@
+#[path = "support/binary.rs"]
+mod binary;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "nd-hc-install-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        for directory in [
+            "home",
+            "app",
+            "state/runtime/current",
+            "state/runtime/herdr-app/namedrop",
+        ] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        let runtime = root.join("state/runtime");
+        symlink(binary::namedrop_path(), runtime.join("current/namedrop")).unwrap();
+        fs::write(
+            runtime.join("namedrop"),
+            "#!/bin/sh\nexec \"${0%/*}/current/namedrop\" \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(runtime.join("namedrop"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(runtime.join("owner"), "standalone\n").unwrap();
+        fs::write(runtime.join("host"), "hc\n").unwrap();
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("integrations/herdr-app/mods/namedrop");
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(
+                entry.path(),
+                runtime.join("herdr-app/namedrop").join(entry.file_name()),
+            )
+            .unwrap();
+        }
+        fs::write(root.join("app/keys.json"), json!({"global":{"alt-shift-i":"person.action","ctrl-k":"keep"},"terminal":{"ctrl-c":"copy"}}).to_string()).unwrap();
+        Self(root)
+    }
+
+    fn command(&self, remove: bool) -> Command {
+        self.command_at(remove, None)
+    }
+
+    fn command_at(&self, remove: bool, state: Option<&Path>) -> Command {
+        let mut command = binary::namedrop();
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", self.0.join("home"))
+            .env("HERDR_APP_HOME", self.0.join("app"))
+            .env("NAMEDROP_STATE_DIR", self.0.join("state"))
+            .env("HERDR_PLUGIN_STATE_DIR", self.0.join("must-not-use-herdr"));
+        if let Some(state) = state {
+            command.arg("--plugin-state").arg(state);
+        }
+        command
+            .args(["hc", "install", "--json"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if remove {
+            command.arg("--remove");
+        }
+        command
+    }
+
+    fn run(&self, remove: bool) -> Value {
+        let output = bounded(
+            self.command(remove)
+                .args(["--input-json", "{\"confirmed\":true}"])
+                .spawn()
+                .unwrap(),
+        );
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["status"], "ok", "{report}");
+        assert_eq!(
+            report["operation"],
+            if remove {
+                "hc.install.remove"
+            } else {
+                "hc.install"
+            }
+        );
+        report["data"].clone()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn bounded(mut child: Child) -> Output {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            panic!(
+                "hc install did not finish: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
+    let f = Fixture::new();
+    let rex = [
+        (
+            "home/.config/namedrop/rex.json",
+            "{\"state\":\"/scratch/rex\",\"keep\":true}\n",
+        ),
+        ("home/.config/rex/init.lua", "require('namedrop').setup()\n"),
+        ("home/.config/rex/namedrop.lua", "return { keep = true }\n"),
+        ("rex-state/runtime/owner", "standalone\n"),
+        ("rex-state/runtime/host", "rex\n"),
+        ("rex-state/runtime/namedrop", "Rex launcher\n"),
+    ];
+    for (path, contents) in rex {
+        let path = f.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+    let first = f.run(false);
+    assert_eq!(first["state_directory"], json!(f.0.join("state")));
+    assert!(
+        first["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key["key"] == "alt-shift-i" && key["status"] == "shadowed")
+    );
+    let keys = fs::read(f.0.join("app/keys.json")).unwrap();
+    let config = fs::read(f.0.join("app/mods/namedrop/config.json")).unwrap();
+    let package = fs::read(f.0.join("home/.agents/skills/namedrop/SKILL.md")).unwrap();
+    f.run(false);
+    assert_eq!(fs::read(f.0.join("app/keys.json")).unwrap(), keys);
+    assert_eq!(
+        fs::read(f.0.join("app/mods/namedrop/config.json")).unwrap(),
+        config
+    );
+    assert_eq!(
+        fs::read(f.0.join("home/.agents/skills/namedrop/SKILL.md")).unwrap(),
+        package
+    );
+    for remove in [false, true] {
+        let output = bounded(f.command(remove).spawn().unwrap());
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("requires"),
+            "{output:?}"
+        );
+        assert!(!f.0.join("state/runtime/retired.json").exists());
+    }
+    let removed = f.run(true);
+    assert_eq!(removed["removed"], true);
+    assert_eq!(removed["packages_removed"], false);
+    assert!(!f.0.join("app/mods/namedrop").exists());
+    let keys: Value =
+        serde_json::from_slice(&fs::read(f.0.join("app/keys.json")).unwrap()).unwrap();
+    assert_eq!(
+        keys,
+        json!({"global":{"alt-shift-i":"person.action","ctrl-k":"keep"},"terminal":{"ctrl-c":"copy"}})
+    );
+    assert_eq!(
+        fs::read(f.0.join("home/.agents/skills/namedrop/SKILL.md")).unwrap(),
+        package
+    );
+    assert_eq!(f.run(true)["removed"], false);
+    let refused = bounded(
+        f.command(false)
+            .args(["--input-json", "{\"confirmed\":true}"])
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(refused.status.code(), Some(69));
+    assert!(refused.stdout.is_empty());
+    for (path, contents) in rex {
+        assert_eq!(fs::read_to_string(f.0.join(path)).unwrap(), contents);
+    }
+    assert!(!f.0.join("must-not-use-herdr").exists());
+}
+
+#[test]
+fn hc_remove_waits_for_the_exclusive_gate_and_removes_unshared_packages() {
+    let f = Fixture::new();
+    f.run(false);
+    let gate = fs::File::open(f.0.join("state/runtime/commands.lock")).unwrap();
+    gate.lock_shared().unwrap();
+    let mut child = f
+        .command(true)
+        .args(["--input-json", "{\"confirmed\":true}"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(!f.0.join("state/runtime/retired.json").exists());
+    drop(gate);
+    let output = bounded(child);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["operation"], "hc.install.remove");
+    assert_eq!(report["data"]["packages_removed"], true);
+    assert!(!f.0.join("home/.agents/skills/namedrop").exists());
+    assert!(f.0.join("state/runtime/namedrop").exists());
+}
+
+#[test]
+fn hc_install_uses_standalone_state_selection_and_refuses_handoff() {
+    for explicit in [false, true] {
+        let f = Fixture::new();
+        let state = f.0.join("state");
+        let record = f.0.join("home/.config/namedrop/state-directory");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, format!("{}\n", state.display())).unwrap();
+        let mut command = f.command_at(false, explicit.then_some(state.as_path()));
+        command.env_remove("NAMEDROP_STATE_DIR");
+        if explicit {
+            fs::write(&record, "/must-not-use-record\n").unwrap();
+        }
+        let output = bounded(
+            command
+                .args(["--input-json", "{\"confirmed\":true}"])
+                .spawn()
+                .unwrap(),
+        );
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["data"]["state_directory"], json!(state));
+        let marker = json!({"reason":"herdr_handoff","successor":f.0.join("successor"),"at":"now"});
+        fs::write(state.join("runtime/retired.json"), marker.to_string()).unwrap();
+        for remove in [false, true] {
+            let output = bounded(
+                f.command(remove)
+                    .args(["--input-json", "{\"confirmed\":true}"])
+                    .spawn()
+                    .unwrap(),
+            );
+            assert_eq!(output.status.code(), Some(69), "{output:?}");
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("ND-INSTALL-001"));
+            assert!(f.0.join("app/mods/namedrop").exists());
+        }
+    }
+}

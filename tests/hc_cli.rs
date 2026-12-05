@@ -161,7 +161,7 @@ fn unbuilt_hc_commands_exit_unavailable_without_touching_hosts() {
     let socket = root.join("core.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    for command in ["bridge", "ensure", "install"] {
+    for command in ["bridge", "ensure"] {
         let output = binary::namedrop()
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
