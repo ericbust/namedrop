@@ -3,10 +3,14 @@ on:
   pull_request:
     paths:
       - 'integrations/herdr-app/**'
+      - 'src/agent_status_ui.rs'
+      - 'src/popup_chrome.rs'
       - '.github/workflows/herdr-app.yml'
   push:
     paths:
       - 'integrations/herdr-app/**'
+      - 'src/agent_status_ui.rs'
+      - 'src/popup_chrome.rs'
       - '.github/workflows/herdr-app.yml'
 permissions:
   contents: read

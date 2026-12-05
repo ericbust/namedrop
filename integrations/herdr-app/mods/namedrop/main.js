@@ -13,7 +13,6 @@ export default class Namedrop extends View {
     this.scope = null;
     this.error = null;
     if (checking()) return;
-    this.cx = cx;
     this.config = readTextFile(appHome() + "/mods/namedrop/config.json").then((text) => {
       const config = text === null ? {} : JSON.parse(text);
       if (config.namedrop !== undefined && (typeof config.namedrop !== "string" || !config.namedrop.startsWith("/"))) {
@@ -49,11 +48,14 @@ export default class Namedrop extends View {
         if (this.closed) return;
         const result = await exec(config.namedrop ?? "namedrop", ["hc", "action", name, "--terminal", terminal]);
         if (this.closed) return;
-        if (result.code !== 0) throw new Error(result.stderr || `Namedrop exited with status ${result.code}.`);
+        if (result.code !== 0) throw new Error(result.stderr?.trim() || `Namedrop ${name} failed`);
         this.signature = null;
         this.changed(cx);
       } catch (error) {
-        if (!this.closed) this.toast({ title: String(error.message ?? error), level: "error", action: { name: "mod.open", args: { name: "namedrop" } } }, cx);
+        if (!this.closed) {
+          const message = String(error.message ?? error).trim() || `Namedrop ${name} failed`;
+          this.toast({ title: message.length > 160 ? message.slice(0, 159) + "…" : message, level: "error" }, cx);
+        }
       }
     });
   }
@@ -71,13 +73,18 @@ export default class Namedrop extends View {
       this.generation++;
       this.records = [];
       this.notices.seen.clear();
+      this.notices.pending = [];
+      this.notices.overflow = 0;
+      this.notices.overflowLevel = null;
+      this.toastTimer?.cancel();
+      this.toastTimer = null;
       this.error = null;
       this.dirty = false;
       this.readTimer?.cancel();
       this.readTimer = null;
     }
     this.context = { endpoint, space, pane };
-    const signature = JSON.stringify([scope, pane, local.map((terminal) => [terminal.address, terminal.status, terminal.labels])]);
+    const signature = JSON.stringify([scope, local.map((terminal) => [terminal.address, terminal.status, terminal.labels])]);
     if (signature === this.signature) return;
     this.signature = signature;
     this.notices.observe(roster(local, this.records, space));
@@ -124,15 +131,20 @@ export default class Namedrop extends View {
   }
 
   flush(cx) {
-    if (this.closed) return;
-    const notice = this.notices.take(Date.now());
-    if (notice) notify(notice);
+    if (this.closed || this.toastTimer) return;
     const delay = this.notices.delay(Date.now());
-    if (delay !== null && !this.toastTimer) this.toastTimer = cx.timer.after(delay, (cx) => { this.toastTimer = null; this.flush(cx); });
+    if (delay === null) return;
+    this.toastTimer = cx.timer.after(delay, (cx) => {
+      this.toastTimer = null;
+      if (this.closed) return;
+      const notice = this.notices.take(Date.now());
+      if (notice) notify(notice);
+      this.flush(cx);
+    });
   }
 
-  render() {
-    if (this.cx) this.changed(this.cx);
+  render(cx) {
+    this.changed(cx);
     const t = theme();
     const rows = roster(terminals(), this.records, this.context?.space);
     return v_flex().id("namedrop").w_full().p(8).gap(4).text_color(t.foreground)
@@ -158,6 +170,5 @@ export default class Namedrop extends View {
     this.toastTimer?.cancel();
     this.notices.pending = [];
     this.notices.overflow = 0;
-    this.cx = null;
   }
 }

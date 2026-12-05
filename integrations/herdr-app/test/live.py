@@ -72,8 +72,10 @@ def main():
         keys_path.write_text(json.dumps(keys, indent=2))
         space = app("space.new", {"name": "Namedrop Lane B", "folder": str(ROOT / "work")})
         target = space["terminal"]
+        terminals_by_status = {}
         for index, status in enumerate(("working", "blocked", "done", "idle", "empty", "error", "unknown")):
             terminal = target if index == 0 else app("tab.new", {"space": space["space"], "name": status})["terminal"]
+            terminals_by_status[status] = terminal
             rpc.ok("terminal.label", {"terminal": terminal, "labels": {"namedrop.name": status, "namedrop.status": status, "namedrop.endpoint": endpoint}})
         layout_path = ROOT / "app-home/layouts/nd-live.json"
         if not layout_path.exists():
@@ -88,6 +90,19 @@ def main():
         app("pane.focus", {"terminal": target})
         time.sleep(1)
         command("--app", "shot", str(OUT / "roster.png"))
+        app("overlay.close", {"id": "toast"})
+        before_notice = json.loads(command("--app", "status").stdout)
+        if "toast" in before_notice.get("overlays", []):
+            raise AssertionError("toast overlay remained before the needs-you transition")
+        rpc.ok("terminal.label", {"terminal": terminals_by_status["idle"], "labels": {"namedrop.status": "blocked"}})
+        time.sleep(1)
+        command("--app", "shot", str(OUT / "needs-you-toast.png"))
+        notice_status = json.loads(command("--app", "status").stdout)
+        (OUT / "needs-you-status.json").write_text(json.dumps(notice_status, indent=2))
+        if notice_status.get("errors"):
+            raise AssertionError(notice_status["errors"])
+        if "toast" not in notice_status.get("overlays", []):
+            raise AssertionError("idle-to-blocked transition did not show a toast overlay")
         bindings = json.loads((mod / "keys.json").read_text())["global"]
         for name in bindings.values():
             app(name)
@@ -107,7 +122,7 @@ def main():
         (OUT / "status.json").write_text(json.dumps(status, indent=2))
         if status.get("errors"):
             raise AssertionError(status["errors"])
-        print("App commands reached the stub with the focused terminal. Inspect both saved screenshots. Physical shortcut dispatch still requires a keypress in the scratch window.")
+        print("App commands reached the stub with the focused terminal; idle-to-blocked showed a toast overlay. Inspect roster.png, needs-you-toast.png and error-toast.png. Physical shortcut dispatch still requires a keypress in the scratch window.")
     finally:
         try:
             if process is not None:

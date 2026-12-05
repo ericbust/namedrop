@@ -63,21 +63,45 @@ test("commands capture focus before config or exec awaits and reject remote or a
   assert.equal(h.notifications[0].title, "Focus a local terminal first.");
 });
 
-test("roster renders every status with theme colors and focuses row terminals", async () => {
-  const h = harness(); await h.settle();
-  const statuses = ["working", "blocked", "done", "idle", "empty", "error", null, "busy", "running", "ready", "attention", "none", "auth"];
-  h.terminals = statuses.map((status, i) => terminal(`t${i}`, `a${i}`, status));
-  h.terminals.push(terminal("other", "outside", "blocked", "sp2"), { ...terminal("dead", "finished"), state: "finished" }, terminal("remote/t1", "remote"));
-  h.terminals[0].labels["namedrop.status"] = "done";
-  const tree = h.render(); const text = textOf(tree);
-  for (const status of statuses.slice(1)) { const display = statusDisplay(status); assert.ok(text.includes(`${display.glyph} ${display.word}`), String(status)); }
-  assert.ok(!text.includes("outside") && !text.includes("finished") && !text.includes("remote"));
-  for (const [id, expectedColor] of [["t1", "blocked"], ["t2", "done"], ["t3", "idle"], ["t4", "muted"], ["t6", "unknown"]]) {
-    const statusText = find(tree, `namedrop-${id}`).items[0].items[1];
-    assert.equal(statusText.color, expectedColor);
+const expectedStatuses = [
+  ["working", "●", "working", "working"], ["busy", "●", "working", "working"], ["running", "●", "working", "working"],
+  ["blocked", "▲", "needs you", "blocked"], ["attention", "▲", "needs you", "blocked"],
+  ["done", "○", "Done", "done"], ["idle", "●", "idle", "idle"], ["ready", "●", "idle", "idle"],
+  ["empty", "○", "No agent", "muted"], ["none", "○", "No agent", "muted"],
+  ["error", "○", "Error", "blocked"], ["unknown", "○", "unknown", "unknown"],
+  ["auth_required-now", "○", "Auth required now", "unknown"],
+];
+
+test("status glyphs and words match Rust status_word followed by popup pills, with pinned theme tokens", () => {
+  for (const [input, glyph, word, color] of expectedStatuses) {
+    assert.deepEqual(statusDisplay(input), { glyph, word, color }, input);
+    assert.deepEqual(statusDisplay(`  ${input.toUpperCase()}  `), { glyph, word, color }, input);
   }
+  for (const value of [undefined, null, "", "  "]) {
+    assert.deepEqual(statusDisplay(value), { glyph: "○", word: "", color: "muted" });
+  }
+});
+
+test("roster renders literal Rust statuses, sorts aliases, and focuses row terminals", async () => {
+  const h = harness(); await h.settle();
+  h.terminals = expectedStatuses.map(([status], i) => terminal(`t${i}`, `a${String(i).padStart(2, "0")}`, status)).reverse();
+  h.terminals.push(terminal("absent", "shell", null), terminal("other", "outside", "blocked", "sp2"), { ...terminal("dead", "finished"), state: "finished" }, terminal("remote/t1", "remote"));
+  const tree = h.render(); const text = textOf(tree);
+  for (const [i, [, glyph, word, color]] of expectedStatuses.entries()) {
+    const row = find(tree, `namedrop-t${i}`);
+    assert.ok(textOf(row).includes(`${glyph} ${word}`));
+    assert.equal(row.items[0].items[1].color, color);
+  }
+  assert.ok(textOf(find(tree, "namedrop-absent")).includes("○ No agent"));
+  assert.equal(find(tree, "namedrop-absent").items[0].items[1].color, "muted");
+  assert.deepEqual(find(tree, "namedrop-roster").items.map((row) => row.nodeId), [
+    "namedrop-t0", "namedrop-t1", "namedrop-t2", "namedrop-t3", "namedrop-t4", "namedrop-t5", "namedrop-t6", "namedrop-t7", "namedrop-t8", "namedrop-t9", "namedrop-t10", "namedrop-t11", "namedrop-t12", "namedrop-absent",
+  ]);
+  assert.ok(!text.includes("outside") && !text.includes("finished") && !text.includes("remote"));
   find(tree, "namedrop-t2").handlers.click();
   assert.deepEqual(h.runs, [{ name: "pane.focus", args: { terminal: "t2" } }]);
+  h.terminals.find((item) => item.address === "t0").labels["namedrop.status"] = "blocked";
+  assert.ok(textOf(find(h.render(), "namedrop-t0")).includes("▲ needs you"));
 });
 
 test("title redraws and idle failures never turn into repeated roster reads", async () => {
@@ -99,9 +123,9 @@ test("missing endpoint keeps label rows and commands usable while config can sup
 
 test("unknown status labels cannot index inherited object properties", async () => {
   const h = harness(); await h.settle();
-  for (const status of ["constructor", "__proto__", "toString"]) {
+  for (const [status, word] of [["constructor", "Constructor"], ["__proto__", "Proto"], ["toString", "Tostring"]]) {
     h.terminals[0].labels["namedrop.status"] = status;
-    assert.ok(textOf(h.render()).includes(`? ${status.toLowerCase()}`));
+    assert.ok(textOf(h.render()).includes(`○ ${word}`));
   }
 });
 
@@ -146,7 +170,7 @@ test("moving into an empty space cancels a pending refresh without reading an in
 
 test("first observations seed history and newly blocked agents toast only once", async () => {
   const h = harness(); await h.settle();
-  h.terminals[0].status = "blocked"; h.render(); h.render();
+  h.terminals[0].status = "blocked"; h.render(); h.render(); await h.advance(h.now);
   assert.equal(h.notifications.length, 1);
   assert.equal(h.notifications[0].title, "@writer needs you");
   assert.deepEqual(h.notifications[0].action, { name: "agent.focus", args: { terminal: "t1b" } });
@@ -159,19 +183,19 @@ test("saved aliases seed notice history when the address list arrives", async ()
   delete h.terminals[0].labels["namedrop.name"];
   await h.settle(); h.render();
   assert.deepEqual(h.notifications, []);
-  h.terminals[0].status = "blocked"; h.render();
+  h.terminals[0].status = "blocked"; h.render(); await h.advance(h.now);
   assert.equal(h.notifications[0].title, "@saved needs you");
 });
 
 test("notifications are limited to one per second and queued bursts above three collapse", async () => {
   const h = harness(); await h.settle();
-  h.view.toast({ title: "first" }, h.cx);
+  h.view.toast({ title: "first" }, h.cx); await h.advance(h.now);
   for (let i = 1; i <= 5; i++) h.view.toast({ title: `next ${i}`, ...(i === 3 ? { level: "error" } : {}) }, h.cx);
   assert.equal(h.notifications.length, 1);
   await h.advance(999); assert.equal(h.notifications.length, 1);
   await h.advance(1000);
   assert.deepEqual(h.notifications.map((notice) => [notice.title, notice.at]), [["first", 0], ["5 more updates", 1000]]);
-  assert.deepEqual(h.notifications[1].action, { name: "mod.open", args: { name: "namedrop" } });
+  assert.equal(h.notifications[1].action, undefined);
   assert.equal(h.notifications[1].level, "error");
   await h.advance(60000); assert.equal(h.notifications.length, 2);
 });
@@ -179,12 +203,12 @@ test("notifications are limited to one per second and queued bursts above three 
 test("close cancels command receiver and timers, and suppresses late effects", async () => {
   const pending = deferred();
   const h = harness({ exec: async () => pending.promise }); await h.settle();
-  h.view.toast({ title: "first" }, h.cx); h.view.toast({ title: "pending" }, h.cx);
+  h.view.toast({ title: "first" }, h.cx); await h.advance(h.now); h.view.toast({ title: "pending" }, h.cx);
   h.view.close(h.cx); const redraws = h.redraws;
   pending.resolve(response()); await h.settle(); await h.advance(60000);
   assert.equal(h.redraws, redraws); assert.equal(h.notifications.length, 1);
   assert.equal(h.cancelled.length, 1);
-  assert.ok(h.timers.every((timer) => timer.cancelled));
+  assert.ok(h.timers.every((timer) => timer.cancelled || timer.fired));
 });
 
 test("app check performs no process calls and invalid config cannot execute", async () => {
@@ -205,4 +229,120 @@ test("all actions have palette entries and default keys avoid shipped app 0.1.20
   for (const [key, command] of Object.entries(keys.global)) { assert.ok(!occupied.has(key), `${key} collides`); assert.ok(mod.palette.some((entry) => entry.command === command)); }
   assert.equal(keys.global["alt-shift-s"], "namedrop.status");
   assert.equal(keys.global["alt-shift-i"], "namedrop.name");
+});
+
+
+test("error toasts never open another mod copy", async () => {
+  const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : { code: 1, stderr: "refused" } });
+  await h.settle(); await h.command("doctor");
+  assert.equal(h.notifications[0].action, undefined);
+});
+
+test("action error titles trim stderr, cap at 160 characters, and name the failed action for blank stderr", async () => {
+  for (const [stderr, title] of [["  refusal\n  ", "refusal"], ["x".repeat(200), "x".repeat(159) + "…"], [" \n\t", "Namedrop doctor failed"], ["", "Namedrop doctor failed"]]) {
+    const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : { code: 65, stderr } });
+    await h.settle(); await h.command("doctor");
+    assert.equal(h.notifications[0].title, title);
+  }
+});
+
+test("needs-you notification waits for a timer outside render", async () => {
+  const h = harness(); await h.settle();
+  h.terminals[0].labels["namedrop.status"] = "blocked";
+  assert.doesNotThrow(() => h.render());
+  assert.equal(h.notifications.length, 0);
+  await h.advance(0);
+  assert.equal(h.notifications[0].title, "@writer needs you");
+});
+
+test("render schedules work with its own context, never the init context", async () => {
+  const h = harness(); await h.settle();
+  h.now = 100;
+  h.contextUses.length = 0;
+  h.terminals[0].labels["namedrop.name"] = "renamed";
+  h.render();
+  assert.deepEqual(h.contextUses, ["render"]);
+});
+
+test("pane focus alone never triggers a roster refresh", async () => {
+  const h = harness(); h.terminals.push(terminal("t2", "second")); await h.settle();
+  h.now = 1000; h.focus.terminal = "t2"; h.render(); await h.settle();
+  assert.equal(h.calls.length, 1);
+  h.terminals[0].labels["namedrop.name"] = "renamed"; h.render(); await h.settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].args.at(-1), "t2");
+});
+
+test("needs-you toasts only observe the shown space and discard queued notices on a space change", async () => {
+  const h = harness();
+  h.terminals.push(terminal("t2", "other", "idle", "sp2")); await h.settle();
+  h.terminals[1].status = "blocked"; h.render(); await h.advance(0);
+  assert.deepEqual(h.notifications, []);
+  h.view.toast({ title: "first" }, h.cx); await h.advance(0);
+  h.terminals[0].status = "blocked"; h.render();
+  h.focus = { space: "sp2", terminal: "t2" }; h.render();
+  await h.advance(1000);
+  assert.deepEqual(h.notifications.map((notice) => notice.title), ["first"]);
+  h.terminals[1].status = "idle"; h.render();
+  h.terminals[1].status = "blocked"; h.render(); await h.advance(2000);
+  assert.equal(h.notifications.at(-1).title, "@other needs you");
+});
+
+test("closing before config resolves prevents an action exec", async () => {
+  const config = deferred(); const h = harness({ config: config.promise });
+  h.view.command("doctor", h.cx); await h.settle(); h.view.close(h.cx);
+  config.resolve(null); await h.settle();
+  assert.deepEqual(h.calls, []);
+});
+
+test("closing during an action exec prevents late success from changing refresh state", async () => {
+  const pending = deferred();
+  const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : pending.promise });
+  await h.settle(); h.view.command("doctor", h.cx); await h.settle();
+  const signature = h.view.signature; const redraws = h.redraws;
+  h.view.close(h.cx); pending.resolve({ code: 0 }); await h.settle();
+  assert.equal(h.view.signature, signature);
+  assert.equal(h.redraws, redraws); assert.deepEqual(h.notifications, []);
+});
+
+test("closing while waiting for a command prevents dispatch of a late command", async () => {
+  const h = harness(); await h.settle(); h.view.close(h.cx);
+  const spawned = h.spawned; await h.command("doctor");
+  assert.equal(h.spawned, spawned);
+});
+
+test("close cancels the pending roster read timer itself", async () => {
+  const h = harness(); await h.settle();
+  h.now = 100; h.terminals[0].labels["namedrop.name"] = "renamed"; h.render();
+  const timer = h.timers.find((timer) => !timer.cancelled && !timer.fired && timer.at === 500);
+  assert.ok(timer); h.view.close(h.cx);
+  assert.equal(timer.cancelled, true);
+});
+
+test("changing scopes cancels the old roster timer immediately", async () => {
+  const h = harness(); await h.settle();
+  h.now = 100; h.terminals[0].labels["namedrop.name"] = "renamed"; h.render();
+  const timer = h.timers.find((timer) => !timer.cancelled && !timer.fired && timer.at === 500);
+  assert.ok(timer); h.focus = { space: "empty", terminal: null }; h.render();
+  assert.equal(timer.cancelled, true);
+});
+
+
+test("absent status has no Rust word and named shell panes display no agent", () => {
+  for (const status of [undefined, null, "", "   "]) {
+    assert.equal(statusDisplay(status).word, "");
+    const shell = terminal("shell", "shell"); shell.status = status;
+    assert.deepEqual(roster([shell], [], "sp1")[0].status, { glyph: "○", word: "No agent", color: "muted" });
+  }
+});
+
+test("unknown Rust status words capitalize and replace underscores and hyphens with spaces", () => {
+  assert.deepEqual(statusDisplay(" WAITING_FOR-auth "), { glyph: "○", word: "Waiting for auth", color: "unknown" });
+});
+
+test("CI watches both Rust status sources on pull requests and pushes", () => {
+  const workflow = readFileSync(new URL("../../../.github/workflows/herdr-app.yml", import.meta.url), "utf8");
+  for (const source of ["src/agent_status_ui.rs", "src/popup_chrome.rs"]) {
+    assert.equal(workflow.split(`- '${source}'`).length - 1, 2, source);
+  }
 });

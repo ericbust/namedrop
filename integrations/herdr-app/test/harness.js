@@ -27,20 +27,23 @@ export const response = (rows = []) => ({ code: 0, stdout: JSON.stringify({ stat
 
 export function harness(options = {}) {
   const h = { now: 0, terminals: [terminal("t1b", "writer")], focus: { terminal: "t1b", space: "sp1" },
-    calls: [], notifications: [], runs: [], timers: [], errors: [], commands: [], cancelled: [], redraws: 0 };
-  const cx = {
+    calls: [], notifications: [], runs: [], timers: [], errors: [], commands: [], cancelled: [], redraws: 0, spawned: 0, contextUses: [] };
+  const context = (kind) => ({
     notify() { h.redraws++; }, stop_propagation() {},
     spawn(body) {
+      h.spawned++; h.contextUses.push(kind);
       const task = { cancel: () => h.cancelled.push(task) };
-      Promise.resolve().then(() => body(cx)).catch((error) => h.errors.push(error));
+      Promise.resolve().then(() => body(context("task"))).catch((error) => h.errors.push(error));
       return task;
     },
     timer: { after(delay, body) {
+      h.contextUses.push(kind);
       const timer = { at: h.now + delay, body, cancel: () => { timer.cancelled = true; } };
       h.timers.push(timer);
       return timer;
     } },
-  };
+  });
+  const cx = context("event");
   const api = {
     View: class {}, div: element, v_flex: element, h_flex: element, Button: { new: element },
     terminals: () => h.terminals, focused: () => h.focus, spaces: () => [{ id: h.focus?.space ?? "sp1", active: true }],
@@ -50,7 +53,10 @@ export function harness(options = {}) {
     appHome: () => "/scratch/app-home", readTextFile: async () => options.config === undefined ? null : options.config,
     checking: () => options.checking ?? false,
     nextCommand: () => new Promise((resolve) => h.commands.push(resolve)),
-    notify: (notice) => h.notifications.push({ ...notice, at: h.now }),
+    notify: (notice) => {
+      if (h.rendering) throw new Error("notify during render");
+      h.notifications.push({ ...notice, at: h.now });
+    },
     actions, addressRows, roster, Notices, Date: { now: () => h.now },
   };
   const source = readFileSync(new URL("../mods/namedrop/main.js", import.meta.url), "utf8")
@@ -58,7 +64,7 @@ export function harness(options = {}) {
   const Mod = new Function(...Object.keys(api), source)(...Object.values(api));
   h.view = new Mod();
   h.cx = cx;
-  h.view.init({}, cx);
+  h.view.init({}, context("init"));
   h.settle = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
     if (h.errors.length) throw h.errors[0];
@@ -67,13 +73,16 @@ export function harness(options = {}) {
     for (;;) {
       const timer = h.timers.filter((timer) => !timer.cancelled && !timer.fired && timer.at <= until).sort((a, b) => a.at - b.at)[0];
       if (!timer) break;
-      h.now = timer.at; timer.fired = true; timer.body(cx); await h.settle();
+      h.now = timer.at; timer.fired = true; timer.body(context("timer")); await h.settle();
     }
     h.now = until;
     await h.settle();
   };
-  h.command = async (name) => { h.commands.shift()(name); await h.settle(); };
-  h.render = () => h.view.render();
+  h.command = async (name) => { h.commands.shift()(name); await h.settle(); await h.advance(h.now); };
+  h.render = () => {
+    h.rendering = true;
+    try { return h.view.render(context("render")); } finally { h.rendering = false; }
+  };
   return h;
 }
 

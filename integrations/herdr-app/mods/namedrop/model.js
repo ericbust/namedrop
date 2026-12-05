@@ -3,14 +3,17 @@ export const actions = ["activate", "name", "manage", "doctor", "status", "tour"
 const statuses = new Map(Object.entries({
   working: ["●", "working", "working"], busy: ["●", "working", "working"], running: ["●", "working", "working"],
   blocked: ["▲", "needs you", "blocked"], attention: ["▲", "needs you", "blocked"],
-  done: ["✓", "done", "done"], idle: ["○", "idle", "idle"], ready: ["○", "idle", "idle"],
-  empty: ["○", "no agent", "muted"], none: ["○", "no agent", "muted"],
-  error: ["!", "error", "blocked"], unknown: ["?", "unknown", "unknown"],
+  done: ["○", "Done", "done"], idle: ["●", "idle", "idle"], ready: ["●", "idle", "idle"],
+  empty: ["○", "No agent", "muted"], none: ["○", "No agent", "muted"],
+  error: ["○", "Error", "blocked"], unknown: ["○", "unknown", "unknown"],
+  "": ["○", "", "muted"],
 }));
 
 export function statusDisplay(value) {
-  const status = String(value ?? "unknown").trim().toLowerCase();
-  const [glyph, word, color] = statuses.get(status) ?? ["?", status || "unknown", "unknown"];
+  const status = String(value ?? "").trim().toLowerCase();
+  const label = status.replace(/[_-]/g, " ").replace(/\s+/g, " ").trim();
+  const wordFallback = label ? label[0].toUpperCase() + label.slice(1) : "";
+  const [glyph, word, color] = statuses.get(status) ?? ["○", wordFallback, "unknown"];
   return { glyph, word, color };
 }
 
@@ -33,7 +36,7 @@ export function roster(terminals, records, space) {
       const alias = labels["namedrop.name"] || record?.alias;
       if (!alias) return [];
       const status = labels["namedrop.status"] || terminal.status || record?.agent_status;
-      return [{ terminal: terminal.address, alias: alias.replace(/^@/, ""), status: statusDisplay(status) }];
+      return [{ terminal: terminal.address, alias: alias.replace(/^@/, ""), status: statusDisplay(status?.trim() ? status : "empty") }];
     })
     .sort((a, b) => a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0);
 }
@@ -70,7 +73,7 @@ export class Notices {
   take(now) {
     if (now < this.last + 1000 || (!this.pending.length && !this.overflow)) return null;
     const notice = this.overflow ? {
-      title: `${this.overflow} more updates`, action: { name: "mod.open", args: { name: "namedrop" } },
+      title: `${this.overflow} more updates`,
       ...(this.overflowLevel ? { level: this.overflowLevel } : {}),
     } : this.pending.shift();
     this.overflow = 0;
