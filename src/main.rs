@@ -459,8 +459,7 @@ fn main() -> ExitCode {
             }
             Ok(report)
         })();
-        if result.is_err()
-            && let Some(state) = selected_state.as_deref()
+        if let Some(state) = selected_state.as_deref()
             && let Ok(Some(marker @ namedrop::Retirement::HerdrHandoff { .. })) =
                 namedrop::retirement(state)
         {

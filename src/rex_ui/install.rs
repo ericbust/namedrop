@@ -230,9 +230,15 @@ pub fn install(
             drop(lease);
             let result = (|| {
                 saved?;
-                let reload = rpc(&endpoint, "server.config_reload", None)?;
+                let rejection = if edit.is_some() {
+                    "Rex rejected the edit"
+                } else {
+                    "Rex rejected its configuration"
+                };
+                let reload = rpc(&endpoint, "server.config_reload", None)
+                    .map_err(|error| format!("{rejection}: {}", json!({"error": error})))?;
                 if crate::mux::rex::config_errors(&reload) {
-                    return Err(format!("Rex rejected its configuration: {reload}"));
+                    return Err(format!("{rejection}: {reload}"));
                 }
                 if installed_runtime::packages::hosts(home, state).hc {
                     let lease = installed_runtime::packages::install_package_guard(
@@ -258,9 +264,9 @@ pub fn install(
                     state,
                     edit,
                     &endpoint,
-                    &json!({"error": error}),
+                    &error,
                     false,
-                    !transaction.is_first(),
+                    !transaction.should_rollback(),
                 )?);
             }
             if let Some(edit) = &edit {
@@ -480,6 +486,11 @@ impl Edit {
             .and_then(|mut file| {
                 let written = file
                     .write_all(&after)
+                    .and_then(|_| {
+                        file.set_permissions(fs::Permissions::from_mode(
+                            mode.unwrap_or(0o600) & 0o777,
+                        ))
+                    })
                     .and_then(|_| file.sync_all())
                     .and_then(|_| fs::rename(&temporary, path));
                 let _ = fs::remove_file(&temporary);
@@ -543,12 +554,12 @@ fn restore(
     state: &Path,
     edit: Option<Edit>,
     endpoint: &Endpoint,
-    diagnostic: &Value,
+    diagnostic: &str,
     removing: bool,
     update_record: bool,
 ) -> Result<String, String> {
     let Some(edit) = edit else {
-        return Ok(format!("Rex rejected its configuration: {diagnostic}"));
+        return Ok(diagnostic.to_owned());
     };
     let lease = installed_runtime::packages::install_package_guard(
         Some(home),
@@ -576,12 +587,12 @@ fn restore(
             save(&lease, home, &record)?;
         }
         format!(
-            "Rex rejected the edit: {diagnostic}. Restored {} byte for byte.",
+            "{diagnostic}. Restored {} byte for byte.",
             edit.path.display()
         )
     } else {
         format!(
-            "Rex rejected the edit: {diagnostic}. {} changed meanwhile and was left alone; backup: {:?}.",
+            "{diagnostic}. {} changed meanwhile and was left alone; backup: {:?}.",
             edit.path.display(),
             edit.backup
         )
@@ -667,7 +678,15 @@ pub fn remove(
             && edit.is_some()
             && failed_before.is_none()
         {
-            return Err(restore(home, state, edit, &endpoint, &reload, true, true)?);
+            return Err(restore(
+                home,
+                state,
+                edit,
+                &endpoint,
+                &format!("Rex rejected the edit: {reload}"),
+                true,
+                true,
+            )?);
         }
     }
     if let Some(edit) = &edit {
@@ -743,6 +762,97 @@ fn planned_removal(mut record: Value) -> Result<Option<(Value, Vec<u8>)>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn config_edit_preserves_mode_under_restrictive_umask() {
+        const CHILD: &str = "NAMEDROP_TEST_REX_CONFIG_MODE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", "umask 077; exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "rex_ui::install::tests::config_edit_preserves_mode_under_restrictive_umask",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("nd-rex-config-mode-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let state = home.join("state");
+        let config = home.join("init.lua");
+        fs::write(&config, b"original\n").unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        let lease = installed_runtime::packages::install_package_guard(
+            Some(&home),
+            &state,
+            Writer::Command,
+        )
+        .unwrap();
+        Edit::apply(
+            &lease,
+            &config,
+            b"original\n",
+            b"changed\n".to_vec(),
+            Some(0o644),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&config).unwrap(), b"changed\n");
+        assert_eq!(
+            fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn record_save_error_keeps_its_message_with_only_an_actual_restore_note() {
+        let home = std::env::temp_dir().join(format!("nd-rex-save-error-{}", std::process::id()));
+        let state = home.join("state");
+        let record = crate::locator::rex_registration(&home);
+        fs::create_dir_all(&record).unwrap();
+        let config = home.join("init.lua");
+        fs::write(&config, b"original\n").unwrap();
+        let lease = installed_runtime::packages::install_package_guard(
+            Some(&home),
+            &state,
+            Writer::Command,
+        )
+        .unwrap();
+        let error = save(&lease, &home, &json!({"state": state})).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Could not read {}: {}",
+                record.display(),
+                fs::read(&record).unwrap_err()
+            )
+        );
+        let edit = Edit::apply(
+            &lease,
+            &config,
+            b"original\n",
+            b"changed\n".to_vec(),
+            Some(0o600),
+        )
+        .unwrap();
+        drop(lease);
+        let endpoint = Endpoint::parse(&format!("rex:{}", home.join("missing.sock").display()));
+        assert_eq!(
+            restore(&home, &state, None, &endpoint, &error, false, false).unwrap(),
+            error
+        );
+        assert_eq!(
+            restore(&home, &state, Some(edit), &endpoint, &error, false, false).unwrap(),
+            format!("{error}. Restored {} byte for byte.", config.display())
+        );
+        assert_eq!(fs::read(&config).unwrap(), b"original\n");
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn whole_lines_and_prior_ownership_decide_the_edit() {
         for bytes in [

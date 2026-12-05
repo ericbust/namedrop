@@ -339,3 +339,73 @@ fn hc_removal_accepts_an_alias_of_the_recorded_state() {
     assert!(!f.0.join("home/.config/namedrop/hc.json").exists());
     assert!(f.0.join("state/runtime/retired.json").exists());
 }
+
+#[test]
+fn first_hc_install_skips_unsafe_claude_settings_with_the_existing_notice() {
+    for shape in [
+        "file outside",
+        "directory outside",
+        "dangling file",
+        "dangling directory",
+        "link to directory",
+        "directory",
+    ] {
+        let f = Fixture::new();
+        let claude = f.0.join("home/account");
+        let outside = f.0.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("settings.json"), "{}\n").unwrap();
+        match shape {
+            "directory outside" => symlink(&outside, &claude).unwrap(),
+            "dangling directory" => symlink(f.0.join("home/missing"), &claude).unwrap(),
+            _ => fs::create_dir(&claude).unwrap(),
+        }
+        let settings = claude.join("settings.json");
+        match shape {
+            "file outside" => symlink(outside.join("settings.json"), &settings).unwrap(),
+            "dangling file" => symlink(f.0.join("home/missing.json"), &settings).unwrap(),
+            "link to directory" => symlink(&outside, &settings).unwrap(),
+            "directory" => fs::create_dir(&settings).unwrap(),
+            _ => {}
+        }
+        let link = if shape.contains("directory")
+            && shape != "link to directory"
+            && shape != "directory"
+        {
+            &claude
+        } else {
+            &settings
+        };
+        let original_link = fs::read_link(link).ok();
+        let output = bounded(
+            f.command(false)
+                .env("CLAUDE_CONFIG_DIR", &claude)
+                .args(["--input-json", "{\"confirmed\":true}"])
+                .spawn()
+                .unwrap(),
+        );
+        assert!(output.status.success(), "{shape}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("Namedrop skipped Claude Code permissions:"),
+            "{shape}: {stderr}"
+        );
+        assert!(
+            stderr.contains("Claude agents will be prompted until settings are fixed"),
+            "{shape}: {stderr}"
+        );
+        assert_eq!(fs::read_link(link).ok(), original_link, "{shape}");
+        assert_eq!(
+            fs::read_to_string(outside.join("settings.json")).unwrap(),
+            "{}\n"
+        );
+        assert!(!f.0.join("home/missing.json").exists());
+        assert!(!f.0.join("home/missing").exists());
+        if shape == "directory" {
+            assert_eq!(fs::read_dir(settings).unwrap().count(), 0);
+        }
+        assert!(f.0.join("home/.config/namedrop/hc.json").is_file());
+        assert!(f.0.join("app/mods/namedrop/main.js").is_file());
+        assert!(!f.0.join("state/claude-permissions.json").exists());
+    }
+}

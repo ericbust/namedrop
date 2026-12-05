@@ -1089,6 +1089,19 @@ def stage(root, runtime, incoming):
     return digest
 
 
+def mod_snapshot(path):
+    if path.is_symlink():
+        return ('link', os.readlink(path))
+    if not path.exists():
+        return None
+    mode = path.stat().st_mode
+    if path.is_file():
+        return ('file', mode, path.read_bytes())
+    require(path.is_dir(), f'Unexpected mod asset: {path}')
+    return ('directory', mode, tuple((entry.name, mod_snapshot(entry))
+                                    for entry in sorted(path.iterdir())))
+
+
 def activate(root, args, *, verify='activate'):
     state = Path(os.environ['HERDR_PLUGIN_STATE_DIR'])
     require(state.is_absolute() and state.is_dir(), ('Installation' if verify == 'install' else 'Activation') + ' needs an absolute, existing state directory.')
@@ -1104,6 +1117,7 @@ def activate(root, args, *, verify='activate'):
         installation = (HcInstall if app_install else Install)(root, state, built_executable(root))
         repair_hosts = set(installed_hosts(state)) | {install_host}
         os.environ['NAMEDROP_STATE_DIR'] = str(state)
+        os.environ.pop('NAMEDROP_REPAIR_TRANSACTION', None)
         args = ['--plugin-state', str(state), '--json', *(['hc', 'install'] if app_install else ['install']), '--input-json', '{"confirmed":true}', *args]
     runtime = state / 'runtime'
     retired = runtime / 'retired.json'
@@ -1179,7 +1193,7 @@ def activate(root, args, *, verify='activate'):
         try:
             with lock(runtime, 'packages.lock'):
                 write_owned(runtime / 'owner', 'standalone\n' if installation else 'herdr\n', 0o600)
-                if installation and 'hc' in repair_hosts:
+                if installation and install_host == 'hc':
                     HcInstall(root, state, built_executable(root)).prepare_mod()
             result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
             if result.returncode == 0:
@@ -1219,14 +1233,49 @@ def activate(root, args, *, verify='activate'):
                         command = [str(launcher), '--plugin-state', str(state), '--json',
                                    *(['hc', 'install'] if host == 'hc' else ['install']),
                                    '--input-json', '{"confirmed":true}']
-                        repaired = subprocess.run(command, capture_output=True, text=True)
-                        if repaired.returncode:
-                            result.returncode = repaired.returncode
-                            result.stderr += repaired.stderr
-                            result.stdout = repaired.stdout
-                            payload = None
-                            break
-                        policy.verify(json.loads(repaired.stdout))
+                        try:
+                            environment = dict(os.environ, NAMEDROP_REPAIR_TRANSACTION='1')
+                            with tempfile.TemporaryDirectory(prefix='.repair-', dir=runtime) as temporary:
+                                staged = runtime / 'herdr-app/namedrop'
+                                backup = Path(temporary) / 'mod'
+                                if host == 'hc':
+                                    record = json.loads((Path(os.environ['HOME']) / '.config/namedrop/hc.json').read_text())
+                                    module = Path(record['module'])
+                                    require(module.is_absolute() and module.parts[-2:] == ('mods', 'namedrop'),
+                                            'Invalid recorded Herdr app mod path.')
+                                    environment['HERDR_APP_HOME'] = str(module.parent.parent)
+                                postimage = None
+                                prepared = False
+                                try:
+                                    if host == 'hc':
+                                        with lock(runtime, 'packages.lock'):
+                                            require(not staged.parent.is_symlink() and not staged.is_symlink(),
+                                                    f'Unexpected mod directory: {staged}')
+                                            if staged.exists():
+                                                shutil.copytree(staged, backup, symlinks=True)
+                                            try:
+                                                policy.prepare_mod()
+                                            finally:
+                                                postimage = mod_snapshot(staged)
+                                                prepared = True
+                                    repaired = subprocess.run(command, capture_output=True, text=True, env=environment)
+                                    require(repaired.returncode == 0,
+                                            repaired.stderr.strip() or repaired.stdout.strip() or 'Repair did not complete.')
+                                    policy.verify(json.loads(repaired.stdout))
+                                except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
+                                    if host == 'hc' and prepared:
+                                        with lock(runtime, 'packages.lock'):
+                                            if mod_snapshot(staged) == postimage:
+                                                if staged.exists():
+                                                    shutil.rmtree(staged)
+                                                if backup.exists():
+                                                    shutil.copytree(backup, staged, symlinks=True)
+                                    raise
+                        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError) as error:
+                            name = 'Herdr app' if host == 'hc' else 'Rex'
+                            print(f'Warning: {name} repair did not complete: {error} '
+                                  f'Run sh scripts/install.sh --host {host} to repair it. '
+                                  'The requested installation and new runtime remain installed.', file=sys.stderr)
                 migration = json.loads((runtime/'legacy-sessions.json').read_text())
                 if result.returncode == 0 and (not migration['packages_ready'] or not migration['codex_ready']):
                     # Freeze Codex's cutoff only after its enabled host cache is

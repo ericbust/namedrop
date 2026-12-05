@@ -271,7 +271,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 251, "source": "Installing the Rex module and agent packages with Herdr's runtime…"}
+        {"file": "scripts/install.sh", "line": 253, "source": "Installing the Rex module and agent packages with Herdr's runtime…"}
       ],
       "reason": "install.sh adopts Herdr's runtime. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -497,7 +497,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 239, "source": "Existing Herdr app support in this state directory will also be repaired."}
+        {"file": "scripts/install.sh", "line": 241, "source": "Existing Herdr app support in this state directory will also be repaired."}
       ],
       "reason": "The no-host installer reports that both recorded standalone integrations will be repaired with one confirmation."
     },
@@ -508,9 +508,53 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "tests/install_script.py", "line": 80, "source": "Herdr app installation stopped: simulated unwritable app home"}
+        {"file": "tests/install_script.py", "line": 83, "source": "Herdr app installation stopped: simulated unwritable app home"}
       ],
       "reason": "The dual-host repair fixture makes the app integration fail during a Rex-requested upgrade. The error must name the Herdr app. This exact simulated error is intentional in the shared-home corpus."
+    },
+    {
+      "kind": "shared-home",
+      "text": "Warning: Herdr app repair did not complete:",
+      "surfaces": [
+        "install.sh"
+      ],
+      "sources": [
+        {"file": "scripts/runtime.py", "line": 1275, "source": "Herdr app"}
+      ],
+      "reason": "A Rex-requested install reports a failed secondary Herdr app repair while retaining the requested install and new runtime."
+    },
+    {
+      "kind": "shared-home",
+      "text": "Namedrop Herdr app install (beta)\nState directory: <path>\nLauncher: <path>\nMod: <path>\nKeys: <path>",
+      "surfaces": [
+        "install.sh"
+      ],
+      "sources": [
+        {"file": "scripts/hc_install.py", "line": 27, "source": "Namedrop Herdr app install (beta)\nState directory: {state}\nLauncher: {state}/runtime/namedrop\nMod: {app}/mods/namedrop\nKeys: {app}/keys.json"}
+      ],
+      "reason": "The installer corpus now exercises explicit hc installation on a machine that also installs Rex. This preview and completion correctly name the requested app."
+    },
+    {
+      "kind": "shared-home",
+      "text": "Namedrop is installed for Herdr app. Dock the Namedrop mod, run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.",
+      "surfaces": [
+        "install.sh"
+      ],
+      "sources": [
+        {"file": "scripts/hc_install.py", "line": 49, "source": "Namedrop is installed for Herdr app. Dock the Namedrop mod, run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md."}
+      ],
+      "reason": "The installer corpus now exercises explicit hc installation on a machine that also installs Rex. This preview and completion correctly name the requested app."
+    },
+    {
+      "kind": "shared-home",
+      "text": "Unexpected mod asset: <path> Run sh scripts/install.sh --host hc to repair it. The requested installation and new runtime remain installed.",
+      "surfaces": [
+        "install.sh"
+      ],
+      "sources": [
+        {"file": "scripts/runtime_install.py", "line": 324, "source": "Unexpected mod asset: {entry}"}
+      ],
+      "reason": "The failed secondary app staging fixture reports the exact technical asset path, which includes herdr-app, while preserving the requested Rex install."
     }
   ],
   "unprinted": [
@@ -612,8 +656,8 @@
         [832, "plugin"],
         [842, "Installing the Namedrop Codex plugin…"],
         [853, "Codex installation finished but its installed plugin cache could not be verified."],
-        [1107, "--plugin-state"],
-        [1219, "--plugin-state"]
+        [1121, "--plugin-state"],
+        [1233, "--plugin-state"]
       ]
     },
     {
@@ -637,8 +681,8 @@
       "file": "scripts/runtime.py",
       "reason": "run.sh's argv form; install.sh always passes the explicit --state-dir form.",
       "literals": [
-        [1290, "--herdr-pane"],
-        [1291, "Expected activate or --herdr-pane after ROOT; explicit calls need --state-dir DIR --verify activate|install."]
+        [1339, "--herdr-pane"],
+        [1340, "Expected activate or --herdr-pane after ROOT; explicit calls need --state-dir DIR --verify activate|install."]
       ]
     },
     {
@@ -649,7 +693,7 @@
         [896, "herdr_handoff"],
         [990, "herdr_handoff"],
         [1053, "herdr_handoff"],
-        [1181, "herdr\n"]
+        [1195, "herdr\n"]
       ]
     },
     {
@@ -661,9 +705,10 @@
         [454, "HERDR_PLUGIN_STATE_DIR"],
         [454, "HERDR_SOCKET_PATH"],
         [454, "HERDR_WORKSPACE_ID"],
-        [1093, "HERDR_PLUGIN_STATE_DIR"],
-        [1194, "HERDR_WORKSPACE_ID"],
-        [1287, "HERDR_PLUGIN_STATE_DIR"]
+        [1106, "HERDR_PLUGIN_STATE_DIR"],
+        [1208, "HERDR_WORKSPACE_ID"],
+        [1336, "HERDR_PLUGIN_STATE_DIR"],
+        [1246, "HERDR_APP_HOME"]
       ]
     },
     {
@@ -1077,11 +1122,11 @@
       "file": "src/main.rs",
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
-        [1545, "HERDR_PLUGIN_EVENT_JSON"],
-        [1559, "HERDR_PLUGIN_EVENT"],
-        [1560, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [1967, "HERDR_PLUGIN_EVENT_JSON"],
-        [1968, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1544, "HERDR_PLUGIN_EVENT_JSON"],
+        [1558, "HERDR_PLUGIN_EVENT"],
+        [1559, "HERDR_PLUGIN_EVENT is required for an event hook"],
+        [1966, "HERDR_PLUGIN_EVENT_JSON"],
+        [1967, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1089,7 +1134,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1808, "PLUGIN_ROOT"]
+        [1807, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1097,7 +1142,7 @@
       "file": "src/main.rs",
       "reason": "An internal invariant that no input reaches.",
       "literals": [
-        [1652, "a Herdr home has a location"]
+        [1651, "a Herdr home has a location"]
       ]
     },
     {
@@ -1105,7 +1150,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1904, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1903, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1792,10 +1837,8 @@
         [13, "herdr-app"],
         [14, "HERDR_APP_HOME must be absolute."],
         [26, "integrations/herdr-app/mods/namedrop/main.js"],
-        [27, "Namedrop Herdr app install (beta)\nState directory: {state}\nLauncher: {state}/runtime/namedrop\nMod: {app}/mods/namedrop\nKeys: {app}/keys.json"],
-        [30, "Install Namedrop for Herdr app? [y/N] "],
-        [47, "Namedrop is installed for Herdr app. Dock the Namedrop mod, run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md."],
-        [56, "Herdr app installation stopped: {error}"]
+        [32, "Install Namedrop for Herdr app? [y/N] "],
+        [58, "Herdr app installation stopped: {error}"]
       ]
     },
     {
@@ -1839,7 +1882,7 @@
       "file": "src/main.rs",
       "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
       "literals": [
-        [1365, "Herdr app core changed while resolving the action target"]
+        [1364, "Herdr app core changed while resolving the action target"]
       ]
     },
     {
@@ -1982,7 +2025,7 @@
       "file": "src/rex_ui/install.rs",
       "reason": "Removing Rex with the app still installed reports the surviving host.",
       "literals": [
-        [710, "Removed only the Rex configuration. Namedrop remains installed for the Herdr app."]
+        [729, "Removed only the Rex configuration. Namedrop remains installed for the Herdr app."]
       ]
     },
     {
@@ -2028,6 +2071,15 @@
       "literals": [
         [1052, "the Herdr app"],
         [1054, "the Herdr app"]
+      ]
+    },
+    {
+      "kind": "hc-install-doctor",
+      "file": "scripts/runtime.py",
+      "reason": "Secondary app repair uses its recorded mod home; technical staging path and refusal of an invalid recorded path.",
+      "literals": [
+        [1239, "herdr-app/namedrop"],
+        [1245, "Invalid recorded Herdr app mod path."]
       ]
     }
   ],

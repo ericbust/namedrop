@@ -235,7 +235,9 @@ try:
     show_targets(plan['targets'])
     if decision == 'adopt':
         print("Herdr keeps its runtime and updates it. This archive publishes no runtime.")
-    if 'hc' in sys.argv[3].split():
+    sys.path.insert(0, str(root / 'scripts'))
+    from runtime_install import installed_hosts
+    if decision != 'adopt' and 'hc' in installed_hosts(state):
         print('Existing Herdr app support in this state directory will also be repaired.')
     if yes != 'yes':
         print('Install Namedrop for Rex? [y/N] ', end='', flush=True)

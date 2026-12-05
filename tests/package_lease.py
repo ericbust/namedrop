@@ -14,8 +14,10 @@ import threading
 import time
 
 repo=Path(__file__).resolve().parents[1]
-binary=Path(sys.argv[1]).resolve()
+binary=Path(sys.argv[1] if len(sys.argv)>1 else repo/'target/debug/namedrop').resolve()
+TRANSACTION_CASES=['hc activation lease denied','hc activation lease held','hc activation lease admitted','hc activation lease rollback']
 WRITERS={
+    'src/install/transaction.rs::write':TRANSACTION_CASES,
     'src/install.rs::remove_all':['tests/rex_installer.py --remove'],
     'src/install/command.rs::remove_shell_command':['tests/rex_installer.py --remove'],
     'src/rex_ui/install.rs::apply':['tests/rex_installer.py install/remove'],
@@ -189,6 +191,58 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
         def ok(p,*context):
             assert p.returncode==0 and 'ND-INSTALL-002' not in p.stdout+p.stderr,(context,p.returncode,p.stdout,p.stderr)
             return p
+
+        # Both installers pass install_package_guard(Writer::Activation) to
+        # Transaction::write. Exercise that lease through a first hc install,
+        # including its reacquired rollback lease, without contacting a host.
+        import shutil
+        assets=state/'runtime/herdr-app/namedrop'
+        shutil.copytree(repo/'integrations/herdr-app/mods/namedrop',assets)
+        app=root/'transaction-app';app.mkdir()
+        hc_args=['hc','install','--json','--input-json','{"confirmed":true}']
+        hc_env={'HERDR_APP_HOME':str(app),'NAMEDROP_STATE_DIR':str(state)}
+        covered=set()
+        denied=root/'transaction-denied'
+        locator=denied/'.config/namedrop/state-directory';locator.parent.mkdir(parents=True)
+        locator.write_text(str(old)+'\n')
+        before=snapshot(denied)
+        p=run(denied,state,hc_args,hc_env)
+        assert p.returncode!=0 and 'ND-INSTALL-002' in p.stdout+p.stderr,(p.stdout,p.stderr)
+        assert snapshot(denied)==before and not (app/'mods/namedrop').exists()
+        covered.add('hc activation lease denied')
+        admitted=root/'transaction-admitted';admitted.mkdir()
+        held=open(state/'runtime/packages.lock','a+')
+        fcntl.flock(held,fcntl.LOCK_EX)
+        e=env(admitted,state);e.update(hc_env)
+        child=subprocess.Popen([str(state/'runtime/namedrop'),*hc_args],cwd=root/'repo',env=e,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            time.sleep(.3)
+            assert child.poll() is None,'transaction did not wait for its package lease'
+            assert not (admitted/'.config/namedrop/hc.json').exists()
+            assert not (app/'mods/namedrop').exists()
+            covered.add('hc activation lease held')
+        finally:
+            held.close()
+        stdout,stderr=child.communicate(timeout=30)
+        assert child.returncode==0,(stdout,stderr)
+        assert (admitted/'.config/namedrop/hc.json').is_file()
+        assert (app/'mods/namedrop/main.js').is_file()
+        assert (admitted/'.claude/settings.json').is_file()
+        covered.add('hc activation lease admitted')
+        failed=root/'transaction-rollback';failed.mkdir()
+        (failed/'.codex/config.toml').mkdir(parents=True)
+        rollback_app=root/'rollback-app';rollback_app.mkdir()
+        keys=rollback_app/'keys.json';keys.write_text('{"global":{"ctrl-k":"personal"}}\n')
+        original_keys=keys.read_bytes()
+        p=run(failed,state,hc_args,{**hc_env,'HERDR_APP_HOME':str(rollback_app)})
+        assert p.returncode!=0,(p.stdout,p.stderr)
+        assert not (failed/'.config/namedrop/hc.json').exists()
+        assert not (rollback_app/'mods/namedrop').exists()
+        assert keys.read_bytes()==original_keys
+        assert (failed/'.codex/config.toml').is_dir()
+        covered.add('hc activation lease rollback')
+        assert covered==set(WRITERS['src/install/transaction.rs::write']),covered
+        print('transaction activation lease denied, held, admitted and rollback verified',flush=True)
 
         # Two Herdr states in one HOME: the second takes the record and the packages, as before the lease.
         two=root/'two-herdr';legacy=installed('herdr-legacy',None)

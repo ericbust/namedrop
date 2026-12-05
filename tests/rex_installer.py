@@ -76,10 +76,31 @@ with tempfile.TemporaryDirectory(prefix='nd-u7-protocol-',dir='/tmp') as folder:
             if scenario in ['before','after']:assert config.read_bytes()==before
             if scenario=='person-change':assert config.read_text()=='-- edited by person\n' and list(config.parent.glob('*.bak'))
         finally:server.close()
-    for field in ['module','launcher','state']:
-        place,config,server=case('wrong-'+field)
+    for edited in [False, True]:
+        place,config,server=case('reload-wording-'+str(edited))
         try:
-            server.wrong=field;p=run(place,server,ok=False);assert b'not confirmed' in p.stdout and b'/another/install' in p.stdout;assert config.read_text()=='-- personal config\n'
+            server.fail_at=2
+            p=run(place,server,*([] if edited else ['--print-config']),ok=False)
+            diagnostic='{"diagnostics":[{"message":"fixture diagnostic","severity":"error"}],"generation":2}'
+            expected=('Rex rejected the edit: ' if edited else 'Rex rejected its configuration: ')+diagnostic
+            if edited:expected+=f'. Restored {config} byte for byte.'
+            assert json.loads(p.stdout)['error']['message']==expected,p.stdout
+        finally:server.close()
+    for field,edited in [(field,edited) for field in ['module','launcher','state'] for edited in [False,True]]:
+        original=b'-- personal config\n' if edited else (LINE+'\n-- personal config\n').encode()
+        place,config,server=case('wrong-'+field+str(edited),original)
+        try:
+            server.wrong=field;p=run(place,server,ok=False)
+            report={'confirmed':False,'module':str(config.parent/'namedrop.lua'),'launcher':str(BINARY),'state':str(place/'state'),'line':'inserted' if edited else 'present',
+                    'config':{'path':str(config),'exists':True},'actions_complete':True,'diagnostics':[],'error':None,
+                    'env':dict.fromkeys(['HOME','XDG_CONFIG_HOME','XDG_STATE_HOME','XDG_RUNTIME_DIR','REX_SERVER']),
+                    'keys':[{'key':'alt+shift+cmd+'+key,'action':'namedrop_'+action,'status':'not_bound','source':None,'effective_action':None}
+                            for key,action in [('i','name'),('m','manage'),('h','doctor'),('s','status'),('o','tour')]]}
+            report['about']={k:report[k] for k in ['module','launcher','state']};report['about']['module']='@'+report['module'];report['about'][field]='/another/install'
+            expected="Namedrop's module is not confirmed: "+json.dumps(report,sort_keys=True,separators=(',',':'))
+            if edited:expected+=f'. Restored {config} byte for byte.'
+            assert json.loads(p.stdout)['error']['message']==expected,p.stdout
+            assert config.read_bytes()==original
             assert not (place/'home/.config/namedrop/rex.json').exists()
             assert not (config.parent/'namedrop.lua').exists()
             assert not (place/'home/.agents/skills/namedrop').exists()
@@ -87,6 +108,38 @@ with tempfile.TemporaryDirectory(prefix='nd-u7-protocol-',dir='/tmp') as folder:
             server.wrong=None
             run(place,server)
             assert (place/'home/.config/namedrop/rex.json').exists()
+        finally:server.close()
+    for shape in ['file-outside','directory-outside','dangling','dangling-directory','link-directory','directory']:
+        place,config,server=case('permissions-'+shape)
+        try:
+            claude=place/'home/.claude';claude.mkdir()
+            settings=claude/'settings.json';outside=place/'outside';outside.mkdir()
+            outside_settings=outside/'settings.json';outside_settings.write_text('{}\n')
+            if shape=='file-outside':settings.symlink_to(outside_settings)
+            elif shape=='directory-outside':
+                account=place/'home/account';account.symlink_to(outside)
+                settings=account/'settings.json'
+            elif shape=='dangling-directory':
+                account=place/'home/account';account.symlink_to(place/'home/missing-account')
+                settings=account/'settings.json'
+            elif shape=='dangling':settings.symlink_to(claude/'missing.json')
+            elif shape=='link-directory':settings.symlink_to(claude/'a-directory');(claude/'a-directory').mkdir()
+            else:settings.mkdir()
+            env={'HOME':str(place/'home'),'PATH':'/usr/bin:/bin','NAMEDROP_STATE_DIR':str(place/'state'),
+                 'REX_SERVER':'unix://'+str(server.socket),'SHELL':'/bin/none','CLAUDE_CONFIG_DIR':str(settings.parent)}
+            before_link=os.readlink(settings) if settings.is_symlink() else None
+            p=subprocess.run([str(BINARY),'--json','install','--input-json','{"confirmed":true}'],env=env,input=b'',capture_output=True,timeout=30)
+            assert p.returncode==0,(shape,p.stdout,p.stderr)
+            assert b'Namedrop skipped Claude Code permissions:' in p.stderr,(shape,p.stderr)
+            assert (place/'home/.config/namedrop/rex.json').is_file()
+            assert outside_settings.read_text()=='{}\n'
+            if before_link is not None:assert settings.is_symlink() and os.readlink(settings)==before_link
+            if shape=='directory-outside':assert account.is_symlink() and os.readlink(account)==str(outside)
+            if shape=='dangling-directory':
+                assert account.is_symlink() and os.readlink(account)==str(place/'home/missing-account')
+                assert not (place/'home/missing-account').exists()
+            if shape=='dangling':assert not (claude/'missing.json').exists()
+            if shape in ['directory','link-directory']:assert list(settings.iterdir())==[]
         finally:server.close()
     def backups(config):return sorted(config.parent.glob(config.name+'.namedrop-*.bak'))
     # The lease refuses before the baseline: a standalone runtime under a

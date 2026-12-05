@@ -22,7 +22,29 @@
         (const void *)(unsigned long)&replacement,                             \
         (const void *)(unsigned long)&replacee};
 
+/* Pause just before releasing the final shared command gate. This exposes
+ * the window after helper cleanup and before the removal result is printed. */
+static int shared_gate = -1;
+
+static int paused_close(int fd) {
+    const char *pause = getenv("ND_TEST_PAUSE_SHARED_CLOSE");
+    if (fd == shared_gate && pause != NULL) {
+        shared_gate = -1;
+        char arrived[MAXPATHLEN + 16];
+        snprintf(arrived, sizeof arrived, "%s.arrived", pause);
+        int marker = open(arrived, O_CREAT | O_WRONLY, 0600);
+        if (marker >= 0) close(marker);
+        while (access(pause, F_OK) == 0) usleep(10000);
+    }
+    return close(fd);
+}
+
 static int paused_flock(int fd, int operation) {
+    if (operation == LOCK_SH && getenv("ND_TEST_PAUSE_SHARED_CLOSE") != NULL) {
+        char path[MAXPATHLEN];
+        if (fcntl(fd, F_GETPATH, path) == 0 && strstr(path, "/runtime/commands.lock") != NULL)
+            shared_gate = fd;
+    }
     const char *spec = getenv("ND_TEST_PAUSE");
     if (spec != NULL && (operation & LOCK_NB) == 0) {
         char copy[MAXPATHLEN * 2];
@@ -56,3 +78,4 @@ static int paused_flock(int fd, int operation) {
 }
 
 DYLD_INTERPOSE(paused_flock, flock)
+DYLD_INTERPOSE(paused_close, close)

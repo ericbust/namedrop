@@ -20,12 +20,14 @@ def main(root, yes):
         if recorded.is_absolute() and (recorded / 'runtime/namedrop').is_file():
             state = recorded
     require(state.is_absolute(), 'Namedrop install needs an absolute state directory.')
-    from runtime_install import HcInstall
+    from runtime_install import HcInstall, installed_hosts
     policy = HcInstall(root, state, None)
     policy.check_owner()
     require((root / 'integrations/herdr-app/mods/namedrop/main.js').is_file(), 'The release is missing the Namedrop mod.')
     print(f'Namedrop Herdr app install (beta)\nState directory: {state}\nLauncher: {state}/runtime/namedrop\nMod: {app}/mods/namedrop\nKeys: {app}/keys.json')
-    print('Installs shared Claude Code and Codex hooks. Existing key bindings and Rex configuration are preserved.')
+    print('Installs shared Claude Code and Codex hooks. Existing personal key bindings are preserved.')
+    if 'rex' in installed_hosts(state):
+        print('Existing Rex support in this state directory will also be repaired.')
     if not yes:
         print('Install Namedrop for Herdr app? [y/N] ', end='', flush=True)
         if sys.stdin.readline().strip().lower() not in ('y', 'yes'):

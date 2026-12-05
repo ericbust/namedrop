@@ -41,7 +41,6 @@ impl Contents {
     }
 
     fn restore(&self, path: &Path) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         let current = Self::read(path)?;
         if self == &current {
             return Ok(());
@@ -62,16 +61,38 @@ impl Contents {
             }
             return Ok(());
         }
+        if let Self::File(bytes, mode) = self {
+            use std::{
+                io::Write,
+                os::unix::fs::{OpenOptionsExt, PermissionsExt},
+            };
+            fs::create_dir_all(path.parent().unwrap())?;
+            let staged = super::staging_path(path).map_err(io::Error::other)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(*mode)
+                .open(&staged)?;
+            let result = (|| {
+                file.write_all(bytes)?;
+                file.set_permissions(fs::Permissions::from_mode(*mode))?;
+                file.sync_all()?;
+                if matches!(current, Self::Directory(_)) {
+                    remove(path)?;
+                }
+                fs::rename(&staged, path)?;
+                fs::File::open(path.parent().unwrap())?.sync_all()
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            return result;
+        }
         remove(path)?;
         match self {
             Self::Missing => Ok(()),
-            Self::File(bytes, mode) => {
-                fs::create_dir_all(path.parent().unwrap())?;
-                fs::write(path, bytes)?;
-                fs::set_permissions(path, fs::Permissions::from_mode(*mode))
-            }
             Self::Link(target) => std::os::unix::fs::symlink(target, path),
-            Self::Directory(_) => unreachable!(),
+            Self::Directory(_) | Self::File(_, _) => unreachable!(),
         }
     }
 }
@@ -96,6 +117,7 @@ pub(crate) struct Transaction {
     before: Option<Vec<Contents>>,
     after: Option<Vec<Contents>>,
     started: bool,
+    repair: bool,
     permission_targets: Vec<PathBuf>,
 }
 
@@ -109,7 +131,7 @@ impl Transaction {
             .collect()
     }
 
-    pub(crate) fn is_first(&self) -> bool {
+    pub(crate) fn should_rollback(&self) -> bool {
         self.before.is_some()
     }
 
@@ -121,10 +143,18 @@ impl Transaction {
         lease.require_write()?;
         if !self.started {
             self.started = true;
-            if !self.record.exists() {
-                let settings = super::claude_permissions::target(&self.settings, &self.home)?;
-                self.permission_targets.push(settings.clone());
-                self.targets.push(settings);
+            if !self.record.exists() || self.repair {
+                // Unsafe permission paths are skipped by the installer with its
+                // existing notice. They must not prevent other packages installing.
+                match super::claude_permissions::target(&self.settings, &self.home) {
+                    Ok(settings) if !settings.is_dir() => {
+                        self.permission_targets.push(settings.clone());
+                        self.targets.push(settings);
+                    }
+                    _ => self
+                        .targets
+                        .retain(|path| *path != self.settings.join("settings.json")),
+                }
                 self.targets.sort();
                 self.targets.dedup();
                 self.before = Some(self.snapshot()?);
@@ -183,7 +213,7 @@ impl Transaction {
     }
 }
 
-/// Existing registrations keep the repair path and converge on retry.
+/// Explicit repairs converge on retry; secondary repairs also roll back on failure.
 pub(crate) fn first<T>(
     home: &Path,
     state: &Path,
@@ -219,6 +249,7 @@ pub(crate) fn first<T>(
         before: None,
         after: None,
         started: false,
+        repair: std::env::var_os("NAMEDROP_REPAIR_TRANSACTION").is_some_and(|value| value == "1"),
         permission_targets: vec![
             config.claude(home).join("settings.json"),
             state.join("claude-permissions.json"),
@@ -226,7 +257,7 @@ pub(crate) fn first<T>(
     };
     let result = install(&mut transaction);
     if let Err(error) = &result
-        && transaction.is_first()
+        && transaction.should_rollback()
     {
         let rollback = (|| {
             let lease = crate::installed_runtime::packages::install_package_guard(
@@ -238,9 +269,12 @@ pub(crate) fn first<T>(
             transaction.rollback()
         })();
         if let Err(rollback) = rollback {
-            return Err(format!(
-                "{error}; first-install rollback failed: {rollback}"
-            ));
+            let context = if transaction.repair {
+                "secondary-repair"
+            } else {
+                "first-install"
+            };
+            return Err(format!("{error}; {context} rollback failed: {rollback}"));
         }
     }
     result
@@ -260,6 +294,94 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn restoring_regular_files_replaces_the_inode_and_preserves_mode() {
+        use std::{io::Read, os::unix::fs::PermissionsExt};
+        if std::env::var_os("NAMEDROP_TEST_ATOMIC_RESTORE").is_none() {
+            let output = std::process::Command::new("/bin/sh")
+                .env_clear()
+                .env("NAMEDROP_TEST_ATOMIC_RESTORE", "1")
+                .args(["-c", "umask 077; exec \"$1\" --exact install::transaction::tests::restoring_regular_files_replaces_the_inode_and_preserves_mode --nocapture", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let home = root();
+        let path = home.join("collision");
+        fs::write(&path, "keep current").unwrap();
+        let staged = home.join(format!(".collision.{}-1.staged", std::process::id()));
+        fs::write(&staged, "another writer").unwrap();
+        assert!(
+            Contents::File(b"original".to_vec(), 0o640)
+                .restore(&path)
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep current");
+        assert_eq!(fs::read_to_string(&staged).unwrap(), "another writer");
+        fs::remove_file(path).unwrap();
+        fs::remove_file(staged).unwrap();
+        for name in [".zshrc", "settings.json", "config.toml"] {
+            let path = home.join(name);
+            fs::write(&path, "original").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+            let before = Contents::read(&path).unwrap();
+            fs::write(&path, "attempt").unwrap();
+            let mut reader = fs::File::open(&path).unwrap();
+            before.restore(&path).unwrap();
+            let mut old_inode = String::new();
+            reader.read_to_string(&mut old_inode).unwrap();
+            assert_eq!(old_inode, "attempt", "a reader must retain the old inode");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o640
+            );
+        }
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 3);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn secondary_repair_restores_existing_registration_and_files() {
+        if std::env::var_os("NAMEDROP_TEST_SECONDARY_REPAIR").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env_clear()
+                .env("NAMEDROP_TEST_SECONDARY_REPAIR", "1")
+                .env("NAMEDROP_REPAIR_TRANSACTION", "1")
+                .args(["--exact", "install::transaction::tests::secondary_repair_restores_existing_registration_and_files", "--nocapture"])
+                .output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let home = root();
+        let record = home.join("membership.json");
+        let module = home.join("module");
+        fs::write(&record, "original registration").unwrap();
+        fs::write(&module, "original module").unwrap();
+        let result: Result<(), String> = first(
+            &home,
+            &home.join("state"),
+            AgentConfigDirectories::default(),
+            &record,
+            vec![module.clone()],
+            |tx| {
+                tx.write(&crate::installed_runtime::test_package_lease(), || {
+                    fs::write(&record, "attempt registration").unwrap();
+                    fs::write(&module, "attempt module").unwrap();
+                    Err("secondary repair failed".into())
+                })
+            },
+        );
+        assert_eq!(result.unwrap_err(), "secondary repair failed");
+        assert_eq!(
+            fs::read_to_string(&record).unwrap(),
+            "original registration"
+        );
+        assert_eq!(fs::read_to_string(&module).unwrap(), "original module");
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -88,10 +88,32 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             rex_module = config.with_name('namedrop.lua')
             rex_bytes = rex_module.read_bytes()
             rex_module.write_bytes(rex_bytes + b'\n-- stale managed copy\n')
+            rex_record = place / 'home/.config/namedrop/rex.json'
+            before_rex = rex_record.read_bytes(), rex_module.read_bytes(), config.read_bytes()
+            server.fail_at = server.reloads + 2
+            repaired = command([], shell='hc')
+            assert b'Run sh scripts/install.sh --host rex' in repaired.stderr, repaired.stderr
+            assert (rex_record.read_bytes(), rex_module.read_bytes(), config.read_bytes()) == before_rex, 'failed secondary Rex repair changed Rex'
+            assert (place / 'home/.config/namedrop/hc.json').is_file(), 'secondary failure undid the first app install'
+            assert not marker.exists()
+            server.fail_at = None
             command([], shell='hc')
             assert rex_module.read_bytes() == rex_bytes, 'app install did not refresh the installed Rex module'
             install('hc')
-            rex_record = place / 'home/.config/namedrop/rex.json'
+            app_record = place / 'home/.config/namedrop/hc.json'
+            keys = place / 'app/keys.json'
+            app_module = place / 'app/mods/namedrop'
+            app_main = app_module / 'main.js'
+            app_main.write_bytes(app_main.read_bytes() + b'\n// stale managed copy\n')
+            before_app = app_record.read_bytes(), keys.read_bytes(), app_main.read_bytes()
+            app_module.chmod(0o500)
+            try:
+                repaired = command([], shell='rex')
+                assert b'Run sh scripts/install.sh --host hc' in repaired.stderr, repaired.stderr
+                assert (app_record.read_bytes(), keys.read_bytes(), app_main.read_bytes()) == before_app, 'failed secondary app repair changed its record, keys or mod'
+                assert rex_record.is_file() and not marker.exists()
+            finally:
+                app_module.chmod(0o700)
             original_rex = rex_record.read_bytes()
             foreign = json.loads(original_rex)
             foreign['state'] = str(place / 'foreign')

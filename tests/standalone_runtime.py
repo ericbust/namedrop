@@ -548,6 +548,34 @@ class StandaloneChecks(unittest.TestCase):
         self.assertEqual((snapshot(selected.parent), snapshot(self.base / 'home')), before)
         self.assertEqual(server.calls, calls)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'uses the existing macOS flock interposer')
+    def test_handoff_after_helper_cleanup_refuses_the_removal_result(self):
+        self.real_release()
+        selected = self.publish()
+        library = self.base / 'pause.dylib'
+        subprocess.run(['cc', '-dynamiclib', str(REPO / 'tests/support/pause_lock.c'), '-o', str(library)], check=True)
+        pause = self.base / 'pause'
+        pause.touch()
+        env = dict(self.env, DYLD_INSERT_LIBRARIES=str(library), ND_TEST_PAUSE_SHARED_CLOSE=str(pause))
+        child = subprocess.Popen([str((selected / 'current/namedrop').resolve()), '--json', 'install', '--remove',
+                                  '--input-json', '{"confirmed":true}'], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        handoff = json.dumps(dict(reason='herdr_handoff', successor='/herdr/state', at='later')) + '\n'
+        try:
+            deadline = time.monotonic() + 8
+            while not pause.with_suffix('.arrived').exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue(pause.with_suffix('.arrived').exists(), 'removal never finished helper cleanup')
+            self.assertEqual(json.loads((selected / 'retired.json').read_text())['reason'], 'removed')
+            (selected / 'retired.json').write_text(handoff)
+        finally:
+            pause.unlink(missing_ok=True)
+            stdout, stderr = child.communicate(timeout=10)
+        self.assertEqual(child.returncode, 69, (stdout, stderr))
+        self.assertEqual(stdout, '')
+        self.assertEqual(stderr, "ND-INSTALL-001: Namedrop on Rex moved to Herdr's install in /herdr/state. In each Rex session, run Activate Namedrop again and name the panes again. Restart an agent there that shows Hook failed or does not answer a mention.\n")
+        self.assertRetired(selected, None, handoff)
+
     def test_schema_gate_times_out_with_tour_open_and_same_schema_passes(self):
         selected = self.publish()
         before = os.readlink(selected / 'current')
