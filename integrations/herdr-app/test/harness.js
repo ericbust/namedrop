@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { actions, addressRows, roster, Notices } from "../mods/namedrop/model.js";
+import * as model from "../mods/namedrop/model.js";
 
 class Element {
   constructor(id) { this.nodeId = id; this.items = []; this.handlers = {}; }
@@ -57,7 +57,7 @@ export function harness(options = {}) {
       if (h.rendering) throw new Error("notify during render");
       h.notifications.push({ ...notice, at: h.now });
     },
-    actions, addressRows, roster, Notices, Date: { now: () => h.now },
+    ...model, Date: { now: () => h.now },
   };
   const source = readFileSync(new URL("../mods/namedrop/main.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace("export default class", "return class");

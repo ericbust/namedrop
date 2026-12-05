@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
 import { terminals, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify } from "herdr";
-import { actions, addressRows, roster, Notices } from "./model.js";
+import { actions, addressRows, roster, Notices, rosterFailure } from "./model.js";
 
 function shownSpace() {
   return focused()?.space ?? spaces().find((space) => space.active)?.id;
@@ -112,7 +112,7 @@ export default class Namedrop extends View {
       try {
         const result = await exec(this.settings.namedrop ?? "namedrop", ["hc", "roster", "--terminal", pane]);
         if (this.closed || generation !== this.generation) return;
-        if (result.code !== 0) throw new Error(result.stderr || `Roster exited with status ${result.code}.`);
+        if (result.code !== 0) throw new Error(rosterFailure(result));
         this.records = addressRows(result.stdout);
         this.error = null;
         this.notices.observe(roster(terminals(), this.records, space), space);

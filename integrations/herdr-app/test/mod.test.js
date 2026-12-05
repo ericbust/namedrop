@@ -110,7 +110,8 @@ test("roster renders literal Rust statuses, sorts aliases, and focuses row termi
 });
 
 test("title redraws and idle failures never turn into repeated roster reads", async () => {
-  const h = harness({ exec: async () => ({ code: 65, stderr: "not activated" }) }); await h.settle();
+  const rejected = JSON.stringify({ protocol_version: "collab/v1", status: "rejected", operation: "address.list", error: { code: "operation_failed", message: "not activated" } });
+  const h = harness({ exec: async () => ({ code: 65, stdout: rejected, stderr: "" }) }); await h.settle();
   for (let i = 0; i < 100; i++) { h.terminals[0].title = `spinner ${i}`; h.render(); }
   await h.advance(60000);
   assert.equal(h.calls.length, 1); assert.equal(h.timers.length, 0);
@@ -353,4 +354,11 @@ test("CI watches both Rust status sources on pull requests and pushes", () => {
   for (const source of ["src/agent_status_ui.rs", "src/popup_chrome.rs"]) {
     assert.equal(workflow.split(`- '${source}'`).length - 1, 2, source);
   }
+});
+
+test("a roster failure without JSON falls back to stderr, then the exit status", async () => {
+  const withStderr = harness({ exec: async () => ({ code: 70, stdout: "", stderr: "  core crashed\n" }) }); await withStderr.settle();
+  assert.ok(textOf(withStderr.render()).includes("core crashed"));
+  const bare = harness({ exec: async () => ({ code: 69, stdout: "not json", stderr: "" }) }); await bare.settle();
+  assert.ok(textOf(bare.render()).includes("Roster exited with status 69."));
 });

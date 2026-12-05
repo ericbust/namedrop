@@ -24,6 +24,14 @@ export function statusDisplay(value) {
   return { glyph, word, color };
 }
 
+export function rosterFailure(result) {
+  try {
+    const message = JSON.parse(result.stdout ?? "")?.error?.message;
+    if (typeof message === "string" && message.trim()) return message.trim();
+  } catch {}
+  return String(result.stderr ?? "").trim() || `Roster exited with status ${result.code}.`;
+}
+
 export function addressRows(stdout) {
   const result = JSON.parse(stdout);
   if (result.status !== "ok" || result.operation !== "address.list" || !Array.isArray(result.data)) {
