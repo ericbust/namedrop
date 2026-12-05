@@ -460,6 +460,28 @@ impl Cli {
         }
     }
 
+    pub fn resolve_hc_roster(
+        &mut self,
+        inherited: &dyn crate::mux::home::Inherited,
+    ) -> Result<(), String> {
+        if let Command::Hc {
+            command: HcCommand::Roster { terminal },
+        } = &self.command
+        {
+            let place =
+                crate::mux::home::hc_action_place(&self.runtime.flags(), inherited, terminal)?;
+            self.runtime.endpoint = self.runtime.endpoint.take().or(Some(place.endpoint.key));
+            self.runtime.space = place.space.map(|space| space.as_str().to_owned());
+            self.runtime.pane = place.pane.map(|pane| pane.as_str().to_owned());
+            self.json = true;
+            self.human = false;
+            self.command = Command::Address {
+                command: AddressCommand::List,
+            };
+        }
+        Ok(())
+    }
+
     pub fn hc_unbuilt(&self) -> bool {
         matches!(
             self.command,
@@ -786,6 +808,11 @@ enum RelayCommand {
 
 #[derive(Debug, Subcommand)]
 enum HcCommand {
+    #[command(hide = true)]
+    Roster {
+        #[arg(long, value_name = "TERMINAL")]
+        terminal: String,
+    },
     /// Run a Namedrop palette action in this process.
     Action {
         name: String,
@@ -876,6 +903,7 @@ impl Command {
             } => "rex.ensure",
             Self::Hc { command } => match command {
                 HcCommand::Action { .. } => "hc.action",
+                HcCommand::Roster { .. } => "hc.roster",
                 HcCommand::Bridge => "hc.bridge",
                 HcCommand::Ensure => "hc.ensure",
                 HcCommand::Install => "hc.install",

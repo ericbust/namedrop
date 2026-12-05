@@ -1,0 +1,9 @@
+{
+  "global": {
+    "alt-shift-s": "namedrop.status",
+    "alt-shift-i": "namedrop.name",
+    "alt-shift-m": "namedrop.manage",
+    "alt-shift-d": "namedrop.doctor",
+    "alt-shift-o": "namedrop.tour"
+  }
+}
