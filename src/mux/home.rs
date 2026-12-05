@@ -294,7 +294,7 @@ impl Inherited for ThisProcess {
     }
 
     fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
-        hc_identity(socket, terminal)
+        hc_identity(socket, terminal, self)
     }
 
     fn incarnation(&self, pid: u32) -> Option<String> {
@@ -305,17 +305,31 @@ impl Inherited for ThisProcess {
     }
 }
 
-fn hc_identity(socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
+fn hc_identity(
+    socket: &Path,
+    terminal: &str,
+    inherited: &dyn Inherited,
+) -> Result<HcClaimed, String> {
     super::hc::wire::local_terminal(terminal).map_err(|error| error.to_string())?;
+    let budget = super::Budget {
+        timeout: hc_identity_timeout(inherited),
+        max_output_bytes: 8 * 1024 * 1024,
+    };
+    let deadline = std::time::Instant::now() + budget.timeout;
+    let rpc = super::hc::rpc::Socket::new(socket.to_owned(), budget, std::sync::Arc::default());
+    let status = rpc.server_status().map_err(|error| error.to_string())?;
     let rpc = super::hc::rpc::Socket::new(
         socket.to_owned(),
-        super::Budget::ADAPTER_DEFAULT,
+        super::Budget {
+            timeout: deadline.saturating_duration_since(std::time::Instant::now()),
+            ..budget
+        },
         std::sync::Arc::default(),
     );
-    let status = rpc.server_status().map_err(|error| error.to_string())?;
     let terminal = rpc
         .terminal_get(terminal)
         .map_err(|error| error.to_string())?;
+    super::hc::wire::local_terminal(&terminal.address).map_err(|error| error.to_string())?;
     if terminal.state != "live" {
         return Err("HC_TERMINAL_ID names a terminal that is not live".into());
     }
@@ -335,6 +349,18 @@ fn hc_identity(socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
             .pid
             .ok_or("the Herdr app terminal has no process")?,
     })
+}
+
+/// Identity shares one short deadline across both reads. Like Rex's timeout
+/// override, positive values are capped at 60 seconds.
+fn hc_identity_timeout(inherited: &dyn Inherited) -> std::time::Duration {
+    std::time::Duration::from_millis(
+        set(inherited, "NAMEDROP_HC_TIMEOUT_MS")
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|milliseconds| *milliseconds > 0)
+            .unwrap_or(250)
+            .min(60_000),
+    )
 }
 
 /// What one peer probe showed about a claimed socket.
@@ -409,6 +435,18 @@ fn set(inherited: &dyn Inherited, name: &str) -> Option<String> {
         .var(name)
         .and_then(|value| value.into_string().ok())
         .filter(|value| !value.is_empty())
+}
+
+/// A foreground connection uses the terminal's inherited socket before the
+/// core configuration. Background connections have no terminal identity.
+pub fn hc_socket(inherited: &dyn Inherited) -> Result<PathBuf, String> {
+    match inherited
+        .var("HC_TERMINAL_SOCKET")
+        .filter(|socket| !socket.is_empty())
+    {
+        Some(socket) => Ok(PathBuf::from(socket)),
+        None => super::hc::local::resolve_socket(|name| inherited.var(name)),
+    }
 }
 
 /// Rex's claimed socket: `REX_SERVER` when it names a Unix socket, as `rex`
@@ -575,7 +613,7 @@ pub fn hc_action_place(
         match endpoint.kind {
             MuxKind::Hc => (),
             MuxKind::Herdr | MuxKind::Rex => {
-                return Err("Herdr app actions require an hc endpoint".into());
+                return Err("This action requires an hc: endpoint".into());
             }
         }
     }
@@ -584,7 +622,7 @@ pub fn hc_action_place(
         .and_then(Endpoint::unix_socket)
         .map(Path::to_path_buf)
         .map(Ok)
-        .unwrap_or_else(|| super::hc::local::resolve_socket(|name| inherited.var(name)))?;
+        .unwrap_or_else(|| hc_socket(inherited))?;
     let claimed = inherited.hc_claimed(&socket, terminal)?;
     if let Some(endpoint) = endpoint
         && endpoint.unix_socket().is_none()
@@ -610,54 +648,56 @@ fn hc_home(
     inherited: &dyn Inherited,
     terminal: &str,
 ) -> Result<Option<Home>, String> {
-    let socket = set(inherited, "HC_TERMINAL_SOCKET")
-        .ok_or("HC_TERMINAL_ID is set without HC_TERMINAL_SOCKET")?;
-    let claim = Claim {
-        socket: PathBuf::from(socket),
-        named: true,
+    let Some(socket) = set(inherited, "HC_TERMINAL_SOCKET").map(PathBuf::from) else {
+        return Ok(None);
     };
     let ancestors = inherited.ancestors();
-    let hc = match inherited.hc_peer(&claim.socket) {
-        Ok(pid) => ancestors
-            .iter()
-            .position(|ancestor| *ancestor == pid)
-            .map_or(Probe::Stranger, Probe::Ancestor),
-        Err(error) => match error.raw_os_error() {
-            Some(libc::EPERM | libc::EACCES) => Probe::Denied,
-            Some(libc::ENOENT) => Probe::NoServer,
-            _ => Probe::Doubt,
-        },
-    };
-    let rex = set(inherited, "REX_BLOCK")
-        .and_then(|_| rex_claim(inherited))
-        .map(|claim| probe(inherited, &claim, &ancestors));
+    let rex = set(inherited, "REX_BLOCK").map(|_| {
+        rex_claim(inherited).map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
+    });
     let herdr_named = [Locator::Endpoint, Locator::Space, Locator::Pane]
         .iter()
         .any(|locator| inherited.var(locator.herdr_var()).is_some());
     let herdr = herdr_named.then(|| {
         herdr_claim(inherited).map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
     });
-    let Probe::Ancestor(depth) = hc else {
-        if rex.is_some() || herdr_named {
-            return Ok(None);
-        }
-        return Err("HC_TERMINAL_ID does not name a Herdr app server ancestor".into());
-    };
-    if rex.is_some_and(|rex| matches!(rex, Probe::Ancestor(other) if other < depth))
-        || herdr.is_some_and(|herdr| match herdr {
-            Probe::Ancestor(other) => other <= depth,
-            Probe::Doubt | Probe::Denied => true,
-            Probe::Stranger | Probe::NoServer => false,
-        })
+    if [rex, herdr]
+        .into_iter()
+        .flatten()
+        .any(|host| matches!(host, Probe::Doubt | Probe::Denied))
     {
         return Ok(None);
     }
-    let claimed = inherited.hc_claimed(&claim.socket, terminal)?;
-    if claimed.server != ancestors[depth] {
-        return Err("the Herdr app server changed during identity verification".into());
-    }
-    if claimed.child != inherited.id() && !ancestors.contains(&claimed.child) {
-        return Err("HC_TERMINAL_ID does not run this process".into());
+    let candidate = || {
+        let peer = inherited
+            .hc_peer(&socket)
+            .map_err(|error| error.to_string())?;
+        let claimed = inherited.hc_claimed(&socket, terminal)?;
+        if claimed.server != peer {
+            return Err("the Herdr app server changed during identity verification".into());
+        }
+        // The holder and program survive a core restart. The core need not
+        // be an ancestor, so nesting is ranked by the terminal's program.
+        let depth = if claimed.child == inherited.id() {
+            0
+        } else {
+            ancestors
+                .iter()
+                .position(|pid| *pid == claimed.child)
+                .map(|depth| depth + 1)
+                .ok_or("HC_TERMINAL_ID does not run this process")?
+        };
+        Ok((claimed, depth))
+    };
+    let (claimed, depth) = match candidate() {
+        Ok(candidate) => candidate,
+        Err(_) if rex.is_some() || herdr_named => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if rex.is_some_and(|rex| matches!(rex, Probe::Ancestor(other) if other + 1 < depth))
+        || herdr.is_some_and(|herdr| matches!(herdr, Probe::Ancestor(other) if other < depth))
+    {
+        return Ok(None);
     }
     Ok(Some(Home::Hc(Place {
         endpoint: claimed.endpoint,

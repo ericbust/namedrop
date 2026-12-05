@@ -1245,7 +1245,7 @@ fn run_hc_action(
     match home::resolve(&options.flags(), inherited)?.kind() {
         namedrop::mux::MuxKind::Hc => {}
         namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {
-            return Err("Namedrop Herdr app actions need an hc: endpoint".into());
+            return Err("This action requires an hc: endpoint".into());
         }
     }
     with_runtime_options(&options, inherited, |runtime| {
@@ -1560,11 +1560,12 @@ fn with_runtime_options<T>(
     }
     let directories = namedrop::InheritedDirectories::from_environment();
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
-    let mux = namedrop::mux::connect(
+    let mux = namedrop::mux::connect_inherited(
         &state_directory,
         &place.endpoint,
         Budget::ADAPTER_DEFAULT,
         Arc::default(),
+        inherited,
     )
     .map_err(|error| error.to_string())?;
     let clock = SystemClock;

@@ -4,7 +4,7 @@ mod binary;
 #[test]
 fn host_kind_branches_are_exhaustive() {
     let output = binary::command("python3")
-        .args(["-B", "-I", "-c", "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/mux_kind_guard.py', run_name='__main__')"])
+        .args(["-B", "-I", "-c", "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/mux_kind_guard.py', run_name='__main__'); runpy.run_path('tests/mux_kind_guard_regression.py', run_name='__main__')"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("run the host-kind source guard");
@@ -17,7 +17,7 @@ fn host_kind_branches_are_exhaustive() {
 
 #[test]
 fn compiler_rejects_host_equality_and_membership() {
-    let build = binary::command(env!("CARGO"))
+    let build = toolchain_command(env!("CARGO"))
         .args(["build", "--locked", "--lib", "--message-format=json"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -104,7 +104,7 @@ fn compiler_rejects_host_equality_and_membership() {
             format!("use namedrop::mux::MuxKind; fn main() {{ {body} }}"),
         )
         .unwrap();
-        let output = binary::command(&rustc)
+        let output = toolchain_command(&rustc)
             .args(["--edition=2024", "--emit=metadata", "--extern"])
             .arg(format!("namedrop={}", library.display()))
             .arg("-L")
@@ -126,4 +126,31 @@ fn compiler_rejects_host_equality_and_membership() {
         }
     }
     std::fs::remove_dir_all(scratch).unwrap();
+}
+
+fn toolchain_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
+    let mut command = binary::command(program);
+    for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        command.env(
+            variable,
+            std::env::var_os(variable).unwrap_or_else(|| home.join(directory).into()),
+        );
+    }
+    command
+}
+
+#[test]
+fn compiler_commands_pin_toolchain_homes() {
+    let command = toolchain_command(env!("CARGO"));
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
+    for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        let expected = std::env::var_os(variable).unwrap_or_else(|| home.join(directory).into());
+        let actual = command.get_envs().find(|(name, _)| *name == variable);
+        assert_eq!(
+            actual.and_then(|(_, value)| value),
+            Some(expected.as_os_str()),
+            "compiler commands must explicitly preserve {variable} before HOME isolation"
+        );
+    }
 }

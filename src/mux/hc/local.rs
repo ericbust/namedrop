@@ -146,10 +146,8 @@ pub(crate) fn connect_within(socket: &Path, within: std::time::Duration) -> io::
 
 pub(crate) fn resolve_socket(get: impl Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
     let nonempty = |name| get(name).filter(|value| !value.is_empty());
-    for name in ["HC_TERMINAL_SOCKET", "HC_SOCKET"] {
-        if let Some(value) = nonempty(name) {
-            return Ok(PathBuf::from(value));
-        }
+    if let Some(value) = nonempty("HC_SOCKET") {
+        return Ok(PathBuf::from(value));
     }
     let home = nonempty("HOME").map(PathBuf::from);
     let config = nonempty("XDG_CONFIG_HOME")
@@ -221,11 +219,6 @@ mod tests {
             ("HC_TERMINAL_SOCKET", "/tmp/terminal.sock".into()),
             ("HC_SESSION", "work".into()),
         ]);
-        assert_eq!(
-            resolve_socket(|name| vars.get(name).cloned()).unwrap(),
-            Path::new("/tmp/terminal.sock")
-        );
-        vars.remove("HC_TERMINAL_SOCKET");
         assert_eq!(
             resolve_socket(|name| vars.get(name).cloned()).unwrap(),
             Path::new("/tmp/explicit.sock")

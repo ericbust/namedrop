@@ -2,6 +2,159 @@
 mod binary;
 
 #[test]
+fn hc_action_refusal_on_other_homes_is_host_neutral() {
+    for endpoint in ["rex:/tmp/unused-rex.sock", "/tmp/unused-herdr.sock"] {
+        for terminal in [false, true] {
+            let mut command = binary::namedrop();
+            command
+                .env_clear()
+                .args(["--endpoint", endpoint, "hc", "action", "name"]);
+            if terminal {
+                command.args(["--terminal", "t7"]);
+            }
+            let output = command.output().unwrap();
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("This action requires an hc: endpoint"),
+                "{error}"
+            );
+            assert!(!error.contains("Herdr"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn hc_identity_reads_bound_a_silent_core_and_honor_the_timeout_override() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::time::{Duration, Instant};
+    for timeout in [None, Some("40")] {
+        let root =
+            std::env::temp_dir().join(format!("nd-hc-timeout-{}-{timeout:?}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("core.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut request)
+                .unwrap();
+            assert!(request.contains("server.status"));
+            let start = Instant::now();
+            let closed = stream.read(&mut [0]);
+            (closed, start.elapsed())
+        });
+        let mut command = binary::namedrop();
+        command
+            .env_clear()
+            .env("HOME", &root)
+            .env("HC_SOCKET", &socket)
+            .args([
+                "--endpoint",
+                "hc:fixture",
+                "hc",
+                "action",
+                "name",
+                "--terminal",
+                "t7",
+            ]);
+        if let Some(timeout) = timeout {
+            command.env("NAMEDROP_HC_TIMEOUT_MS", timeout);
+        }
+        let output = command.output().unwrap();
+        let (closed, elapsed) = server.join().unwrap();
+        assert!(matches!(closed, Ok(0)), "{closed:?}, {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("timed out"),
+            "{output:?}"
+        );
+        let bound = if timeout.is_some() {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_secs(1)
+        };
+        assert!(elapsed < bound, "{elapsed:?} exceeded {bound:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn hc_identity_shares_one_deadline_between_both_reads() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::time::Duration;
+    let root = std::env::temp_dir().join(format!("nd-hc-deadline-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let socket = root.join("core.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        for method in ["server.status", "terminal.get"] {
+            let until = std::time::Instant::now() + Duration::from_secs(3);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < until,
+                            "{method} never connected"
+                        );
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], method);
+            std::thread::sleep(Duration::from_millis(250));
+            let result = if method == "server.status" {
+                serde_json::json!({"core":{"id":"fixture"},"pid":std::process::id()})
+            } else {
+                serde_json::json!({"address":"t7","state":"live","labels":{},"cwd":"/work","created_ms":1,"pid":110,"rows":24})
+            };
+            let response = serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":result});
+            let _ = writeln!(stream, "{response}");
+            // Keep the status peer alive until the client checks locality.
+            let _ = stream.read(&mut [0]);
+        }
+    });
+    let output = binary::namedrop()
+        .env_clear()
+        .env("HOME", &root)
+        .env("HC_SOCKET", &socket)
+        .env("NAMEDROP_HC_TIMEOUT_MS", "400")
+        .args([
+            "--endpoint",
+            "hc:fixture",
+            "hc",
+            "action",
+            "name",
+            "--terminal",
+            "t7",
+        ])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("timed out"),
+        "{output:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn unbuilt_hc_commands_exit_unavailable_without_touching_hosts() {
     let root = std::env::temp_dir().join(format!("nd-hc-cli-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
@@ -126,7 +279,8 @@ fn hc_popup_action_targets_a_terminal_but_refuses_before_effects() {
             .env("HOME", &root)
             .env("PATH", "/usr/bin:/bin")
             .env("NAMEDROP_STATE_DIR", root.join("state"))
-            .env("HC_SOCKET", &socket)
+            .env("HC_TERMINAL_SOCKET", &socket)
+            .env("HC_SOCKET", "/nonexistent/configured-core.sock")
             .args(["--space", "sp1", "hc", "action", "name", "--terminal", "t7"])
             .output()
             .unwrap();

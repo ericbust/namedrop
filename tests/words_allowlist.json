@@ -1056,8 +1056,8 @@
         [1437, "HERDR_PLUGIN_EVENT_JSON"],
         [1451, "HERDR_PLUGIN_EVENT"],
         [1452, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [1858, "HERDR_PLUGIN_EVENT_JSON"],
-        [1859, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1859, "HERDR_PLUGIN_EVENT_JSON"],
+        [1860, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1065,7 +1065,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1699, "PLUGIN_ROOT"]
+        [1700, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1081,7 +1081,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1795, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1796, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1145,7 +1145,7 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr's default socket path.",
       "literals": [
-        [457, "herdr/herdr.sock"]
+        [495, "herdr/herdr.sock"]
       ]
     },
     {
@@ -1721,7 +1721,6 @@
       "file": "src/main.rs",
       "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
       "literals": [
-        [1248, "Namedrop Herdr app actions need an hc: endpoint"],
         [1257, "Herdr app core changed while resolving the action target"]
       ]
     },
@@ -1730,9 +1729,9 @@
       "file": "src/mux/hc.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [31, "Herdr app core has no id"],
-        [36, "Herdr app core identity changed"],
-        [45, "Herdr app input and actions are not built yet"]
+        [32, "Herdr app core has no id"],
+        [37, "Herdr app core identity changed"],
+        [46, "Herdr app input and actions are not built yet"]
       ]
     },
     {
@@ -1740,13 +1739,13 @@
       "file": "src/mux/hc/local.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [159, "herdr-core/config.toml"],
-        [163, "Invalid herdr-core config: {e}"],
-        [173, "Could not read herdr-core config: {e}"],
-        [183, "herdr-core"],
-        [190, "herdr-core"],
-        [196, "No home for the Herdr app socket"],
-        [198, "herdr-core"]
+        [157, "herdr-core/config.toml"],
+        [161, "Invalid herdr-core config: {e}"],
+        [171, "Could not read herdr-core config: {e}"],
+        [181, "herdr-core"],
+        [188, "herdr-core"],
+        [194, "No home for the Herdr app socket"],
+        [196, "herdr-core"]
       ]
     },
     {
@@ -1775,21 +1774,19 @@
       "literals": [
         [27, "Herdr app RPC cancelled"],
         [30, "Herdr app RPC timed out"],
-        [132, "Herdr app RPC request exceeded frame limit"],
-        [138, "Herdr app RPC connection closed while writing"],
-        [153, "Herdr app RPC cancelled"],
-        [157, "Herdr app RPC exceeded frame limit"],
-        [163, "Herdr app RPC exceeded frame limit"],
-        [167, "Herdr app RPC connection closed"],
-        [199, "Herdr app RPC timed out"],
-        [200, "Herdr app RPC exceeded frame limit"],
-        [200, "Herdr app RPC request exceeded frame limit"],
-        [271, "Herdr app RPC timed out"],
-        [279, "Herdr app RPC exceeded total response limit"],
-        [288, "Herdr app RPC exceeded notification limit"],
-        [298, "Invalid Herdr app RPC envelope"],
-        [308, "Herdr app core is not the local socket peer"],
-        [361, "Herdr app RPC cancelled"]
+        [67, "Invalid Herdr app RPC socket path"],
+        [140, "Herdr app RPC request exceeded frame limit"],
+        [149, "Herdr app RPC connection closed while writing"],
+        [166, "Herdr app RPC cancelled"],
+        [181, "Herdr app RPC exceeded frame limit"],
+        [193, "Herdr app RPC exceeded frame limit"],
+        [200, "Herdr app RPC connection closed"],
+        [301, "Herdr app RPC timed out"],
+        [309, "Herdr app RPC exceeded total response limit"],
+        [318, "Herdr app RPC exceeded notification limit"],
+        [328, "Invalid Herdr app RPC envelope"],
+        [338, "Herdr app core is not the local socket peer"],
+        [391, "Herdr app RPC cancelled"]
       ]
     },
     {
@@ -1809,14 +1806,12 @@
       "reason": "Herdr app home resolution. It runs only when HC_TERMINAL_* or an hc: endpoint names a Herdr app core.",
       "literals": [
         [254, "Herdr app identity is unavailable"],
-        [323, "the Herdr app server returned an empty core id"],
-        [329, "herdr.space"],
-        [336, "the Herdr app terminal has no process"],
-        [578, "Herdr app actions require an hc endpoint"],
-        [593, "Herdr app core identity changed"],
-        [598, "Herdr app terminal is outside the requested space"],
-        [644, "HC_TERMINAL_ID does not name a Herdr app server ancestor"],
-        [657, "the Herdr app server changed during identity verification"]
+        [337, "the Herdr app server returned an empty core id"],
+        [343, "herdr.space"],
+        [350, "the Herdr app terminal has no process"],
+        [631, "Herdr app core identity changed"],
+        [636, "Herdr app terminal is outside the requested space"],
+        [677, "the Herdr app server changed during identity verification"]
       ]
     },
     {

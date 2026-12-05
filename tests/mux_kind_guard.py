@@ -4,6 +4,7 @@ This is not Rust type inference: return types across calls, macro expansion, and
 arbitrary destructuring require compiler-aware analysis. Equality is separately
 forbidden by MuxKind's trait contract and checked with real compiler probes.
 """
+from itertools import product
 from pathlib import Path
 from words_literals import rust_tokens
 
@@ -37,6 +38,44 @@ def violations(source):
     def has_kind(seq):
         return any(v in variants or (v in aliases and seq[i + 1:i + 3] == [':', ':'])
                    for i, v in enumerate(seq))
+
+    def split_pattern(seq, separator):
+        parts, start, depth = [], 0, 0
+        for i, value in enumerate(seq):
+            if value in ('(', '[', '{'):
+                depth += 1
+            elif value in (')', ']', '}'):
+                depth -= 1
+            elif value == separator and depth == 0:
+                parts.append(seq[start:i])
+                start = i + 1
+        parts.append(seq[start:])
+        return parts
+
+    def pattern_alternatives(seq, path=()):
+        alternatives = split_pattern(seq, '|')
+        if len(alternatives) > 1:
+            return [arm for part in alternatives if part
+                    for arm in pattern_alternatives(part, path)]
+        if seq[:1] == ['&']:
+            return pattern_alternatives(seq[1:], path)
+        if seq[:2] == ['Some', '('] and seq[-1:] == [')']:
+            return pattern_alternatives(seq[2:-1], path + ('Some',))
+        if seq[:1] == ['('] and seq[-1:] == [')']:
+            fields = split_pattern(seq[1:-1], ',')
+            if len(fields) == 1:
+                return pattern_alternatives(fields[0], path)
+            children = [pattern_alternatives(field, path + (i,))
+                        for i, field in enumerate(fields) if field]
+            return [dict(item for child in choice for item in child.items())
+                    for choice in product(*children)]
+        return [{path: seq}]
+
+    def explicit_at(arm, path):
+        if has_kind(arm.get(path, [])):
+            return True
+        return any(path[i] == 'Some' and arm.get(path[:i]) == ['None']
+                   for i in range(len(path)))
 
     pairs = {}
     stack = []
@@ -132,6 +171,9 @@ def violations(source):
         if discriminant_call(left) and discriminant_call(right):
             found.add(line)
     for i, (value, line) in enumerate(tokens):
+        if values[i:i + 3] == ['.', 'same_kind', '('] and i + 2 in pairs:
+            if has_kind(values[i + 3:pairs[i + 2]]):
+                found.add(line)
         if values[i:i + 2] == ['matches', '!'] and i + 2 in pairs:
             if has_kind(values[i + 3:pairs[i + 2]]):
                 found.add(line)
@@ -174,7 +216,12 @@ def violations(source):
             scrutinee = values[i + 1:start]
             endpoint_kind = 'endpoint' in scrutinee and scrutinee[-2:] == ['.', 'kind']
             if endpoint_kind or typed_scrutinee(i, scrutinee) or any(has_kind(arm) for arm in arms):
-                if any(not has_kind(arm) and arm != ['None'] for arm in arms):
+                alternatives = [alternative for arm in arms
+                                for alternative in pattern_alternatives(arm)]
+                kind_paths = {path for arm in alternatives
+                              for path, pattern in arm.items() if has_kind(pattern)}
+                if not kind_paths or any(not explicit_at(arm, path)
+                                         for arm in alternatives for path in kind_paths):
                     found.add(line)
     return sorted(found)
 

@@ -18,8 +18,9 @@ pub(super) fn connect(
     endpoint: &Endpoint,
     budget: Budget,
     cancelled: Arc<AtomicBool>,
+    inherited_socket: Option<&Path>,
 ) -> Result<Arc<dyn Mux>, MuxError> {
-    let path = match endpoint.unix_socket() {
+    let path = match endpoint.unix_socket().or(inherited_socket) {
         Some(path) => path.to_owned(),
         None => {
             local::resolve_socket(|name| std::env::var_os(name)).map_err(MuxError::Unavailable)?

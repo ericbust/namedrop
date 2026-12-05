@@ -22,16 +22,16 @@ struct Limits<'a> {
     cancelled: &'a AtomicBool,
 }
 impl Limits<'_> {
-    fn check(&self) -> Result<(), String> {
+    fn check(&self) -> Result<(), MuxError> {
         if self.stop.load(Ordering::Relaxed) || self.cancelled.load(Ordering::Relaxed) {
-            return Err("Herdr app RPC cancelled".into());
+            return Err(MuxError::Unavailable("Herdr app RPC cancelled".into()));
         }
         if Instant::now() >= self.deadline {
-            return Err("Herdr app RPC timed out".into());
+            return Err(MuxError::Timeout("Herdr app RPC timed out".into()));
         }
         Ok(())
     }
-    fn wait(&self, stream: &UnixStream, events: i16) -> Result<(), String> {
+    fn wait(&self, stream: &UnixStream, events: i16) -> Result<(), MuxError> {
         self.check()?;
         let duration = self
             .deadline
@@ -44,7 +44,7 @@ impl Limits<'_> {
         };
         let result = unsafe { libc::poll(&mut fd, 1, duration.as_millis().max(1) as i32) };
         if result < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            return Err(std::io::Error::last_os_error().to_string());
+            return Err(transport_error(std::io::Error::last_os_error()));
         }
         self.check()
     }
@@ -52,17 +52,20 @@ impl Limits<'_> {
 pub(crate) struct Connection {
     socket: UnixStream,
     buffer: Vec<u8>,
+    scanned: usize,
     next_id: u64,
     received_bytes: usize,
     notifications: std::collections::VecDeque<Value>,
 }
 impl Connection {
-    fn connect(endpoint: &Path, budget: &Limits<'_>) -> Result<Self, String> {
+    fn connect(endpoint: &Path, budget: &Limits<'_>) -> Result<Self, MuxError> {
         budget.check()?;
         let bytes = endpoint.as_os_str().as_bytes();
         let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
         if bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
-            return Err("Invalid subscriber socket path".into());
+            return Err(MuxError::Unavailable(
+                "Invalid Herdr app RPC socket path".into(),
+            ));
         }
         address.sun_family = libc::AF_UNIX as libc::sa_family_t;
         for (target, byte) in address.sun_path.iter_mut().zip(bytes) {
@@ -82,15 +85,13 @@ impl Connection {
         }
         let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
         if fd < 0 {
-            return Err(std::io::Error::last_os_error().to_string());
+            return Err(transport_error(std::io::Error::last_os_error()));
         }
         let socket = unsafe { UnixStream::from_raw_fd(fd) };
         if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(std::io::Error::last_os_error().to_string());
+            return Err(transport_error(std::io::Error::last_os_error()));
         }
-        socket
-            .set_nonblocking(true)
-            .map_err(|error| error.to_string())?;
+        socket.set_nonblocking(true).map_err(transport_error)?;
         let result = unsafe {
             libc::connect(
                 fd,
@@ -101,12 +102,12 @@ impl Connection {
         if result < 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::EINPROGRESS) {
-                return Err(error.to_string());
+                return Err(transport_error(error));
             }
             loop {
                 budget.wait(&socket, libc::POLLOUT)?;
-                if let Some(error) = socket.take_error().map_err(|e| e.to_string())? {
-                    return Err(error.to_string());
+                if let Some(error) = socket.take_error().map_err(transport_error)? {
+                    return Err(transport_error(error));
                 }
                 if socket.peer_addr().is_ok() {
                     break;
@@ -116,55 +117,89 @@ impl Connection {
         Ok(Self {
             socket,
             buffer: Vec::new(),
+            scanned: 0,
             next_id: 0,
             received_bytes: 0,
             notifications: Default::default(),
         })
     }
 
-    fn request(&mut self, method: &str, params: Value, budget: &Limits<'_>) -> Result<(), String> {
+    fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        budget: &Limits<'_>,
+    ) -> Result<(), MuxError> {
         let mut frame = serde_json::to_vec(
             &json!({"jsonrpc":"2.0", "id":self.next_id, "method":method, "params":params}),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| MuxError::Unavailable(e.to_string()))?;
         frame.push(b'\n');
         if frame.len() > FRAME_LIMIT {
-            return Err("Herdr app RPC request exceeded frame limit".into());
+            return Err(MuxError::TooLarge(
+                "Herdr app RPC request exceeded frame limit".into(),
+            ));
         }
         let mut remaining = frame.as_slice();
         while !remaining.is_empty() {
             budget.check()?;
             match self.socket.write(remaining) {
-                Ok(0) => return Err("Herdr app RPC connection closed while writing".into()),
+                Ok(0) => {
+                    return Err(MuxError::Unavailable(
+                        "Herdr app RPC connection closed while writing".into(),
+                    ));
+                }
                 Ok(n) => remaining = &remaining[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     budget.wait(&self.socket, libc::POLLOUT)?
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(transport_error(e)),
             }
         }
         Ok(())
     }
 
-    fn line(&mut self, budget: &Limits<'_>, limit: usize) -> Result<Option<String>, String> {
+    fn line(&mut self, budget: &Limits<'_>, limit: usize) -> Result<Option<String>, MuxError> {
         loop {
             if budget.stop.load(Ordering::Relaxed) || budget.cancelled.load(Ordering::Relaxed) {
-                return Err("Herdr app RPC cancelled".into());
+                return Err(MuxError::Unavailable("Herdr app RPC cancelled".into()));
             }
-            if let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
+            let end = self.buffer[self.scanned..]
+                .iter()
+                .position(|b| {
+                    #[cfg(test)]
+                    {
+                        tests::SCANNED_BYTES.with(|count| count.set(count.get() + 1));
+                    }
+                    *b == b'\n'
+                })
+                .map(|offset| self.scanned + offset);
+            if let Some(end) = end {
                 if end + 1 > limit {
-                    return Err("Herdr app RPC exceeded frame limit".into());
+                    return Err(MuxError::TooLarge(
+                        "Herdr app RPC exceeded frame limit".into(),
+                    ));
                 }
                 let line = self.buffer.drain(..=end).collect::<Vec<_>>();
-                return String::from_utf8(line).map(Some).map_err(|e| e.to_string());
+                self.scanned = 0;
+                return String::from_utf8(line)
+                    .map(Some)
+                    .map_err(|e| MuxError::Unavailable(e.to_string()));
             }
+            self.scanned = self.buffer.len();
             if self.buffer.len() > limit {
-                return Err("Herdr app RPC exceeded frame limit".into());
+                return Err(MuxError::TooLarge(
+                    "Herdr app RPC exceeded frame limit".into(),
+                ));
             }
             let mut bytes = [0u8; 8192];
             match self.socket.read(&mut bytes) {
-                Ok(0) => return Err("Herdr app RPC connection closed".into()),
+                Ok(0) => {
+                    return Err(MuxError::Unavailable(
+                        "Herdr app RPC connection closed".into(),
+                    ));
+                }
                 Ok(n) => {
                     self.received_bytes = self.received_bytes.saturating_add(n);
                     self.buffer.extend_from_slice(&bytes[..n]);
@@ -179,7 +214,7 @@ impl Connection {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => (),
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(transport_error(e)),
             }
             if Instant::now() >= budget.deadline {
                 return Ok(None);
@@ -194,13 +229,10 @@ pub(crate) struct Socket {
     budget: Budget,
     stop: Arc<AtomicBool>,
 }
-fn transport_error(error: String) -> MuxError {
-    match error.as_str() {
-        "Herdr app RPC timed out" => MuxError::Timeout(error),
-        "Herdr app RPC request exceeded frame limit" | "Herdr app RPC exceeded frame limit" => {
-            MuxError::TooLarge(error)
-        }
-        _ => MuxError::Unavailable(error),
+fn transport_error(error: std::io::Error) -> MuxError {
+    match error.kind() {
+        std::io::ErrorKind::TimedOut => MuxError::Timeout(error.to_string()),
+        _ => MuxError::Unavailable(error.to_string()),
     }
 }
 fn timeout_duration(timeout: Duration) -> Duration {
@@ -228,7 +260,7 @@ impl Socket {
             stop: &self.stop,
             cancelled: cancelled.unwrap_or(&self.stop),
         };
-        let mut connection = Connection::connect(&self.path, &limits).map_err(transport_error)?;
+        let mut connection = Connection::connect(&self.path, &limits)?;
         connection.call(
             method,
             params,
@@ -258,16 +290,14 @@ impl Connection {
         limit: usize,
     ) -> Result<Value, MuxError> {
         self.next_id += 1;
-        self.request(method, params, limits)
-            .map_err(transport_error)?;
+        self.request(method, params, limits)?;
         let received_before = self.received_bytes;
         let buffered_before = self.buffer.len();
         let mut response_bytes = 0usize;
         loop {
-            limits.check().map_err(transport_error)?;
+            limits.check()?;
             let line = self
-                .line(limits, limit)
-                .map_err(transport_error)?
+                .line(limits, limit)?
                 .ok_or_else(|| MuxError::Timeout("Herdr app RPC timed out".into()))?;
             response_bytes = response_bytes.saturating_add(line.len());
             let read_bytes = self
@@ -279,7 +309,7 @@ impl Connection {
                     "Herdr app RPC exceeded total response limit".into(),
                 ));
             }
-            limits.check().map_err(transport_error)?;
+            limits.check()?;
             let reply: Value =
                 serde_json::from_str(&line).map_err(|e| MuxError::Protocol(e.to_string()))?;
             if reply.get("id").is_none() && reply.get("method").and_then(Value::as_str).is_some() {
@@ -333,7 +363,7 @@ impl Socket {
             stop: &self.stop,
             cancelled: cancelled.unwrap_or(&self.stop),
         };
-        let mut connection = Connection::connect(&self.path, &limits).map_err(transport_error)?;
+        let mut connection = Connection::connect(&self.path, &limits)?;
         let snapshot = wire::decode(connection.call(
             "events.subscribe",
             json!({}),
@@ -369,8 +399,7 @@ impl Subscriber {
             cancelled,
         };
         self.connection
-            .line(&limits, self.max_output_bytes)
-            .map_err(transport_error)?
+            .line(&limits, self.max_output_bytes)?
             .map(|line| serde_json::from_str(&line).map_err(|e| MuxError::Protocol(e.to_string())))
             .transpose()
     }
@@ -379,6 +408,9 @@ impl Subscriber {
 #[cfg(test)]
 mod tests {
     use super::*;
+    std::thread_local! {
+        pub(super) static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
     use std::{
         io::{BufRead, BufReader},
         os::unix::net::UnixListener,
@@ -419,6 +451,71 @@ mod tests {
     }
     fn send(stream: &mut UnixStream, value: Value) {
         writeln!(stream, "{value}").unwrap();
+    }
+    #[test]
+    fn transport_errors_use_kind_even_when_messages_disagree() {
+        assert_eq!(
+            transport_error(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "peer stalled"
+            )),
+            MuxError::Timeout("peer stalled".into())
+        );
+        for message in [
+            "Herdr app RPC timed out",
+            "Herdr app RPC exceeded frame limit",
+        ] {
+            assert_eq!(
+                transport_error(std::io::Error::other(message)),
+                MuxError::Unavailable(message.into())
+            );
+        }
+    }
+    #[test]
+    fn ordinary_rpc_invalid_path_names_rpc_transport() {
+        let socket = Socket::new(
+            "x".repeat(256).into(),
+            Budget::ADAPTER_DEFAULT,
+            Arc::default(),
+        );
+        assert_eq!(
+            socket.terminal_get("t7").unwrap_err(),
+            MuxError::Unavailable("Invalid Herdr app RPC socket path".into())
+        );
+    }
+    #[test]
+    fn fragmented_frame_scans_each_byte_once_across_poll_timeouts() {
+        SCANNED_BYTES.set(0);
+        let (socket, mut writer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut connection = Connection {
+            socket,
+            buffer: Vec::new(),
+            scanned: 0,
+            next_id: 0,
+            received_bytes: 0,
+            notifications: Default::default(),
+        };
+        let stop = AtomicBool::new(false);
+        let limits = Limits {
+            deadline: Instant::now(),
+            stop: &stop,
+            cancelled: &stop,
+        };
+        let chunk = [b'x'; 8192];
+        for _ in 0..128 {
+            writer.write_all(&chunk).unwrap();
+            assert_eq!(connection.line(&limits, FRAME_LIMIT).unwrap(), None);
+        }
+        writer.write_all(b"\nsecond\n").unwrap();
+        assert_eq!(connection.line(&limits, FRAME_LIMIT).unwrap(), None);
+        let first = connection.line(&limits, FRAME_LIMIT).unwrap().unwrap();
+        assert_eq!(first, format!("{}\n", "x".repeat(128 * 8192)));
+        assert_eq!(
+            connection.line(&limits, FRAME_LIMIT).unwrap().as_deref(),
+            Some("second\n")
+        );
+        assert_eq!(SCANNED_BYTES.get(), first.len() + "second\n".len());
     }
     #[test]
     fn request_is_newline_json_without_caller_and_checks_ids() {
