@@ -1,5 +1,6 @@
 """Same-state Rex and Herdr app removal through the actual installed binary."""
 import fcntl
+import errno
 import hashlib
 import importlib.util
 import json
@@ -37,6 +38,72 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     (tools / 'uname').write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
     (tools / 'uname').chmod(0o700)
     (tools / 'python3').symlink_to(sys.executable)
+    for setting in ('HERDR_APP_HOME', 'XDG_CONFIG_HOME', 'cleanup-fails', 'mod-cleanup-fails'):
+        place = root / setting
+        home, old, new = place / 'home', place / 'A', place / 'B'
+        home.mkdir(parents=True)
+        variable = 'XDG_CONFIG_HOME' if setting == 'XDG_CONFIG_HOME' else 'HERDR_APP_HOME'
+        app_a = old / 'herdr-app' if variable == 'XDG_CONFIG_HOME' else old
+        app_b = new / 'herdr-app' if variable == 'XDG_CONFIG_HOME' else new
+        env = dict(HOME=str(home), PATH=f'{tools}:/usr/bin:/bin', SHELL='/bin/none',
+                   NAMEDROP_STATE_DIR=str(place / 'state'), **{variable: str(old)})
+
+        def move_install():
+            result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--host', 'hc', '--yes'],
+                                    env=env, cwd=release, capture_output=True, timeout=45)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            return result
+
+        move_install()
+        keys_a = app_a / 'keys.json'
+        bindings = json.loads(keys_a.read_text())['global']
+        assert len(bindings) == 5, bindings
+        personal = {'ctrl-k': 'person.keep', 'alt-shift-i': 'person.replacement'}
+        keys_a.write_text(json.dumps({'global': dict(bindings, **personal)}))
+        env[variable] = str(new)
+        if setting == 'cleanup-fails':
+            app_a.chmod(0o500)
+        if setting == 'mod-cleanup-fails':
+            (app_a / 'mods').chmod(0o000)
+        try:
+            result = move_install()
+        finally:
+            app_a.chmod(0o700)
+            (app_a / 'mods').chmod(0o700)
+        assert json.loads((app_b / 'keys.json').read_text())['global'] == bindings, 'moved home lost shortcuts'
+        record = json.loads((home / '.config/namedrop/hc.json').read_text())
+        assert record['module'] == str(app_b / 'mods/namedrop'), record
+        assert record['inserted_keys'] == bindings, record
+        if setting in ('cleanup-fails', 'mod-cleanup-fails'):
+            assert str(app_a).encode() in result.stderr and b'Warning:' in result.stderr, result.stderr
+        else:
+            assert not (app_a / 'mods/namedrop').exists(), 'move orphaned old mod'
+            assert json.loads(keys_a.read_text())['global'] == personal, 'move changed personal keys or left owned keys'
+        removed = subprocess.run([str(place / 'state/runtime/namedrop'), 'hc', 'install', '--remove',
+                                  '--json', '--input-json', '{"confirmed":true}'],
+                                 env=env, cwd=release, capture_output=True, timeout=45)
+        assert removed.returncode == 0, (removed.stdout, removed.stderr)
+        assert not (app_b / 'mods/namedrop').exists()
+        assert json.loads((app_b / 'keys.json').read_text())['global'] == {}
+        assert not (home / '.config/namedrop/hc.json').exists()
+    place = root / 'alias'
+    home, real = place / 'home', place / 'app'
+    home.mkdir(parents=True)
+    real.mkdir()
+    (place / 'via').symlink_to(place, target_is_directory=True)
+    env = dict(HOME=str(home), PATH=f'{tools}:/usr/bin:/bin', SHELL='/bin/none',
+               NAMEDROP_STATE_DIR=str(place / 'state'), HERDR_APP_HOME=str(real))
+    # Install, reinstall through an alias, then reinstall after the mod folder was deleted.
+    for step, app_home in enumerate((real, place / 'via/app', real)):
+        env['HERDR_APP_HOME'] = str(app_home)
+        if step == 2:
+            shutil.rmtree(real / 'mods/namedrop')
+        result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--host', 'hc', '--yes'],
+                                env=env, cwd=release, capture_output=True, timeout=45)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert b'Warning:' not in result.stderr, result.stderr
+        assert (real / 'mods/namedrop/main.js').is_file(), 'an alias of the app home removed the new mod'
+        assert len(json.loads((real / 'keys.json').read_text())['global']) == 5, 'an alias of the app home lost shortcuts'
     for last in ('rex', 'hc'):
         place = root / last
         (place / 'home').mkdir(parents=True)
@@ -114,6 +181,18 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
                 assert rex_record.is_file() and not marker.exists()
             finally:
                 app_module.chmod(0o700)
+            before_rex = rex_record.read_bytes(), rex_module.read_bytes(), config.read_bytes()
+            server.close()
+            repaired = command([], shell='hc')
+            expected = (f'Warning: Rex repair did not complete: Start Rex, or set REX_SERVER to its Unix socket, '
+                        f'then run namedrop install again. could not reach Rex at {server.socket}: '
+                        f'{os.strerror(errno.ECONNREFUSED)} (os error {errno.ECONNREFUSED}) '
+                        'Run sh scripts/install.sh --host rex to repair it. '
+                        'The requested installation and new runtime remain installed.\n')
+            assert repaired.stderr.decode() == expected, repaired.stderr
+            assert (rex_record.read_bytes(), rex_module.read_bytes(), config.read_bytes()) == before_rex
+            server.socket.unlink()
+            server = scripted_rex.InstallServer(place, config)
             original_rex = rex_record.read_bytes()
             foreign = json.loads(original_rex)
             foreign['state'] = str(place / 'foreign')

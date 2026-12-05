@@ -519,7 +519,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/runtime.py", "line": 1275, "source": "Herdr app"}
+        {"file": "scripts/runtime.py", "line": 1280, "source": "Herdr app"}
       ],
       "reason": "A Rex-requested install reports a failed secondary Herdr app repair while retaining the requested install and new runtime."
     },
@@ -681,8 +681,8 @@
       "file": "scripts/runtime.py",
       "reason": "run.sh's argv form; install.sh always passes the explicit --state-dir form.",
       "literals": [
-        [1339, "--herdr-pane"],
-        [1340, "Expected activate or --herdr-pane after ROOT; explicit calls need --state-dir DIR --verify activate|install."]
+        [1344, "--herdr-pane"],
+        [1345, "Expected activate or --herdr-pane after ROOT; explicit calls need --state-dir DIR --verify activate|install."]
       ]
     },
     {
@@ -707,7 +707,7 @@
         [454, "HERDR_WORKSPACE_ID"],
         [1106, "HERDR_PLUGIN_STATE_DIR"],
         [1208, "HERDR_WORKSPACE_ID"],
-        [1336, "HERDR_PLUGIN_STATE_DIR"],
+        [1341, "HERDR_PLUGIN_STATE_DIR"],
         [1246, "HERDR_APP_HOME"]
       ]
     },
@@ -1779,7 +1779,10 @@
         [189, "Herdr app installation or removal requires --input-json '{\"confirmed\":true}'"],
         [207, "Herdr owns this runtime. Install Herdr app support in a standalone state directory."],
         [212, "runtime/herdr-app/namedrop"],
-        [364, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."]
+        [362, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
+        [374, "Invalid recorded Herdr app mod path"],
+        [379, "Invalid recorded Herdr app mod path"],
+        [425, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."]
       ]
     },
     {

@@ -248,15 +248,24 @@ fn install_files_inner(
     let module = app.join("mods/namedrop");
     let record_file = record_path(home);
     let previous = read_json(&record_file)?;
-    if module.exists() && previous["module"] != json!(module) {
+    let recorded = previous["module"].as_str().map(Path::new);
+    if module.exists()
+        && !recorded.is_some_and(|old| installed_runtime::packages::same(old, &module))
+    {
         return Err(format!("{} is not managed by Namedrop", module.display()));
     }
     let mut keys = read_json(&app.join("keys.json"))?;
-    let mut applied = previous["inserted_keys"]
+    let same_app = recorded.is_none_or(|old| {
+        old.parent()
+            .and_then(Path::parent)
+            .is_some_and(|old| installed_runtime::packages::same(old, app))
+    });
+    let key_record = if same_app { &previous } else { &Value::Null };
+    let mut applied = key_record["inserted_keys"]
         .as_object()
         .cloned()
         .unwrap_or_default();
-    for (key, action) in previous["pending_keys"].as_object().into_iter().flatten() {
+    for (key, action) in key_record["pending_keys"].as_object().into_iter().flatten() {
         if keys["global"].get(key) == Some(action) {
             applied.insert(key.clone(), action.clone());
         }
@@ -286,7 +295,7 @@ fn install_files_inner(
         return Err("Namedrop mod is missing main.js or mod.json".into());
     }
     regular(&module.join("config.json"))?;
-    transaction.write(&lease, || {
+    let result = transaction.write(&lease, || {
         crate::locator::write_install_record(&lease, &crate::locator::install_record(home), state).map_err(|error| error.to_string())?;
     directory(app)?;
     directory(&app.join("mods"))?;
@@ -342,7 +351,59 @@ fn install_files_inner(
     Ok(
         json!({"host":"hc","state_directory":state,"module":module,"config":module.join("config.json"),"keys":keys_report,"confirmed":true,"integration_packages":packages,"shell_command":shell,"agent_integration_hook_activation":crate::user_hook_activation_guidance(Some(home),directories.agent_config(),crate::mux::MuxKind::Hc)}),
     )
-    })
+    })?;
+    if !same_app
+        && let Some(old_module) = previous["module"].as_str()
+        && let Err(error) = remove_app_files(Path::new(old_module), &previous, |path, text| {
+            crate::install::replace_if_changed(&lease, path, text, Some(0o600))
+        })
+    {
+        eprintln!(
+            "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."
+        );
+    }
+    Ok(result)
+}
+
+fn remove_app_files(
+    module: &Path,
+    record: &Value,
+    write_keys: impl FnOnce(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    if !module.is_absolute() || !module.ends_with("mods/namedrop") {
+        return Err("Invalid recorded Herdr app mod path".into());
+    }
+    let app = module
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("Invalid recorded Herdr app mod path")?;
+    let mut keys = read_json(&app.join("keys.json"))?;
+    let before = keys.clone();
+    if let Some(global) = keys.get_mut("global").and_then(Value::as_object_mut) {
+        for (key, action) in ["inserted_keys", "pending_keys"]
+            .iter()
+            .flat_map(|field| record[field].as_object().into_iter().flatten())
+        {
+            if global.get(key) == Some(action) {
+                global.remove(key);
+            }
+        }
+    }
+    if keys != before {
+        write_keys(
+            &app.join("keys.json"),
+            &render_keys(&original_keys(app)?, &keys)?,
+        )?;
+    }
+    match fs::symlink_metadata(module) {
+        Ok(metadata) if metadata.is_dir() => {
+            fs::remove_dir_all(module).map_err(|e| e.to_string())?
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(())
 }
 
 fn uninstall(
@@ -364,31 +425,11 @@ fn uninstall(
         return Err("HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop.".into());
     }
     let shared = installed_runtime::packages::checked_hosts(home, state)?.rex;
-    let mut keys = read_json(&app.join("keys.json"))?;
-    let before = keys.clone();
-    if let Some(global) = keys.get_mut("global").and_then(Value::as_object_mut) {
-        for (key, action) in ["inserted_keys", "pending_keys"]
-            .iter()
-            .flat_map(|field| record[field].as_object().into_iter().flatten())
-        {
-            if global.get(key) == Some(action) {
-                global.remove(key);
-            }
-        }
-    }
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
     lease.require_write()?;
-    if keys != before {
-        crate::install::replace_if_changed(
-            &lease,
-            &app.join("keys.json"),
-            &render_keys(&original_keys(app)?, &keys)?,
-            Some(0o600),
-        )?;
-    }
-    if fs::symlink_metadata(&module).is_ok_and(|m| m.is_dir()) {
-        fs::remove_dir_all(&module).map_err(|e| e.to_string())?;
-    }
+    remove_app_files(&module, &record, |path, text| {
+        crate::install::replace_if_changed(&lease, path, text, Some(0o600))
+    })?;
     let record_owner =
         crate::locator::read_install_record(&directories.agent_config().install_record(home));
     let remove_packages = !shared

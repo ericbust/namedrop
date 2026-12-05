@@ -1259,8 +1259,13 @@ def activate(root, args, *, verify='activate'):
                                                 postimage = mod_snapshot(staged)
                                                 prepared = True
                                     repaired = subprocess.run(command, capture_output=True, text=True, env=environment)
-                                    require(repaired.returncode == 0,
-                                            repaired.stderr.strip() or repaired.stdout.strip() or 'Repair did not complete.')
+                                    if repaired.returncode != 0:
+                                        try:
+                                            message = json.loads(repaired.stdout)['error']['message']
+                                        except (ValueError, KeyError, TypeError):
+                                            message = None
+                                        require(False, message or repaired.stderr.strip()
+                                                or f'Repair exited with status {repaired.returncode}.')
                                     policy.verify(json.loads(repaired.stdout))
                                 except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
                                     if host == 'hc' and prepared:

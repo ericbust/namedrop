@@ -100,7 +100,8 @@ elif 'install' in args and 'hc' in args:
         integration_packages=dict(codex=dict(installed=True))))))
 elif 'install' in args:
     if mode == 'rex-fail':
-        print('Start Rex to repair its installation.', file=sys.stderr)
+        print(json.dumps(dict(protocol_version='collab/v1', status='error',
+                              error=dict(message='Start Rex to repair its installation.'))))
         sys.exit(2)
     assert args[args.index('--input-json') + 1] == '{{"confirmed":true}}'
     with open(os.environ['CALLS'], 'a') as log:
@@ -612,6 +613,11 @@ class Installer(unittest.TestCase):
                 result = self.run_install('--host', requested, '--yes')
                 self.ok(result)
                 self.assertIn('sh scripts/install.sh --host ' + secondary, result.stderr)
+                if secondary == 'rex':
+                    self.assertEqual(result.stderr,
+                        'Warning: Rex repair did not complete: Start Rex to repair its installation. '
+                        'Run sh scripts/install.sh --host rex to repair it. '
+                        'The requested installation and new runtime remain installed.\n')
                 self.assertNotEqual((state / 'runtime/current').readlink(), old_revision)
                 self.assertEqual(secondary_record.read_bytes(), before_record)
                 self.assertEqual(self.snapshot(secondary_home), before_files)
