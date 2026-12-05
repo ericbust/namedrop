@@ -877,7 +877,13 @@ fn a_context_hook_without_a_runtime_or_a_session_binds_nothing() {
     ] {
         let state = State::new();
         let home = InBlock::of(&hook).hook(&state, &hook.local, &input, runtime);
-        assert_eq!(home.kind, MuxKind::Rex);
+        assert_eq!(
+            home,
+            HookHome {
+                kind: MuxKind::Rex,
+                location: home.location.clone()
+            }
+        );
         assert!(!state.0.join("rex").exists(), "{input} {runtime:?}");
     }
 }
@@ -892,7 +898,13 @@ fn a_context_hook_in_a_herdr_pane_speaks_herdr_and_binds_nothing() {
     for runtime in [Some(AgentRuntime::ClaudeCode), None] {
         let state = State::new();
         let home = herdr.hook(&state, &hook.local, &input("s1"), runtime);
-        assert_eq!(home.kind, MuxKind::Herdr);
+        assert_eq!(
+            home,
+            HookHome {
+                kind: MuxKind::Herdr,
+                location: home.location.clone()
+            }
+        );
         assert_eq!(
             home.location.map(|location| location.pane),
             Some(Some(PaneId::new("w1:p1")))

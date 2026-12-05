@@ -15,49 +15,71 @@ string_id!(TerminalId);
 /// `session_socket_id` for a connection made from one. A connection with no
 /// socket of its own, such as the CLI's without `--herdr-socket`, has an
 /// empty key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Endpoint {
     pub kind: MuxKind,
     pub key: String,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Host dispatch must enumerate every host; equality and membership would hide new hosts.
+#[derive(Clone, Copy, Debug)]
 pub enum MuxKind {
     Herdr,
     Rex,
+    Hc,
+}
+
+impl PartialEq for Endpoint {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
+            && self.key == other.key
+    }
+}
+
+impl Eq for Endpoint {}
+
+impl std::hash::Hash for Endpoint {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&std::mem::discriminant(&self.kind), state);
+        std::hash::Hash::hash(&self.key, state);
+    }
 }
 
 /// What starts a Rex endpoint's key: `rex:` and the absolute path of the
 /// server's primary Unix socket, as the server reports it. No Herdr value
 /// starts so, because Herdr values are absolute paths, `default`, or empty.
 pub const REX_SCHEME: &str = "rex:";
+/// Herdr app endpoint prefix; core IDs need not name a Unix socket.
+pub const HC_SCHEME: &str = "hc:";
 
 impl MuxKind {
-    pub fn text<'a>(self, herdr: &'a str, rex: &'a str) -> &'a str {
+    pub fn text<'a>(self, herdr: &'a str, rex: &'a str, hc: &'a str) -> &'a str {
         match self {
             Self::Herdr => herdr,
             Self::Rex => rex,
+            Self::Hc => hc,
         }
     }
 
     /// Translate only complete authored errors, preserving user data and protocol keys.
     pub fn authored_error(self, error: String) -> String {
-        if self == Self::Herdr {
-            return error;
+        match self {
+            Self::Herdr => return error,
+            Self::Rex | Self::Hc => {}
         }
         match error.as_str() {
-            "Namedrop is not activated for this space" => "Namedrop is not activated for this Rex session".to_owned(),
-            "the current pane is not live in this space" => "the current pane is not live in this Rex session".to_owned(),
-            "delivery attempt does not exist in this workspace" => "delivery attempt does not exist in this Rex session".to_owned(),
-            "coordination does not exist in this workspace" => "coordination does not exist in this Rex session".to_owned(),
-            "coordination requires its original workspace, address, and exact owner session" => "coordination requires its original Rex session, address, and exact owner session".to_owned(),
-            "allow-remote cannot run from a named terminal; run it from another pane in this workspace" => "allow-remote cannot run from a named terminal; run it from another pane in this Rex session".to_owned(),
+            "Namedrop is not activated for this space" => self.text("Namedrop is not activated for this space", "Namedrop is not activated for this Rex session", "Namedrop is not activated for this Herdr app space").to_owned(),
+            "the current pane is not live in this space" => self.text("the current pane is not live in this space", "the current pane is not live in this Rex session", "the current pane is not live in this Herdr app space").to_owned(),
+            "delivery attempt does not exist in this workspace" => self.text("delivery attempt does not exist in this workspace", "delivery attempt does not exist in this Rex session", "delivery attempt does not exist in this Herdr app space").to_owned(),
+            "coordination does not exist in this workspace" => self.text("coordination does not exist in this workspace", "coordination does not exist in this Rex session", "coordination does not exist in this Herdr app space").to_owned(),
+            "coordination requires its original workspace, address, and exact owner session" => self.text("coordination requires its original workspace, address, and exact owner session", "coordination requires its original Rex session, address, and exact owner session", "coordination requires its original Herdr app space, address, and exact owner session").to_owned(),
+            "allow-remote cannot run from a named terminal; run it from another pane in this workspace" => self.text("allow-remote cannot run from a named terminal; run it from another pane in this workspace", "allow-remote cannot run from a named terminal; run it from another pane in this Rex session", "allow-remote cannot run from a named terminal; run it from another pane in this Herdr app space").to_owned(),
             _ => error,
         }
     }
 
     pub fn title(self) -> &'static str {
-        self.text("Herdr", "Rex")
+        self.text("Herdr", "Rex", "Herdr app")
     }
 
     /// The multiplexer's name, as Namedrop records it for the changes its
@@ -66,6 +88,7 @@ impl MuxKind {
         match self {
             Self::Herdr => "herdr",
             Self::Rex => "rex",
+            Self::Hc => "hc",
         }
     }
 }
@@ -78,6 +101,8 @@ impl Endpoint {
     pub fn parse(value: &str) -> Self {
         let kind = if value.starts_with(REX_SCHEME) {
             MuxKind::Rex
+        } else if value.starts_with(HC_SCHEME) {
+            MuxKind::Hc
         } else {
             MuxKind::Herdr
         };
@@ -87,11 +112,16 @@ impl Endpoint {
         }
     }
 
-    /// The socket a liveness probe connects to: a Herdr key as it is, or the
-    /// absolute path after `rex:`, and `None` for a Rex key with no such path.
+    /// The socket a liveness probe connects to: a Herdr key as it is, or an
+    /// absolute path after `rex:` or `hc:`. Non-path IDs have no socket.
     pub fn unix_socket(&self) -> Option<&Path> {
         match self.kind {
             MuxKind::Herdr => Some(Path::new(&self.key)),
+            MuxKind::Hc => self
+                .key
+                .strip_prefix(HC_SCHEME)
+                .map(Path::new)
+                .filter(|path| path.is_absolute()),
             MuxKind::Rex => self
                 .key
                 .strip_prefix(REX_SCHEME)
@@ -438,7 +468,26 @@ mod tests {
     }
 
     #[test]
-    fn an_endpoint_is_rex_only_when_it_starts_with_rex_and_keeps_its_value() {
+    fn endpoint_identity_includes_host_and_key() {
+        use std::collections::HashSet;
+
+        let endpoints: HashSet<_> = [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc]
+            .into_iter()
+            .flat_map(|kind| {
+                ["same", "other"].map(|key| Endpoint {
+                    kind,
+                    key: key.into(),
+                })
+            })
+            .collect();
+        assert_eq!(endpoints.len(), 6);
+        for endpoint in &endpoints {
+            assert!(endpoints.contains(&endpoint.clone()));
+        }
+    }
+
+    #[test]
+    fn endpoint_prefixes_select_the_host_and_preserve_herdr_keys() {
         for (value, kind, socket) in [
             ("", MuxKind::Herdr, Some("")),
             ("default", MuxKind::Herdr, Some("default")),
@@ -447,9 +496,23 @@ mod tests {
             ("rex:/tmp/r.sock", MuxKind::Rex, Some("/tmp/r.sock")),
             ("rex:tmp/r.sock", MuxKind::Rex, None),
             ("rex:", MuxKind::Rex, None),
+            ("hc:/tmp/core.sock", MuxKind::Hc, Some("/tmp/core.sock")),
+            ("hc:core-id", MuxKind::Hc, None),
+            ("hc:", MuxKind::Hc, None),
+            (
+                "/tmp/hc:herdr.sock",
+                MuxKind::Herdr,
+                Some("/tmp/hc:herdr.sock"),
+            ),
         ] {
             let endpoint = Endpoint::parse(value);
-            assert_eq!((endpoint.kind, endpoint.key.as_str()), (kind, value));
+            assert_eq!(
+                endpoint,
+                Endpoint {
+                    kind,
+                    key: value.to_owned()
+                }
+            );
             assert_eq!(endpoint.unix_socket(), socket.map(Path::new), "{value:?}");
         }
     }

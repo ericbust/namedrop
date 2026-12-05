@@ -106,13 +106,31 @@ impl Home {
 }
 
 /// What a SessionStart or UserPromptSubmit hook takes from its home.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct HookHome {
     /// The multiplexer whose words the hook's notices use.
     pub kind: MuxKind,
     /// Where the hook records its turn, when its home has a place.
     pub location: Option<Location>,
 }
+
+impl PartialEq for HookHome {
+    fn eq(&self, other: &Self) -> bool {
+        (match (self.kind, other.kind) {
+            (MuxKind::Herdr, MuxKind::Herdr)
+            | (MuxKind::Rex, MuxKind::Rex)
+            | (MuxKind::Hc, MuxKind::Hc) => true,
+            (MuxKind::Herdr, MuxKind::Rex)
+            | (MuxKind::Herdr, MuxKind::Hc)
+            | (MuxKind::Rex, MuxKind::Herdr)
+            | (MuxKind::Rex, MuxKind::Hc)
+            | (MuxKind::Hc, MuxKind::Herdr)
+            | (MuxKind::Hc, MuxKind::Rex) => false,
+        }) && self.location == other.location
+    }
+}
+
+impl Eq for HookHome {}
 
 /// The variable a context hook's wrapper sets on the hook's command line to
 /// name its agent. A binary older than it ignores it, as it would not ignore
@@ -443,6 +461,7 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
         return Ok(match endpoint.kind {
             MuxKind::Herdr => Home::Herdr,
             MuxKind::Rex => Home::Rex(place(endpoint, None, None)),
+            MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
         });
     }
     if let Some(block) = set(inherited, "REX_BLOCK") {
@@ -459,19 +478,23 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
     match Locator::Endpoint.resolve(lookup) {
         Some((Name::Neutral, endpoint)) => {
             let endpoint = Endpoint::parse(&endpoint.to_string_lossy());
-            if endpoint.kind == MuxKind::Rex {
+            match endpoint.kind {
+                MuxKind::Herdr => return Ok(Home::Herdr),
+                MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+                MuxKind::Rex => {}
+            }
+            {
                 let neutral = |locator: Locator| {
                     locator
                         .resolve(lookup)
                         .and_then(|(_, value)| value.into_string().ok())
                 };
-                return Ok(Home::Rex(place(
+                Ok(Home::Rex(place(
                     endpoint,
                     neutral(Locator::Space),
                     neutral(Locator::Pane),
-                )));
+                )))
             }
-            Ok(Home::Herdr)
         }
         _ => Ok(Home::Herdr),
     }

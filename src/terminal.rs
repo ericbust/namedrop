@@ -54,6 +54,7 @@ pub fn execute_terminal<M: MuxRead, C: Clock, I: IdGenerator>(
         .ok_or(runtime.mux.endpoint().kind.text(
             "terminal runner requires its current Herdr pane",
             "terminal runner requires its current Rex pane",
+            "terminal runner requires its current Herdr app pane",
         ))?;
     if pane.agent.is_some() {
         return Err("terminal pane now contains an agent; command was not executed".to_owned());
@@ -410,6 +411,7 @@ pub fn detect_pane_type<M: MuxRead, C, I>(
                 .text(
                     "name must run from the Herdr pane being named",
                     "name must run from the Rex pane being named",
+                    "name must run from the Herdr app pane being named",
                 )
                 .to_owned()
         })?;

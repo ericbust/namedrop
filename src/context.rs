@@ -443,6 +443,7 @@ where
             .text(
                 "the current Herdr pane is required for snapshot publication",
                 "the current Rex pane is required for snapshot publication",
+                "the current Herdr app pane is required for snapshot publication",
             )
             .to_owned()
     })?;
@@ -743,6 +744,7 @@ where
                     StoreError::invalid_input(runtime.mux.endpoint().kind.text(
                         "the current Herdr pane is required for context inspection",
                         "the current Rex pane is required for context inspection",
+                        "the current Herdr app pane is required for context inspection",
                     ))
                 })?;
                 Some(registered_current_address(
@@ -895,6 +897,7 @@ where
                     StoreError::invalid_input(runtime.mux.endpoint().kind.text(
                         "the current Herdr pane is required for Agent Session context reads",
                         "the current Rex pane is required for Agent Session context reads",
+                        "the current Herdr app pane is required for Agent Session context reads",
                     ))
                 })?;
                 Some(registered_current_address(

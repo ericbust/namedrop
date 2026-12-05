@@ -297,6 +297,80 @@ class ActivationChecks(unittest.TestCase):
             self.assertEqual(held, [True, os.readlink(runtime_directory / 'current')])
             self.assertEqual((owner.read_text(), stat.S_IMODE(owner.stat().st_mode)), ('herdr\n', 0o600))
 
+    def test_rex_host_record_preserves_legacy_owner_through_success_and_rollback(self):
+        import runtime_install
+        with tempfile.TemporaryDirectory(prefix='namedrop-host-record-') as directory:
+            base = Path(directory)
+            env = environment(base)
+            root = base / 'checkout'
+            shutil.copytree(REPO / 'scripts', root / 'scripts')
+            schema(base / 'state/namedrop.sqlite3')
+            installation = mock.Mock()
+            installation.source.return_value = {'kind': 'release'}
+            installation.session_panes.return_value = ([], [])
+            fixture_release(root)
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(runtime_install, 'Install', return_value=installation), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                original_run = subprocess.run
+                def run_with_host(args, *positional, **kwargs):
+                    if args[0] == str(base / 'state/runtime/namedrop'):
+                        self.assertEqual((base / 'state/runtime/host').read_text(), 'rex\n')
+                    return original_run(args, *positional, **kwargs)
+                with mock.patch.object(subprocess, 'run', side_effect=run_with_host):
+                    self.assertEqual(runtime.activate(root.resolve(), [], verify='install'), 0)
+                published = base / 'state/runtime'
+                self.assertEqual((published / 'owner').read_text(), 'standalone\n')
+                self.assertEqual((published / 'host').read_text(), 'rex\n')
+                selected = os.readlink(published / 'current')
+                fixture_release(root, number=2, failure=True)
+                self.assertEqual(runtime.activate(root.resolve(), [], verify='install'), 7)
+                self.assertEqual(os.readlink(published / 'current'), selected)
+                self.assertEqual((published / 'owner').read_text(), 'standalone\n')
+                self.assertEqual((published / 'host').read_text(), 'rex\n')
+                (published / 'host').unlink()
+                self.assertEqual(runtime.activate(root.resolve(), [], verify='install'), 7)
+                self.assertEqual((published / 'host').read_text(), 'rex\n')
+                self.assertEqual((published / 'owner').read_text(), 'standalone\n')
+
+    def test_install_owner_and_host_are_separate_records(self):
+        from runtime_install import Install
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            published = state / 'runtime'
+            published.mkdir()
+            install = Install(state, state, state / 'namedrop')
+            for value in ('rex', 'hc'):
+                (published / 'owner').write_text(value)
+                with self.assertRaisesRegex(RuntimeError, 'Invalid Namedrop runtime owner'):
+                    install.check_owner()
+                self.assertFalse(runtime.standalone_owner(published))
+            (published / 'owner').write_text('standalone')
+            install.check_owner()
+            for value in ('herdr', 'garbage'):
+                (published / 'host').write_text(value)
+                with self.assertRaisesRegex(RuntimeError, 'Invalid Namedrop runtime host'):
+                    install.check_owner()
+            (published / 'host').write_text('hc')
+            with self.assertRaisesRegex(RuntimeError, 'Herdr app install'):
+                install.check_owner()
+            (published / 'host').write_text('rex')
+            install.check_owner()
+            (published / 'host').unlink()
+            (published / 'host').symlink_to(published / 'owner')
+            with self.assertRaisesRegex(RuntimeError, 'unexpected type'):
+                install.check_owner()
+
+    def test_legacy_herdr_takeover_overrides_stale_standalone_host(self):
+        from runtime_install import Install
+        with tempfile.TemporaryDirectory(prefix='namedrop-host-takeover-') as directory:
+            state = Path(directory)
+            (state / 'runtime').mkdir()
+            (state / 'runtime/host').write_text('rex\n')
+            (state / 'runtime/owner').write_text('herdr\n')
+            with self.assertRaisesRegex(RuntimeError, "ND-INSTALL-002:.*Herdr's install"):
+                Install(state, state, state / 'namedrop').check_owner()
+
     def test_run_sh_shape_means_herdr_state_and_activate(self):
         with tempfile.TemporaryDirectory(prefix='namedrop-u4-') as directory:
             base = Path(directory)

@@ -57,7 +57,7 @@ pub(crate) fn handoff(
     let mut candidates = Vec::new();
     if let Some(old) = crate::locator::read_install_record(&crate::locator::install_record(home))
         && !same(&old, state)
-        && owner(&old)? == Some(Owner::Standalone)
+        && owner(&old)? == Some(Owner::Rex)
         && old.join("runtime/namedrop").is_file()
     {
         candidates.push(old);

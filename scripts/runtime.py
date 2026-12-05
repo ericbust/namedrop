@@ -167,8 +167,7 @@ def gate_holders(path):
 
 
 def standalone_owner(runtime):
-    """Whether `runtime` belongs to a standalone (Rex) install, whose
-    Namedrop screens are Rex screens, not Herdr popups."""
+    """Whether `runtime` belongs to an install outside the Herdr TUI."""
     try:
         return (runtime / 'owner').read_text().strip() == 'standalone'
     except (OSError, ValueError):
@@ -1160,6 +1159,8 @@ def activate(root, args, *, verify='activate'):
         try:
             with lock(runtime, 'packages.lock'):
                 write_owned(runtime / 'owner', 'standalone\n' if installation else 'herdr\n', 0o600)
+                if installation:
+                    write_owned(runtime / 'host', 'rex\n', 0o600)
             result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
             if result.returncode == 0:
                 payload = json.loads(result.stdout)

@@ -62,6 +62,16 @@ def owner(state, which='this Namedrop state'):
         raise ValueError(f'Namedrop cannot read the owner of {which} in {path}: it is not a readable file. '
                          'Inspect that file, then run sh scripts/install.sh again.') from None
     require(value in (None, 'standalone', 'herdr'), f'Invalid Namedrop runtime owner in {state}')
+    if value == 'standalone':
+        host = runtime / 'host'
+        require(not host.is_symlink(), f'Runtime file has an unexpected type: {host}')
+        if host.exists():
+            try:
+                value = host.read_text().strip()
+            except (OSError, UnicodeDecodeError):
+                raise ValueError(f'Namedrop cannot read the host of {which} in {host}: it is not a readable file. '
+                                 'Inspect that file, then run sh scripts/install.sh again.') from None
+            require(value in ('rex', 'hc'), f'Invalid Namedrop runtime host in {state}')
     return value
 
 
@@ -161,6 +171,8 @@ try:
         require(reason != 'herdr_handoff', 'Namedrop is moving to Herdr. Run Activate Namedrop in Herdr again.')
         require(reason == 'removed', f'Invalid Namedrop retirement marker in {state}')
     selected_owner = owner(state)
+    require(selected_owner != 'hc', "ND-INSTALL-002: Namedrop's shared agent packages belong to the Herdr app install in "
+            f'{state}. Use that install to update them.')
     require(recorded or selected_owner != 'herdr',
             "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "
             f'{state}. Run Activate Namedrop in Herdr to update them.')

@@ -587,11 +587,20 @@ impl Observer {
         identity: &NativeIdentity,
         viewport: SourceViewport,
     ) -> io::Result<Self> {
-        if Endpoint::parse(&binding.namespace.session_socket_id).kind != MuxKind::Herdr {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "live peek is not available in Rex panes",
-            ));
+        match Endpoint::parse(&binding.namespace.session_socket_id).kind {
+            MuxKind::Herdr => {}
+            MuxKind::Rex => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "live peek is not available in Rex panes",
+                ));
+            }
+            MuxKind::Hc => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "live peek is not available in Herdr app panes",
+                ));
+            }
         }
         let mut command = Command::new(std::env::current_exe()?);
         command

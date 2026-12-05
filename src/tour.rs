@@ -245,8 +245,16 @@ pub fn all() -> Result<Vec<Presentation>, String> {
 }
 
 pub fn all_for(kind: crate::mux::MuxKind) -> Result<Vec<Presentation>, String> {
+    match kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {}
+        crate::mux::MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+    }
     let mut presentations = all()?;
-    if kind == crate::mux::MuxKind::Rex {
+    if match kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    } {
         let palette = |name: &str| {
             crate::rex_ui::ACTIONS
                 .iter()
@@ -450,7 +458,8 @@ where
                 "{}: {error}",
                 runtime.mux.endpoint().kind.text(
                     "Herdr returned an unreadable popup result",
-                    "Rex returned an unreadable screen result"
+                    "Rex returned an unreadable screen result",
+                    "Herdr app returned an unreadable screen result"
                 )
             )
         }
@@ -478,9 +487,17 @@ where
         |reason: &str| json!({"shown": false, "presentation_id": CURRENT_ID, "reason": reason});
     let failed = |reason: &str, error: String| json!({"shown": false, "presentation_id": CURRENT_ID, "reason": reason, "error": error});
 
+    match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {}
+        crate::mux::MuxKind::Hc => return not_shown("unsupported"),
+    }
     // A detached Rex block is in no window for a layer to float over, and
     // trying would spend the once-only marker on a tour nobody saw.
-    let rex = runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex;
+    let rex = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    };
     let agents = || {
         discovered
             .panes
@@ -513,7 +530,11 @@ where
     }
     let opened = crate::lifecycle::apply_popup(runtime, PopupScreen::Tour, target.facts());
     if matches!(opened, Ok(crate::mux::Applied::Unsupported))
-        && runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex
+        && match runtime.mux.endpoint().kind {
+            crate::mux::MuxKind::Herdr => false,
+            crate::mux::MuxKind::Rex => true,
+            crate::mux::MuxKind::Hc => false,
+        }
     {
         return match reset(runtime.state_directory, CURRENT_ID) {
             Ok(_) => not_shown("unsupported"),
@@ -531,7 +552,8 @@ where
                     "{}: {error}",
                     runtime.mux.endpoint().kind.text(
                         "Herdr returned an unreadable popup result",
-                        "Rex returned an unreadable screen result"
+                        "Rex returned an unreadable screen result",
+                        "Herdr app returned an unreadable screen result"
                     )
                 )
             }

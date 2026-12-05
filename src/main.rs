@@ -347,7 +347,13 @@ fn main() -> ExitCode {
             .as_deref()
             .map(namedrop::mux::Endpoint::parse);
         return match (selected_state.as_deref(), endpoint) {
-            (Some(state), Some(endpoint)) if endpoint.kind == namedrop::mux::MuxKind::Rex => {
+            (Some(state), Some(endpoint))
+                if match endpoint.kind {
+                    namedrop::mux::MuxKind::Herdr => false,
+                    namedrop::mux::MuxKind::Rex => true,
+                    namedrop::mux::MuxKind::Hc => false,
+                } =>
+            {
                 namedrop::rex_bridge::run(state, &endpoint)
             }
             _ => {
@@ -363,7 +369,13 @@ fn main() -> ExitCode {
             .as_deref()
             .map(namedrop::mux::Endpoint::parse);
         return match (selected_state.as_deref(), endpoint) {
-            (Some(state), Some(endpoint)) if endpoint.kind == namedrop::mux::MuxKind::Rex => {
+            (Some(state), Some(endpoint))
+                if match endpoint.kind {
+                    namedrop::mux::MuxKind::Herdr => false,
+                    namedrop::mux::MuxKind::Rex => true,
+                    namedrop::mux::MuxKind::Hc => false,
+                } =>
+            {
                 namedrop::relay_worker(state, &endpoint, label);
                 ExitCode::SUCCESS
             }
@@ -511,7 +523,11 @@ fn main() -> ExitCode {
             .endpoint
             .as_deref()
             .map(namedrop::mux::Endpoint::parse)
-            .filter(|endpoint| endpoint.kind == namedrop::mux::MuxKind::Rex);
+            .filter(|endpoint| match endpoint.kind {
+                namedrop::mux::MuxKind::Herdr => false,
+                namedrop::mux::MuxKind::Rex => true,
+                namedrop::mux::MuxKind::Hc => false,
+            });
         let (Some(state), Some(endpoint)) = (selected_state.as_deref(), endpoint) else {
             eprintln!("namedrop relay accept needs a rex: --endpoint and a state directory");
             return ExitCode::from(64);
@@ -612,7 +628,7 @@ fn main() -> ExitCode {
     if let Some(config) = cli.shortcuts_config() {
         match home::resolve(&cli.runtime.flags(), inherited) {
             Err(error) => return finish("ui.install-shortcuts", Err(error)),
-            Ok(home) if home.kind() == namedrop::mux::MuxKind::Rex => return finish("ui.install-shortcuts", Err(
+            Ok(home) if match home.kind() { namedrop::mux::MuxKind::Herdr => false, namedrop::mux::MuxKind::Rex => true, namedrop::mux::MuxKind::Hc => false } => return finish("ui.install-shortcuts", Err(
                 "Rex shortcuts come from namedrop.lua. Run sh scripts/install.sh, then use Namedrop Doctor to see the keys in effect.".into(),
             )),
             Ok(_) => {}
@@ -763,8 +779,11 @@ fn run_bound_operation(
     // itself, against the host list.
     if is_message_operation(operation)
         && !(namedrop::names_remote_host(operation, &input)
-            && home::resolve(&options.flags(), inherited)
-                .is_ok_and(|home| home.kind() == namedrop::mux::MuxKind::Rex))
+            && home::resolve(&options.flags(), inherited).is_ok_and(|home| match home.kind() {
+                namedrop::mux::MuxKind::Herdr => false,
+                namedrop::mux::MuxKind::Rex => true,
+                namedrop::mux::MuxKind::Hc => false,
+            }))
         && let Err(error) = validate_message_input(operation, input.clone())
     {
         return Ran::Refused(error);
@@ -1183,7 +1202,11 @@ fn run_rex_action(
         .endpoint
         .as_deref()
         .map(namedrop::mux::Endpoint::parse)
-        .is_none_or(|e| e.kind != namedrop::mux::MuxKind::Rex)
+        .is_none_or(|e| match e.kind {
+            namedrop::mux::MuxKind::Herdr => true,
+            namedrop::mux::MuxKind::Rex => false,
+            namedrop::mux::MuxKind::Hc => true,
+        })
     {
         return Err("Namedrop Rex actions need a rex: --endpoint".into());
     }
@@ -1220,7 +1243,7 @@ fn rex_action_in(
 /// screen refused before it starts waits for one key, as its own refusals do.
 fn refuse_before_screen(cli: &Cli, inherited: &dyn Inherited, code: u8) -> ExitCode {
     if matches!(cli.naming_ui(), Some((false, _)))
-        && popup_input::is_rex(&cli.runtime, inherited)
+        && popup_input::keeps_failed_screen_open(&cli.runtime, inherited)
         && popup_input::wait_for_key().is_ok()
     {
         return ExitCode::SUCCESS;
@@ -1742,17 +1765,20 @@ fn run_mailbox_wake_hook(
 ) -> ExitCode {
     let wake = move || -> Result<(), String> {
         let home = home::resolve(&home::Flags::default(), inherited)?;
-        if let Home::Rex(place) = &home {
-            let space = place
-                .space
-                .as_ref()
-                .ok_or("a Rex mailbox wake needs the space its starter gave it")?;
-            return schedule_mailbox_workers(
-                state_directory,
-                &place.endpoint.key,
-                space.as_str(),
-                AfterScheduling::Wait { gate },
-            );
+        match &home {
+            Home::Rex(place) => {
+                let space = place
+                    .space
+                    .as_ref()
+                    .ok_or("a Rex mailbox wake needs the space its starter gave it")?;
+                return schedule_mailbox_workers(
+                    state_directory,
+                    &place.endpoint.key,
+                    space.as_str(),
+                    AfterScheduling::Wait { gate },
+                );
+            }
+            Home::Herdr | Home::RexDeferred(_) => {}
         }
         let location = home
             .location(inherited)

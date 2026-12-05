@@ -482,7 +482,11 @@ fn fixed_folder(
 
 /// Whether the space is in a Rex session, where Namedrop opens nothing yet.
 fn in_rex(namespace: &StateNamespace) -> bool {
-    Endpoint::parse(&namespace.session_socket_id).kind == MuxKind::Rex
+    match Endpoint::parse(&namespace.session_socket_id).kind {
+        MuxKind::Herdr => false,
+        MuxKind::Rex => true,
+        MuxKind::Hc => false,
+    }
 }
 
 /// One Herdr session, reached on the socket of a space Namedrop knows.

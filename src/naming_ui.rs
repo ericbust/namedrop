@@ -66,12 +66,14 @@ pub(super) fn launch_in_runtime(
         .ok_or(runtime.mux.endpoint().kind.text(
             "This popup requires an active Herdr space",
             "This screen requires an active Rex session",
+            "This screen requires an active Herdr app space",
         ))?;
     let pane = runtime
         .current_pane_id
         .ok_or(runtime.mux.endpoint().kind.text(
             "This popup requires an active Herdr pane",
             "This screen requires an active Rex pane",
+            "This screen requires an active Herdr app pane",
         ))?;
     let origin = target_pane(runtime)?;
     if mode == UiMode::Tour {
@@ -99,6 +101,7 @@ fn target_pane(runtime: &Runtime<'_>) -> Result<DiscoveredPane, String> {
     let workspace = runtime.workspace_id.ok_or(kind.text(
         "This popup is missing its invoking space",
         "This screen is missing its invoking session",
+        "This screen is missing its invoking space",
     ))?;
     discover_worktree_for_workspace(runtime.mux, workspace)?
         .panes
@@ -107,6 +110,7 @@ fn target_pane(runtime: &Runtime<'_>) -> Result<DiscoveredPane, String> {
         .ok_or_else(|| {
             kind.text(
                 "The invoking pane has closed. Open the popup again from your pane.",
+                "The invoking pane has closed. Open the screen again from your pane.",
                 "The invoking pane has closed. Open the screen again from your pane.",
             )
             .to_owned()
@@ -149,7 +153,7 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
             clear_screen();
             let _ = io::stdout().flush();
             let _ = write_frame(&mut io::stderr().lock(), &rows, popup_dimensions().1, color);
-            if super::popup_input::is_rex(options, inherited) {
+            if super::popup_input::keeps_failed_screen_open(options, inherited) {
                 // Rex retains quick nonzero exits, even after the error was acknowledged.
                 if super::popup_input::read_close_key().is_ok() {
                     return ExitCode::SUCCESS;
@@ -166,12 +170,15 @@ pub(super) fn run(options: &RuntimeOptions, inherited: &dyn Inherited, mode: UiM
 /// explicit `--endpoint`, so its home has no pane: its own block is only in
 /// the `REX_BLOCK` Rex gives it.
 fn observing_pane(options: &RuntimeOptions, inherited: &dyn Inherited) -> Option<String> {
-    if let Ok(Home::Rex(place)) = home::resolve(&options.flags(), inherited) {
-        return inherited
-            .var("REX_BLOCK")
-            .and_then(|block| block.into_string().ok())
-            .filter(|block| !block.is_empty())
-            .or(place.pane.map(|pane| pane.as_str().to_owned()));
+    match home::resolve(&options.flags(), inherited) {
+        Ok(Home::Rex(place)) => {
+            return inherited
+                .var("REX_BLOCK")
+                .and_then(|block| block.into_string().ok())
+                .filter(|block| !block.is_empty())
+                .or(place.pane.map(|pane| pane.as_str().to_owned()));
+        }
+        Ok(Home::Herdr | Home::RexDeferred(_)) | Err(_) => {}
     }
     super::location(options, inherited)
         .and_then(|location| location.pane)
@@ -188,17 +195,20 @@ fn run_prompt(
         kind.text(
             "This popup is missing its invoking space",
             "This screen is missing its invoking session",
+            "This screen is missing its invoking space",
         )
     })?;
     let pane = env::var("NAMEDROP_TARGET_PANE").map_err(|_| {
         kind.text(
             "This popup is missing its invoking pane",
             "This screen is missing its invoking pane",
+            "This screen is missing its invoking pane",
         )
     })?;
     let terminal = env::var("NAMEDROP_TARGET_TERMINAL").map_err(|_| {
         kind.text(
             "This popup is missing its invoking terminal",
+            "This screen is missing its invoking terminal",
             "This screen is missing its invoking terminal",
         )
     })?;
@@ -214,6 +224,7 @@ fn run_prompt(
             return Err(kind
                 .text(
                     "The invoking pane changed. Close this popup and open it again.",
+                    "The invoking pane changed. Close this screen and open it again.",
                     "The invoking pane changed. Close this screen and open it again.",
                 )
                 .to_owned());
@@ -304,7 +315,11 @@ fn doctor_prompt(runtime: &Runtime<'_>, terminal: &str, session: &str) -> Result
 /// `None` when the person cancelled.
 fn name_prompt(runtime: &Runtime<'_>, terminal: &str) -> Result<Option<String>, String> {
     let mut activation_notice = String::new();
-    if runtime.mux.endpoint().kind == namedrop::mux::MuxKind::Rex {
+    if match runtime.mux.endpoint().kind {
+        namedrop::mux::MuxKind::Herdr => false,
+        namedrop::mux::MuxKind::Rex => true,
+        namedrop::mux::MuxKind::Hc => true,
+    } {
         let workspace = runtime
             .workspace_id
             .ok_or("This screen is missing its invoking session")?;

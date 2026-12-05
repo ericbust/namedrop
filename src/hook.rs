@@ -97,6 +97,11 @@ pub fn codex_app_server_hook_output(kind: crate::mux::MuxKind) -> Value {
             notice::advice_lines(false).collect::<Vec<_>>(),
             notice::banner(),
         ),
+        crate::mux::MuxKind::Hc => (
+            notice::hc_agent_guidance(),
+            notice::hc_advice_lines().collect::<Vec<_>>(),
+            notice::hc_banner(),
+        ),
         crate::mux::MuxKind::Rex => (
             notice::rex_agent_guidance(),
             notice::rex_advice_lines().collect::<Vec<_>>(),
@@ -313,7 +318,8 @@ fn no_named_agents(kind: crate::mux::MuxKind) -> String {
         crate::persona::ROSTER_MARKER,
         kind.text(
             "No named agents in this Herdr space.",
-            "No named agents in this Rex session."
+            "No named agents in this Rex session.",
+            "No named agents in this Herdr app space."
         )
     )
 }
@@ -467,6 +473,7 @@ where
 {
     let context = runtime.mux.endpoint().kind.text(
         AUTHENTICATED_DELIVERY_CONTEXT,
+        REX_AUTHENTICATED_DELIVERY_CONTEXT,
         REX_AUTHENTICATED_DELIVERY_CONTEXT,
     );
     let attestation = match armed {

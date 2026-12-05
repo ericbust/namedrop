@@ -502,6 +502,24 @@ class Installer(unittest.TestCase):
         self.refused(f"Namedrop cannot read the owner of this Namedrop state in {state / 'runtime/owner'}: "
                      'it is not a readable file.')
 
+    def test_a_standalone_host_that_cannot_be_read_is_named(self):
+        state = self.root / 'selected state'
+        runtime = state / 'runtime'
+        runtime.mkdir(parents=True)
+        (runtime / 'owner').write_text('standalone\n')
+        self.env['NAMEDROP_STATE_DIR'] = str(state)
+        host = runtime / 'host'
+        message = (f'Namedrop cannot read the host of this Namedrop state in {host}: '
+                   'it is not a readable file. Inspect that file, then run sh scripts/install.sh again.')
+        host.mkdir()
+        self.refused(message)
+        host.rmdir()
+        host.write_bytes(b'\xffrex')
+        self.refused(message)
+        host.unlink()
+        host.symlink_to(runtime / 'owner')
+        self.refused(f'Runtime file has an unexpected type: {host}')
+
     def test_herdr_adoption_publishes_nothing(self):
         state = self.record('herdr')
         package = self.archive()

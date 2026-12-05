@@ -558,14 +558,20 @@ fn constraint_reason(constraint: &str, kind: crate::mux::MuxKind) -> String {
         "registration_required" => "the recipient has no active Namedrop registration",
         "integration_repair_required" => "the recipient's Namedrop integration needs repair",
         "terminal_contains_agent" => "that terminal now holds an agent",
-        "space_paused" => kind.text("this space is paused", "this Rex session is paused"),
+        "space_paused" => kind.text(
+            "this space is paused",
+            "this Rex session is paused",
+            "this Herdr app space is paused",
+        ),
         "space_inactive" => kind.text(
             "Namedrop is not active in this space",
             "Namedrop is not active in this Rex session",
+            "Namedrop is not active in this Herdr app space",
         ),
         "reconciliation_required" => kind.text(
             "this space needs reconciliation",
             "this Rex session needs reconciliation",
+            "this Herdr app space needs reconciliation",
         ),
         "thread_paused" => "the thread is paused",
         "thread_stopped" => "the thread is stopped",

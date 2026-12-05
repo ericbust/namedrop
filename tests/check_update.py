@@ -302,6 +302,8 @@ class UpdateCheck(unittest.TestCase):
         owner = self.state / 'runtime/owner'
         for label, write in [
                 ('Herdr', lambda: owner.write_text('Herdr\n')),
+                ('rex', lambda: owner.write_text('rex\n')),
+                ('hc', lambda: owner.write_text('hc\n')),
                 ('empty', lambda: owner.write_text('')),
                 ('standalone-ish', lambda: owner.write_text('standalone-ish\n')),
                 ('not UTF-8', lambda: owner.write_bytes(b'\xffstandalone')),

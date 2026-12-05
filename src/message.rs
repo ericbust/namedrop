@@ -960,6 +960,7 @@ fn pane_author<'a, M, C, I>(runtime: &LifecycleRuntime<'a, M, C, I>) -> Result<A
             .text(
                 "the current Herdr pane is required to resolve the sender",
                 "the current Rex pane is required to resolve the sender",
+                "the current Herdr app pane is required to resolve the sender",
             )
             .to_owned()
     })
@@ -2269,9 +2270,11 @@ fn prepare_in_home<M, C, I>(
     input: MessageOperationInput,
     runtime: &LifecycleRuntime<'_, M, C, I>,
 ) -> Result<PreparedMessageOperation, String> {
-    let rex = crate::mux::Endpoint::parse(runtime.session_socket_id).kind
-        == crate::mux::MuxKind::Rex
-        && names_remote_host(operation, &json!({"source": input.source}));
+    let rex = match crate::mux::Endpoint::parse(runtime.session_socket_id).kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    } && names_remote_host(operation, &json!({"source": input.source}));
     if rex && operation == "send" {
         let hosts = crate::relay::Hosts::read()?;
         return prepare_source_message(input, &hosts);

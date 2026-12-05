@@ -20,8 +20,17 @@ class Install:
         require(not owner.is_symlink(), f'Runtime file has an unexpected type: {owner}')
         value = owner.read_text().strip() if owner.exists() else 'herdr' if (runtime / 'current').exists() else None
         require(value in (None, 'herdr', 'standalone'), f'Invalid Namedrop runtime owner in {self.state}')
+        if value == 'standalone':
+            host = runtime / 'host'
+            require(not host.is_symlink(), f'Runtime file has an unexpected type: {host}')
+            if host.exists():
+                value = host.read_text().strip()
+                require(value in ('rex', 'hc'), f'Invalid Namedrop runtime host in {self.state}')
         require(value != 'herdr', "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "
                 f'{self.state}. Run Activate Namedrop in Herdr to update them.')
+
+        require(value != 'hc', "ND-INSTALL-002: Namedrop's shared agent packages belong to the Herdr app install in "
+                f'{self.state}. Use that install to update them.')
 
     def survey(self):
         panes, stopped, unchecked = rex_session_panes(all_endpoints=True)

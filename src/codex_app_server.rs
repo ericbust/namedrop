@@ -46,20 +46,21 @@ pub(crate) fn advice(lingering: bool, kind: MuxKind) -> Value {
         "status": "codex_shared_app_server",
         "summary": summary(kind),
         "explanation": explanation(lingering, kind),
-        "fix": kind.text(FIX, REX_FIX),
+        "fix": kind.text(FIX, REX_FIX, HC_FIX),
         "steps": match kind {
             MuxKind::Herdr => STEPS,
             MuxKind::Rex => REX_STEPS,
+            MuxKind::Hc => HC_STEPS,
         },
     })
 }
 
 pub(crate) fn summary(kind: MuxKind) -> &'static str {
-    kind.text(SUMMARY, REX_SUMMARY)
+    kind.text(SUMMARY, REX_SUMMARY, HC_SUMMARY)
 }
 
 pub(crate) fn explanation(lingering: bool, kind: MuxKind) -> String {
-    let explanation = kind.text(EXPLANATION, REX_EXPLANATION);
+    let explanation = kind.text(EXPLANATION, REX_EXPLANATION, HC_EXPLANATION);
     if lingering {
         format!("{explanation} {LINGERING}")
     } else {
@@ -126,6 +127,42 @@ pub(crate) fn rex_banner() -> String {
 pub(crate) fn rex_agent_guidance() -> String {
     format!(
         "Namedrop shared app-server notice. Relay the notice below to the person once, in plain words, in your next reply. Run none of its commands without the person's approval. If they approve, run `{DISABLE}`, then tell them that `{STOP}` disconnects this session too before you run it, and remind them to restart Codex in each of its Rex panes. To fix one session only, they can start it with `{PER_SESSION}`."
+    )
+}
+
+pub(crate) const HC_SUMMARY: &str = "Codex runs its sessions through its shared app-server, so Namedrop cannot tell which Herdr app pane each Codex session is in.";
+
+pub(crate) const HC_EXPLANATION: &str = "Since version 0.162, Codex starts one background app-server for each Codex home (CODEX_HOME) and runs every session's hooks inside it. That server keeps the environment of wherever it was first started, not of the pane you type in, and its hooks run outside the pane's program. Namedrop then cannot bind a Codex session to its pane: the agent cannot take a mention name, and mentions to it stay queued. Submitting another prompt does not help. The server also updates and restarts itself, which can close an open Codex window the next time it saves a setting.";
+
+pub(crate) const HC_FIX: &str = "The fix turns the shared app-server off, so each Codex runs inside its own pane, where Namedrop can see it. While it is off, the `codex agents` session browser and Codex remote control are unavailable. Namedrop never changes Codex settings: run the steps yourself, or let the agent in the pane run them once you approve.";
+
+pub(crate) const HC_STEPS: [&str; 7] = [
+    DISABLE,
+    STOP,
+    "Then restart Codex in each of its Herdr app panes. The stop is needed because a running server keeps taking new sessions even with the setting off. It disconnects every open Codex window that uses it, including the one whose agent ran these steps for you; relaunch those windows.",
+    "To fix one session only, leave the setting on and start that Codex with:",
+    PER_SESSION,
+    "To undo the fix and turn the shared app-server back on:",
+    ENABLE,
+];
+
+/// `advice_lines`, `banner`, and `agent_guidance` for a Codex whose hooks
+/// run in a Herdr app home.
+pub(crate) fn hc_advice_lines() -> impl Iterator<Item = &'static str> {
+    [HC_SUMMARY, HC_EXPLANATION, HC_FIX]
+        .into_iter()
+        .chain(HC_STEPS)
+}
+
+pub(crate) fn hc_banner() -> String {
+    format!(
+        "Namedrop: Codex runs through its shared app-server, so Namedrop cannot tell which Herdr app pane this session is in; mentions to it stay queued. Fix: {DISABLE}, then {STOP}, then restart Codex in its panes. One session only: {PER_SESSION}. Undo: {ENABLE}. Namedrop changes nothing itself; see namedrop doctor."
+    )
+}
+
+pub(crate) fn hc_agent_guidance() -> String {
+    format!(
+        "Namedrop shared app-server notice. Relay the notice below to the person once, in plain words, in your next reply. Run none of its commands without the person's approval. If they approve, run `{DISABLE}`, then tell them that `{STOP}` disconnects this session too before you run it, and remind them to restart Codex in each of its Herdr app panes. To fix one session only, they can start it with `{PER_SESSION}`."
     )
 }
 

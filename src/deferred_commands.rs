@@ -205,8 +205,12 @@ impl Request {
                 required(&input, "reminder_id")?;
             }
             Operation::Send | Operation::Reply => {
-                let rex = crate::mux::Endpoint::parse(&caller.namespace.session_socket_id).kind
-                    == crate::mux::MuxKind::Rex;
+                let rex =
+                    match crate::mux::Endpoint::parse(&caller.namespace.session_socket_id).kind {
+                        crate::mux::MuxKind::Herdr => false,
+                        crate::mux::MuxKind::Rex => true,
+                        crate::mux::MuxKind::Hc => false,
+                    };
                 if !(rex && crate::names_remote_host(operation.token(), &input)) {
                     crate::validate_message_input(operation.token(), input.clone())?;
                 }
@@ -441,6 +445,7 @@ pub fn try_defer(
         )
         .ok_or(Endpoint::parse(&target.socket).kind.text(
             "plugin state is required for deferred commands",
+            "a state directory is required for deferred commands",
             "a state directory is required for deferred commands",
         ))?;
         let workspace = target

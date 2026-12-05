@@ -81,7 +81,7 @@ pub fn render_command_result_to_text_for(
         "dashboard" => {
             lines.push(format!(
                 "Namedrop dashboard for {} {} is live:",
-                kind.text("workspace", "Rex session"),
+                kind.text("workspace", "Rex session", "Herdr app space"),
                 text(&data["workspace_id"])
             ));
             // A link the browser on this machine already used is spent, and
@@ -124,7 +124,7 @@ pub fn render_command_result_to_text_for(
             lines.push("Status".into());
             lines.push(format!(
                 "  Namedrop activated in {} {}.",
-                kind.text("space", "Rex session"),
+                kind.text("space", "Rex session", "Herdr app space"),
                 text(&data["space_id"])
             ));
             package_errors(&data["integration_packages"], &mut lines);
@@ -189,7 +189,7 @@ pub fn render_command_result_to_text_for(
             field("Command", &data["shell_command"]["path"], 1, &mut lines);
         }
         "deactivate" => lines.push(
-            kind.text("Namedrop deactivated in this space. Names and message history are preserved.", "Namedrop deactivated in this Rex session. Names and message history are preserved.").into(),
+            kind.text("Namedrop deactivated in this space. Names and message history are preserved.", "Namedrop deactivated in this Rex session. Names and message history are preserved.", "Namedrop deactivated in this Herdr app space. Names and message history are preserved.").into(),
         ),
         "doctor" => {
             if let Ok(report) = serde_json::from_value::<HealthReport>(data.clone()) {
@@ -201,7 +201,7 @@ pub fn render_command_result_to_text_for(
             if let Some(addresses) = data.as_array() {
                 if addresses.is_empty() {
                     lines.push(
-                        kind.text("No names in this space. Use namedrop name @name to name this pane.", "No names in this Rex session. Use namedrop name @name to name this pane.").into(),
+                        kind.text("No names in this space. Use namedrop name @name to name this pane.", "No names in this Rex session. Use namedrop name @name to name this pane.", "No names in this Herdr app space. Use namedrop name @name to name this pane.").into(),
                     );
                 } else {
                     lines.push(format!(
@@ -251,7 +251,7 @@ pub fn render_command_result_to_text_for(
         "group.list" => {
             if let Some(groups) = data["groups"].as_array() {
                 if groups.is_empty() {
-                    lines.push(kind.text("No saved groups in this space.", "No saved groups in this Rex session.").into());
+                    lines.push(kind.text("No saved groups in this space.", "No saved groups in this Rex session.", "No saved groups in this Herdr app space.").into());
                 }
                 for group in groups {
                     group_line(group, &mut lines);
@@ -273,8 +273,8 @@ pub fn render_command_result_to_text_for(
                 "address.unbind" => "Unbound",
                 "address.rename" => "Renamed to",
                 "address.enable" => "Enabled",
-                "address.allow-remote" => kind.text("Allowed commands from other workspaces for", "Allowed commands from other Rex sessions for"),
-                "address.deny-remote" => kind.text("Turned off commands from other workspaces for", "Turned off commands from other Rex sessions for"),
+                "address.allow-remote" => kind.text("Allowed commands from other workspaces for", "Allowed commands from other Rex sessions for", "Allowed commands from other Herdr app spaces for"),
+                "address.deny-remote" => kind.text("Turned off commands from other workspaces for", "Turned off commands from other Rex sessions for", "Turned off commands from other Herdr app spaces for"),
                 "address.persona" => {
                     if data["persona"].is_string() {
                         "Set the persona for"
@@ -310,9 +310,9 @@ pub fn render_command_result_to_text_for(
             )
         }),
         "worktree.pause" => {
-            lines.push(kind.text("Namedrop paused in this space. Messages will wait until you resume.", "Namedrop paused in this Rex session. Messages will wait until you resume.").into())
+            lines.push(kind.text("Namedrop paused in this space. Messages will wait until you resume.", "Namedrop paused in this Rex session. Messages will wait until you resume.", "Namedrop paused in this Herdr app space. Messages will wait until you resume.").into())
         }
-        "worktree.resume" => lines.push(kind.text("Namedrop resumed in this space.", "Namedrop resumed in this Rex session.").into()),
+        "worktree.resume" => lines.push(kind.text("Namedrop resumed in this space.", "Namedrop resumed in this Rex session.", "Namedrop resumed in this Herdr app space.").into()),
         "reconcile" => lines.push("Namedrop reconciliation completed.".into()),
         operation => {
             // Less common operations retain their complete data as labeled text,

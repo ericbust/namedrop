@@ -121,6 +121,7 @@ fn execute_inner<M: crate::mux::Mux, C: crate::Clock, I: crate::IdGenerator>(
         .ok_or(runtime.mux.endpoint().kind.text(
             "the current Herdr pane is required",
             "the current Rex pane is required",
+            "the current Herdr app pane is required",
         ))?;
     let mut store = StateStore::open(runtime.state_directory).map_err(|e| e.to_string())?;
     let response = store
@@ -532,7 +533,11 @@ fn require_live_recipient(
             address.alias,
             crate::mux::Endpoint::parse(&ns.session_socket_id)
                 .kind
-                .text("workspace from Herdr", "session from Rex")
+                .text(
+                    "workspace from Herdr",
+                    "session from Rex",
+                    "space from Herdr app"
+                )
         ))
     })?;
     let current = crate::context::registered_current_address(tx, ns, &binding.pane_id, discovered)?;

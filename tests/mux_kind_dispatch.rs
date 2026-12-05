@@ -1,0 +1,114 @@
+#[path = "support/binary.rs"]
+mod binary;
+
+#[test]
+fn host_kind_branches_are_exhaustive() {
+    let output = binary::command("python3")
+        .args(["-B", "-I", "-c", "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/mux_kind_guard.py', run_name='__main__')"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run the host-kind source guard");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn compiler_rejects_host_equality_and_membership() {
+    let dependencies = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_owned();
+    let library = std::fs::read_dir(&dependencies)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("libnamedrop-") && name.ends_with(".rlib")
+        })
+        .max_by_key(|entry| entry.metadata().unwrap().modified().unwrap())
+        .expect("the namedrop library built for this test")
+        .path();
+    let scratch = std::env::temp_dir().join(format!("namedrop-kind-guard-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let fixtures = [
+        (
+            "baseline",
+            "let kind = MuxKind::Rex; let _ = match kind { MuxKind::Herdr => 1, MuxKind::Rex => 2, MuxKind::Hc => 3 };",
+            true,
+        ),
+        (
+            "qualified",
+            "let kind = MuxKind::Rex; let _ = kind == MuxKind::Rex;",
+            false,
+        ),
+        (
+            "glob",
+            "use MuxKind::*; let kind = Rex; let _ = kind == Rex;",
+            false,
+        ),
+        (
+            "alias",
+            "use MuxKind as K; let kind = K::Rex; let _ = kind == K::Rex;",
+            false,
+        ),
+        (
+            "reference",
+            "let kind = &MuxKind::Rex; let _ = kind == &MuxKind::Rex;",
+            false,
+        ),
+        (
+            "option",
+            "let kind = Some(MuxKind::Rex); let _ = kind == Some(MuxKind::Rex);",
+            false,
+        ),
+        (
+            "method",
+            "let kind = MuxKind::Rex; let _ = kind.eq(&MuxKind::Rex);",
+            false,
+        ),
+        (
+            "membership",
+            "let kind = MuxKind::Rex; let _ = [MuxKind::Rex].contains(&kind);",
+            false,
+        ),
+        (
+            "self",
+            "trait Probe { fn check(self) -> bool; } impl Probe for MuxKind { fn check(self) -> bool { self == Self::Rex } }",
+            false,
+        ),
+    ];
+    for (name, body, accepted) in fixtures {
+        let source = scratch.join(format!("{name}.rs"));
+        std::fs::write(
+            &source,
+            format!("use namedrop::mux::MuxKind; fn main() {{ {body} }}"),
+        )
+        .unwrap();
+        let output = binary::command("rustc")
+            .args(["--edition=2024", "--emit=metadata", "--extern"])
+            .arg(format!("namedrop={}", library.display()))
+            .arg("-L")
+            .arg(format!("dependency={}", dependencies.display()))
+            .arg("--out-dir")
+            .arg(&scratch)
+            .arg(&source)
+            .output()
+            .expect("run compiler host-dispatch probe");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.success(), accepted, "{name}: {errors}");
+        if !accepted {
+            assert!(
+                ["E0369", "E0277", "E0599"]
+                    .iter()
+                    .any(|code| errors.contains(code)),
+                "{name} failed for an unrelated reason: {errors}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(scratch).unwrap();
+}
