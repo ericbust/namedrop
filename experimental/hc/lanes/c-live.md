@@ -140,3 +140,38 @@ All commands below unset `CODEX_HOME` and `CLAUDE_CONFIG_DIR` and prepend `/tmp/
 The broad attempt was not green. Its log includes process-inspection PermissionDenied errors, nested `sandbox-exec` denial, and cleanup aborts. Other unresolved failures include router result, daemon process-group parsing, read-profile control, terminal-column, server-count, and release archive-count assertions. Their baseline status was not verified; they must not be described as proven sandbox failures. The release assertion observed 29 archive files where its expectation lists 23. The source-boundary and executable-publication failures found in that attempt were subsequently repaired and verified separately. The interrupted broad attempt predates those final fixes and is not a final-source full-suite pass.
 
 Final command receipts are `/tmp/ndhc-c/round3-checks-final.json`, `round3-python-{0,1,2}.log`, `round3-all-targets.log`, and `round3-live-metadata.json`. Outside-sandbox app and broad-suite reruns are in `BLOCKED.md`. All source changes remain uncommitted.
+
+## Round 4: probe the shown mod with ping
+
+ND-HC-004 now calls bounded `status` and `do namedrop.ping '{}'` after the existing app-socket gate. The same executable lookup and inherited child environment serve both calls. A successful `{ "ok": true }` ping and a status errors array without a Namedrop entry produce `info`. Unrelated mod errors do not block this check. The explicit unknown-command/need-the-mod-loaded reply produces the panel-isn't-docked notice with Duplicate layout repair. Other failures remain unconfirmed notices. Diagnostics retain status and ping, replacing the old `ls` layout guess.
+
+The mod consumes bare `ping` without executing Namedrop, raising a toast, redrawing, scheduling a timer, or spawning a task. It adds no palette entry or key. The Node test sends repeated pings without focus and then a normal action to prove the receiver continues.
+
+The fake app CLI reproduction failed on the old code with `left: Notice`, `right: Info`. The fixed code passes. Inverting the ping-success predicate also fails that test with the same mismatch; the predicate was restored before final checks. The fake CLI matrix covers exact argv and app home, unknown command, other nonzero failure, three-second timeout, false/invalid replies, failed status, Namedrop string and structured errors, unrelated errors, and obsolete overlay evidence. The existing missing-socket test proves neither CLI call executes when the window is closed.
+
+Model the Domain kept the two replies in the existing `Result<Value, String>` shape. Prove It Works led to fake executable tests, a mutation check, and a real runtime install. A separate read-only review found no required issues.
+
+All requested checks unset `CODEX_HOME` and `CLAUDE_CONFIG_DIR` and prepend `/tmp/nd-test-platform-copy-bin` to PATH.
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | Exit 0 |
+| `cargo clippy --locked --all-targets --all-features -- -D warnings` | Exit 0 |
+| `cargo test --locked --lib hc` | 50 passed |
+| `cargo test --locked --test hc_install` | 3 passed |
+| `cargo test --locked --test hc_cli` | 11 passed |
+| `node --test integrations/herdr-app/test/*.test.js` | 43 passed |
+| `python3 -B tests/words_literals.py --relocate tests/words_allowlist.json` | 27 pins moved; final rerun 0 moved; new hc-only not-docked summary classified |
+| `python3 -B tests/words_literals.py` | Exit 0 |
+| `python3 -B tests/words_literals_regression.py` | Exit 0; 23 mutations rejected |
+| `python3 -B tests/mux_kind_guard.py` | Exit 0 |
+| `cargo build --locked --bin namedrop` | Exit 0 |
+
+`probe.py start` started scratch core 0.1.23. The final binary was staged at `bin/namedrop` and installed with the real `hcx --exec sh scripts/install.sh --host hc --yes`, exit 0. The selected installed binary's SHA256 equals the staged binary's, and the installed mod equals the edited source. After installation, `hcx --app` aborted with signal 6 and `com.apple.hiservices-xpcservice` Connection invalid before creating its socket. The docked/undocked ND-HC-004 checks remain unverified. No app process remained, and `probe.py stop` returned `{ "stopped": true }`. [BLOCKED.md](../../../BLOCKED.md) contains the outside-sandbox commands.
+
+Receipts are `/tmp/ndhc-c/round4/`, including `checks.json`, `doctor-{repro,tests}.log`, `mutation.log`, `node.log`, `words-{relocate-final,regression}.log`, `words-inventory.json`, `install.log`, `installed.json`, `app-installed.log`, `app-installed-launch.json`, and `stop.log`. Changes remain uncommitted.
+
+The shared brief's broader `cargo test --locked --all-targets --no-fail-fast` run failed multiple targets and was terminated with SIGTERM at the 180-second verification limit. The library target reported 1,243 passed, 7 failed, and 13 ignored. Process-inspection denials, nested sandbox denials, and fixture cleanup aborts appear in the log. Router, daemon process-group parsing, and exclusive retirement assertions also failed; their baseline status was not verified. This is not a full-suite pass. `all-targets.{json,log}` records the run, and `BLOCKED.md` lists the observed failed targets and the outside-sandbox rerun.
+
+An additional full Rust Words run stalled in `rex_words_sweep` after the other 25 tests passed and was interrupted with Ctrl-C, exit 130. The nested worker captured its output; the stall's cause is unverified. This differs from the earlier round's observed `/bin/ps` error. `words-rust.log` records this attempt.
+`cargo test --locked --test words -- --skip rex_words_sweep` then passed all 25 selected tests. Receipt is `words-rust-filtered.log`.

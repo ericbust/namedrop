@@ -31,6 +31,29 @@ test("every key command reaches a real stub executable with the focused opaque t
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("ping receives commands without exec, toast, redraw, or UI bindings", async () => {
+  const h = harness(); await h.settle();
+  const before = { calls: h.calls.length, redraws: h.redraws, spawned: h.spawned, timers: h.timers.length };
+  h.focus = null;
+  await h.command("ping");
+  await h.command("ping");
+  assert.equal(h.calls.length, before.calls);
+  assert.equal(h.redraws, before.redraws);
+  assert.equal(h.spawned, before.spawned);
+  assert.equal(h.timers.length, before.timers);
+  assert.deepEqual(h.notifications, []);
+  assert.deepEqual(h.runs, []);
+  assert.ok(!actions.includes("ping"));
+  const manifest = JSON.parse(readFileSync(new URL("../mods/namedrop/mod.json", import.meta.url), "utf8"));
+  const keys = JSON.parse(readFileSync(new URL("../mods/namedrop/keys.json", import.meta.url), "utf8"));
+  assert.ok(!manifest.palette.some((entry) => entry.command === "namedrop.ping"));
+  assert.ok(!Object.values(keys.global).includes("namedrop.ping"));
+  h.focus = { terminal: "t1b", space: "sp1" };
+  await h.command("status");
+  assert.deepEqual(h.calls.at(-1).args, ["hc", "action", "status", "--terminal", "t1b"]);
+  h.view.close();
+});
+
 test("PATH fallback reads hc roster and accepts the address list envelope", async () => {
   const h = harness(); await h.settle();
   assert.deepEqual(h.calls[0], { binary: "namedrop", at: 0, args: ["hc", "roster", "--terminal", "t1b"] });
