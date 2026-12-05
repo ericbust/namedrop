@@ -250,7 +250,7 @@ pub trait Inherited {
     fn hc_peer(&self, socket: &Path) -> io::Result<u32> {
         self.peer(socket)
     }
-    fn hc_claimed(&self, _socket: &Path, _terminal: &str) -> Result<HcClaimed, String> {
+    fn hc_claimed(&self, _socket: &Path, _terminal: &str) -> Result<HcClaimed, HcIdentityFailure> {
         Err("Herdr app identity is unavailable".into())
     }
 }
@@ -262,6 +262,43 @@ pub struct HcClaimed {
     pub pane: PaneId,
     pub server: u32,
     pub child: u32,
+}
+
+/// Disproof permits inherited outer host names to decide. Doubt must not
+/// redirect a command into a different pane.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HcIdentityFailure {
+    Disproved(String),
+    Doubt(String),
+}
+
+impl std::fmt::Display for HcIdentityFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disproved(message) | Self::Doubt(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl From<super::MuxError> for HcIdentityFailure {
+    fn from(error: super::MuxError) -> Self {
+        Self::Doubt(error.to_string())
+    }
+}
+
+impl From<&str> for HcIdentityFailure {
+    fn from(message: &str) -> Self {
+        Self::Doubt(message.into())
+    }
+}
+
+impl HcIdentityFailure {
+    fn terminal(error: super::MuxError) -> Self {
+        match error {
+            super::MuxError::Gone(super::Gone::Pane, message) => Self::Disproved(message),
+            error => error.into(),
+        }
+    }
 }
 
 /// This process, read from the system. Built only in `fn main`, so nothing
@@ -293,7 +330,7 @@ impl Inherited for ThisProcess {
         super::hc::local::peer_within(socket, std::time::Duration::from_millis(20))
     }
 
-    fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
+    fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, HcIdentityFailure> {
         hc_identity(socket, terminal, self)
     }
 
@@ -309,15 +346,15 @@ fn hc_identity(
     socket: &Path,
     terminal: &str,
     inherited: &dyn Inherited,
-) -> Result<HcClaimed, String> {
-    super::hc::wire::local_terminal(terminal).map_err(|error| error.to_string())?;
+) -> Result<HcClaimed, HcIdentityFailure> {
+    super::hc::wire::local_terminal(terminal)?;
     let budget = super::Budget {
         timeout: hc_identity_timeout(inherited),
         max_output_bytes: 8 * 1024 * 1024,
     };
     let deadline = std::time::Instant::now() + budget.timeout;
     let rpc = super::hc::rpc::Socket::new(socket.to_owned(), budget, std::sync::Arc::default());
-    let status = rpc.server_status().map_err(|error| error.to_string())?;
+    let status = rpc.server_status()?;
     let rpc = super::hc::rpc::Socket::new(
         socket.to_owned(),
         super::Budget {
@@ -328,10 +365,12 @@ fn hc_identity(
     );
     let terminal = rpc
         .terminal_get(terminal)
-        .map_err(|error| error.to_string())?;
-    super::hc::wire::local_terminal(&terminal.address).map_err(|error| error.to_string())?;
+        .map_err(HcIdentityFailure::terminal)?;
+    super::hc::wire::local_terminal(&terminal.address)?;
     if terminal.state != "live" {
-        return Err("HC_TERMINAL_ID names a terminal that is not live".into());
+        return Err(HcIdentityFailure::Disproved(
+            "HC_TERMINAL_ID names a terminal that is not live".into(),
+        ));
     }
     if status.core.id.is_empty() {
         return Err("the Herdr app server returned an empty core id".into());
@@ -549,20 +588,25 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
             MuxKind::Hc => Home::Hc(place(endpoint, None, None)),
         });
     }
-    if let Some(terminal) = set(inherited, "HC_TERMINAL_ID")
-        && let Some(home) = hc_home(flags, inherited, &terminal)?
-    {
-        return Ok(home);
-    }
-    if let Some(block) = set(inherited, "REX_BLOCK") {
-        return nearest(flags, inherited, &block).map(|nearest| match nearest {
-            Nearest::Herdr => Home::Herdr,
-            Nearest::Rex(claimed) => Home::Rex(Place {
-                caller: Some(Box::new(claimed.caller)),
-                ..place(claimed.endpoint, Some(claimed.session), Some(block))
-            }),
-            Nearest::Deferred(deferral) => Home::RexDeferred(deferral),
-        });
+    let hc = set(inherited, "HC_TERMINAL_ID").zip(set(inherited, "HC_TERMINAL_SOCKET"));
+    let block = set(inherited, "REX_BLOCK");
+    if hc.is_some() || block.is_some() {
+        let probes = HostProbes::read(inherited, block.is_some());
+        if let Some((terminal, socket)) = hc
+            && let Some(home) = hc_home(flags, inherited, &terminal, Path::new(&socket), &probes)?
+        {
+            return Ok(home);
+        }
+        if let Some(block) = block {
+            return nearest(flags, inherited, &block, &probes).map(|nearest| match nearest {
+                Nearest::Herdr => Home::Herdr,
+                Nearest::Rex(claimed) => Home::Rex(Place {
+                    caller: Some(Box::new(claimed.caller)),
+                    ..place(claimed.endpoint, Some(claimed.session), Some(block))
+                }),
+                Nearest::Deferred(deferral) => Home::RexDeferred(deferral),
+            });
+        }
     }
     let lookup = |name: &str| inherited.var(name);
     match Locator::Endpoint.resolve(lookup) {
@@ -623,7 +667,9 @@ pub fn hc_action_place(
         .map(Path::to_path_buf)
         .map(Ok)
         .unwrap_or_else(|| hc_socket(inherited))?;
-    let claimed = inherited.hc_claimed(&socket, terminal)?;
+    let claimed = inherited
+        .hc_claimed(&socket, terminal)
+        .map_err(|error| error.to_string())?;
     if let Some(endpoint) = endpoint
         && endpoint.unix_socket().is_none()
         && endpoint != claimed.endpoint
@@ -643,24 +689,46 @@ pub fn hc_action_place(
     })
 }
 
+struct HostProbes {
+    ancestors: Vec<u32>,
+    rex: Option<Claim>,
+    rex_probe: Probe,
+    herdr_probe: Option<Probe>,
+}
+
+impl HostProbes {
+    fn read(inherited: &dyn Inherited, rex_named: bool) -> Self {
+        let ancestors = inherited.ancestors();
+        let rex = rex_named.then(|| rex_claim(inherited)).flatten();
+        let rex_probe = rex
+            .as_ref()
+            .map_or(Probe::Doubt, |claim| probe(inherited, claim, &ancestors));
+        let herdr_named = [Locator::Endpoint, Locator::Space, Locator::Pane]
+            .iter()
+            .any(|locator| inherited.var(locator.herdr_var()).is_some());
+        let herdr_probe = herdr_named.then(|| {
+            herdr_claim(inherited)
+                .map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
+        });
+        Self {
+            ancestors,
+            rex,
+            rex_probe,
+            herdr_probe,
+        }
+    }
+}
+
 fn hc_home(
     flags: &Flags<'_>,
     inherited: &dyn Inherited,
     terminal: &str,
+    socket: &Path,
+    probes: &HostProbes,
 ) -> Result<Option<Home>, String> {
-    let Some(socket) = set(inherited, "HC_TERMINAL_SOCKET").map(PathBuf::from) else {
-        return Ok(None);
-    };
-    let ancestors = inherited.ancestors();
-    let rex = set(inherited, "REX_BLOCK").map(|_| {
-        rex_claim(inherited).map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
-    });
-    let herdr_named = [Locator::Endpoint, Locator::Space, Locator::Pane]
-        .iter()
-        .any(|locator| inherited.var(locator.herdr_var()).is_some());
-    let herdr = herdr_named.then(|| {
-        herdr_claim(inherited).map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
-    });
+    let ancestors = &probes.ancestors;
+    let rex = set(inherited, "REX_BLOCK").map(|_| probes.rex_probe);
+    let herdr = probes.herdr_probe;
     if [rex, herdr]
         .into_iter()
         .flatten()
@@ -669,12 +737,23 @@ fn hc_home(
         return Ok(None);
     }
     let candidate = || {
-        let peer = inherited
-            .hc_peer(&socket)
-            .map_err(|error| error.to_string())?;
-        let claimed = inherited.hc_claimed(&socket, terminal)?;
+        let peer = inherited.hc_peer(socket).map_err(|error| {
+            let message = format!(
+                "HC_TERMINAL_SOCKET={} could not be reached: {error}",
+                socket.display()
+            );
+            // A full accept queue refuses at once on macOS, so only a
+            // missing socket file disproves the core.
+            match error.kind() {
+                io::ErrorKind::NotFound => HcIdentityFailure::Disproved(message),
+                _ => HcIdentityFailure::Doubt(message),
+            }
+        })?;
+        let claimed = inherited.hc_claimed(socket, terminal)?;
         if claimed.server != peer {
-            return Err("the Herdr app server changed during identity verification".into());
+            return Err(HcIdentityFailure::Doubt(
+                "the Herdr app server changed during identity verification".into(),
+            ));
         }
         // The holder and program survive a core restart. The core need not
         // be an ancestor, so nesting is ranked by the terminal's program.
@@ -685,16 +764,20 @@ fn hc_home(
                 .iter()
                 .position(|pid| *pid == claimed.child)
                 .map(|depth| depth + 1)
-                .ok_or("HC_TERMINAL_ID does not run this process")?
+                .ok_or_else(|| {
+                    HcIdentityFailure::Disproved("HC_TERMINAL_ID does not run this process".into())
+                })?
         };
         Ok((claimed, depth))
     };
     let (claimed, depth) = match candidate() {
         Ok(candidate) => candidate,
-        Err(_) if rex.is_some() || herdr_named => return Ok(None),
-        Err(error) => return Err(error),
+        Err(HcIdentityFailure::Disproved(_)) if rex.is_some() || herdr.is_some() => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error.to_string()),
     };
-    if rex.is_some_and(|rex| matches!(rex, Probe::Ancestor(other) if other + 1 < depth))
+    if rex.is_some_and(|rex| matches!(rex, Probe::Ancestor(other) if other < depth))
         || herdr.is_some_and(|herdr| matches!(herdr, Probe::Ancestor(other) if other < depth))
     {
         return Ok(None);
@@ -723,18 +806,16 @@ struct Verified {
     caller: Caller,
 }
 
-fn nearest(flags: &Flags<'_>, inherited: &dyn Inherited, block: &str) -> Result<Nearest, String> {
-    let ancestors = inherited.ancestors();
-    let rex = rex_claim(inherited);
-    let rex_probe = rex
-        .as_ref()
-        .map_or(Probe::Doubt, |claim| probe(inherited, claim, &ancestors));
-    let herdr_named = [Locator::Endpoint, Locator::Space, Locator::Pane]
-        .iter()
-        .any(|locator| inherited.var(locator.herdr_var()).is_some());
-    let herdr_probe = herdr_named.then(|| {
-        herdr_claim(inherited).map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
-    });
+fn nearest(
+    flags: &Flags<'_>,
+    inherited: &dyn Inherited,
+    block: &str,
+    probes: &HostProbes,
+) -> Result<Nearest, String> {
+    let ancestors = &probes.ancestors;
+    let rex = probes.rex.as_ref();
+    let rex_probe = probes.rex_probe;
+    let herdr_probe = probes.herdr_probe;
     let server = || set(inherited, "REX_SERVER").unwrap_or_else(|| "unset".to_owned());
     match choose(rex_probe, herdr_probe) {
         Choice::Herdr => Ok(Nearest::Herdr),
@@ -742,7 +823,7 @@ fn nearest(flags: &Flags<'_>, inherited: &dyn Inherited, block: &str) -> Result<
             "REX_BLOCK={block} is on a Rex server this process cannot find (REX_SERVER={}); start that server with REX_SERVER set",
             server()
         )),
-        Choice::Denied => deferral(flags, inherited, block, &ancestors)
+        Choice::Denied => deferral(flags, inherited, block, ancestors)
             .map(Nearest::Deferred)
             .map_err(|why| {
                 format!(
@@ -771,7 +852,7 @@ fn nearest(flags: &Flags<'_>, inherited: &dyn Inherited, block: &str) -> Result<
                 ));
             }
             Ok(Nearest::Rex(Verified {
-                caller: claimed.caller.of(ancestors),
+                caller: claimed.caller.of(ancestors.clone()),
                 endpoint: claimed.endpoint,
                 session: claimed.session,
             }))

@@ -59,14 +59,30 @@ def violations(source):
                     for arm in pattern_alternatives(part, path)]
         if seq[:1] == ['&']:
             return pattern_alternatives(seq[1:], path)
-        if seq[:2] == ['Some', '('] and seq[-1:] == [')']:
-            return pattern_alternatives(seq[2:-1], path + ('Some',))
-        if seq[:1] == ['('] and seq[-1:] == [')']:
-            fields = split_pattern(seq[1:-1], ',')
-            if len(fields) == 1:
+        binding = split_pattern(seq, '@')
+        if len(binding) > 1:
+            return pattern_alternatives(binding[-1], path)
+        opening = next((i for i, value in enumerate(seq) if value in ('(', '{')), None)
+        if opening is not None and seq[-1:] == [{'(': ')', '{': '}'}[seq[opening]]]:
+            constructor = ''.join(seq[:opening])
+            fields = split_pattern(seq[opening + 1:-1], ',')
+            if not constructor and len(fields) == 1:
                 return pattern_alternatives(fields[0], path)
-            children = [pattern_alternatives(field, path + (i,))
-                        for i, field in enumerate(fields) if field]
+            children = []
+            for i, field in enumerate(fields):
+                if not field or field == ['.', '.']:
+                    continue
+                if seq[opening] == '{':
+                    colon = next((j for j, value in enumerate(field)
+                                  if value == ':' and field[j - 1:j] != [':']
+                                  and field[j + 1:j + 2] != [':']), None)
+                    name = field[0]
+                    child = field[colon + 1:] if colon is not None else field
+                    position = path + (constructor, name)
+                else:
+                    child = field
+                    position = path + ((constructor,) if constructor else ()) + (i,)
+                children.append(pattern_alternatives(child, position))
             return [dict(item for child in choice for item in child.items())
                     for choice in product(*children)]
         return [{path: seq}]
@@ -74,8 +90,15 @@ def violations(source):
     def explicit_at(arm, path):
         if has_kind(arm.get(path, [])):
             return True
-        return any(path[i] == 'Some' and arm.get(path[:i]) == ['None']
-                   for i in range(len(path)))
+        for i, constructor in enumerate(path):
+            sibling = arm.get(path[:i], [])
+            if constructor == 'Some' and sibling == ['None']:
+                return True
+            if constructor in ('Ok', 'Err'):
+                other = 'Err' if constructor == 'Ok' else 'Ok'
+                if any(position[:i + 1] == path[:i] + (other,) for position in arm):
+                    return True
+        return False
 
     pairs = {}
     stack = []
@@ -115,20 +138,18 @@ def violations(source):
                 parameters['self'] = True
             functions.append((body, pairs[body], parameters))
 
-    def typed_scrutinee(index, expression):
+    def typed_scrutinee(index, expression, literals_only=False):
         names = [v for v in expression if v not in ('&', '(', ')', '{', '}')]
         if len(names) != 1:
             return False
         contexts = [f for f in functions if f[0] < index < f[1]]
-        if not contexts:
-            return False
-        start, end, parameters = max(contexts, key=lambda f: f[0])
-        bindings = parameters.copy()
+        start, end, parameters = max(contexts, key=lambda f: f[0], default=(-1, len(values), {}))
+        bindings = {} if literals_only else parameters.copy()
         for j in range(start + 1, index):
             if values[j] != 'let':
                 continue
             scope = max((a for a, b in pairs.items() if values[a] == '{' and a < j < b), default=start)
-            if pairs[scope] < index:
+            if pairs.get(scope, len(values)) < index:
                 continue
             stop = next((k for k in range(j + 1, index) if values[k] in ('=', ';')), index)
             pattern = values[j + 1:stop]
@@ -136,7 +157,7 @@ def violations(source):
                 pattern = pattern[1:]
             if pattern:
                 annotations = typed_bindings(pattern)
-                if pattern[0] in annotations:
+                if pattern[0] in annotations and not literals_only:
                     bindings[pattern[0]] = annotations[pattern[0]]
                     continue
                 finish = next((k for k in range(stop + 1, index) if values[k] == ';'), index)
@@ -171,8 +192,15 @@ def violations(source):
         if discriminant_call(left) and discriminant_call(right):
             found.add(line)
     for i, (value, line) in enumerate(tokens):
-        if values[i:i + 3] == ['.', 'same_kind', '('] and i + 2 in pairs:
-            if has_kind(values[i + 3:pairs[i + 2]]):
+        if value == 'same_kind' and values[i + 1:i + 2] == ['('] and i + 1 in pairs:
+            arguments = split_pattern(values[i + 2:pairs[i + 1]], ',')
+            # Include a method receiver, which can itself be a literal or local alias.
+            if values[i - 1:i] == ['.']:
+                start = max((j + 1 for j in range(i - 1)
+                             if values[j] in (';', '{', '}', '=', ',', '(')), default=0)
+                arguments.append(values[start:i - 1])
+            if any(has_kind(argument) or typed_scrutinee(i, argument, literals_only=True)
+                   for argument in arguments):
                 found.add(line)
         if values[i:i + 2] == ['matches', '!'] and i + 2 in pairs:
             if has_kind(values[i + 3:pairs[i + 2]]):
