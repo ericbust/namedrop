@@ -299,11 +299,6 @@ try:
             for step in steps or []:
                 print(f'    {step}')
     print('In the Rex palette, run Activate Namedrop, then Name this pane. Start new agent sessions.')
-    if 'hc' in sys.argv[3].split():
-        sys.path.insert(0, str(root / 'scripts'))
-        from hc_install import main as install_app
-        os.environ['NAMEDROP_STATE_DIR'] = str(state)
-        sys.exit(install_app(root, True))
 except KeyboardInterrupt:
     print('\nNamedrop Rex installation interrupted. Run sh scripts/install.sh again to finish it.' if started
           else '\nInstallation cancelled; no files changed.', file=sys.stderr)

@@ -978,12 +978,15 @@ class RemovedMarker:
     def __init__(self, runtime):
         self.runtime, self.marker, self.aside = runtime, runtime / 'retired.json', runtime / 'retired.aside.json'
         self.held = False
+        self.host = 'rex'
 
     def set_aside(self):
         with command_gate(self.runtime):
             require(not self.marker.is_symlink() and self.marker.is_file(),
                     f'Runtime file has an unexpected type: {self.marker}')
-            reason = json.loads(self.marker.read_text()).get('reason')
+            marker = json.loads(self.marker.read_text())
+            reason = marker.get('reason')
+            self.host = marker.get('host', 'rex')
             require(reason != 'herdr_handoff', MOVING_TO_HERDR)
             require(reason == 'removed', 'This retired state cannot be installed again.')
             with open(self.marker, 'rb') as marker:
@@ -1040,13 +1043,19 @@ class RemovedMarker:
                         'hooks still name it can use it. Run sh scripts/install.sh again.')
         if outcome == 'superseded':
             try:
-                reason = json.loads(self.marker.read_text()).get('reason')
+                marker = json.loads(self.marker.read_text())
+                reason = marker.get('reason')
+                host = marker.get('host', 'rex')
             except (OSError, ValueError, AttributeError):
                 reason = None
-            return MOVING_TO_HERDR if reason == 'herdr_handoff' else 'Namedrop was removed from Rex again meanwhile.'
-        return ('Namedrop stays removed from Rex. '
+                host = self.host
+            removed_from = 'the Herdr app' if host == 'hc' else 'Rex'
+            return MOVING_TO_HERDR if reason == 'herdr_handoff' else f'Namedrop was removed from {removed_from} again meanwhile.'
+        removed_from = 'the Herdr app' if self.host == 'hc' else 'Rex'
+        command = 'sh scripts/install.sh --host hc' if self.host == 'hc' else 'sh scripts/install.sh'
+        return (f'Namedrop stays removed from {removed_from}. '
                 + ('' if outcome == 'restored' else 'A Namedrop command that started during the install may still finish. ')
-                + 'Run sh scripts/install.sh to install it again.')
+                + f'Run {command} to install it again.')
 
     def close(self):
         note = self.put_back()
@@ -1086,13 +1095,14 @@ def activate(root, args, *, verify='activate'):
     installation = None
     install_host = None
     if verify == 'install':
-        from runtime_install import Install, HcInstall
+        from runtime_install import Install, HcInstall, installed_hosts
         app_install = args[:2] == ['--host', 'hc']
         install_host = 'hc' if app_install else 'rex'
         if app_install:
             args = args[2:]
         require(args in ([], ['--print-config']), 'Install verification accepts only --print-config.')
         installation = (HcInstall if app_install else Install)(root, state, built_executable(root))
+        repair_hosts = set(installed_hosts(state)) | {install_host}
         os.environ['NAMEDROP_STATE_DIR'] = str(state)
         args = ['--plugin-state', str(state), '--json', *(['hc', 'install'] if app_install else ['install']), '--input-json', '{"confirmed":true}', *args]
     runtime = state / 'runtime'
@@ -1169,8 +1179,8 @@ def activate(root, args, *, verify='activate'):
         try:
             with lock(runtime, 'packages.lock'):
                 write_owned(runtime / 'owner', 'standalone\n' if installation else 'herdr\n', 0o600)
-                if installation and install_host == 'hc':
-                    installation.prepare_mod()
+                if installation and 'hc' in repair_hosts:
+                    HcInstall(root, state, built_executable(root)).prepare_mod()
             result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
             if result.returncode == 0:
                 payload = json.loads(result.stdout)
@@ -1203,6 +1213,20 @@ def activate(root, args, *, verify='activate'):
                     return value
                 payload, result.returncode = activate_codex_plugin(payload, refresh)
                 data = payload['data']
+                if installation and result.returncode == 0:
+                    for host in sorted(repair_hosts - {install_host}):
+                        policy = (HcInstall if host == 'hc' else Install)(root, state, built_executable(root))
+                        command = [str(launcher), '--plugin-state', str(state), '--json',
+                                   *(['hc', 'install'] if host == 'hc' else ['install']),
+                                   '--input-json', '{"confirmed":true}']
+                        repaired = subprocess.run(command, capture_output=True, text=True)
+                        if repaired.returncode:
+                            result.returncode = repaired.returncode
+                            result.stderr += repaired.stderr
+                            result.stdout = repaired.stdout
+                            payload = None
+                            break
+                        policy.verify(json.loads(repaired.stdout))
                 migration = json.loads((runtime/'legacy-sessions.json').read_text())
                 if result.returncode == 0 and (not migration['packages_ready'] or not migration['codex_ready']):
                     # Freeze Codex's cutoff only after its enabled host cache is

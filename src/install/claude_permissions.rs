@@ -69,7 +69,7 @@ pub(super) fn settings_path(directory: &Path) -> Result<PathBuf, String> {
 /// another's. The link is followed to a regular file, and that file is
 /// replaced in place, so the link itself stays. A link that leads outside
 /// `home` or to nothing is refused, as is any other link `verify_path` finds.
-fn target(directory: &Path, home: &Path) -> Result<PathBuf, String> {
+pub(super) fn target(directory: &Path, home: &Path) -> Result<PathBuf, String> {
     followed(settings_path(directory)?, Some(home))
 }
 /// The file `path` names, by its resolved path, so that two names for one

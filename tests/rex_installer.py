@@ -79,7 +79,14 @@ with tempfile.TemporaryDirectory(prefix='nd-u7-protocol-',dir='/tmp') as folder:
     for field in ['module','launcher','state']:
         place,config,server=case('wrong-'+field)
         try:
-            server.wrong=field;p=run(place,server,ok=False);assert b'not confirmed' in p.stdout and b'/another/install' in p.stdout;assert config.read_text().startswith(LINE)
+            server.wrong=field;p=run(place,server,ok=False);assert b'not confirmed' in p.stdout and b'/another/install' in p.stdout;assert config.read_text()=='-- personal config\n'
+            assert not (place/'home/.config/namedrop/rex.json').exists()
+            assert not (config.parent/'namedrop.lua').exists()
+            assert not (place/'home/.agents/skills/namedrop').exists()
+            assert not (place/'home/.local/bin/namedrop').exists()
+            server.wrong=None
+            run(place,server)
+            assert (place/'home/.config/namedrop/rex.json').exists()
         finally:server.close()
     def backups(config):return sorted(config.parent.glob(config.name+'.namedrop-*.bak'))
     # The lease refuses before the baseline: a standalone runtime under a

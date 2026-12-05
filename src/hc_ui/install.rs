@@ -221,6 +221,30 @@ fn install_files(
     source: &Path,
     directories: &InheritedDirectories,
 ) -> Result<Value, String> {
+    crate::install::transaction::first(
+        home,
+        state,
+        directories.agent_config(),
+        &record_path(home),
+        vec![app.join("keys.json"), app.join("mods/namedrop")],
+        |transaction| {
+            install_files_inner(home, state, app, launcher, source, directories, transaction)
+        },
+    )
+}
+
+fn install_files_inner(
+    home: &Path,
+    state: &Path,
+    app: &Path,
+    launcher: &Path,
+    source: &Path,
+    directories: &InheritedDirectories,
+    transaction: &mut crate::install::transaction::Transaction,
+) -> Result<Value, String> {
+    let lease =
+        installed_runtime::packages::install_package_guard(Some(home), state, Writer::Activation)?;
+    lease.require_write()?;
     let module = app.join("mods/namedrop");
     let record_file = record_path(home);
     let previous = read_json(&record_file)?;
@@ -262,8 +286,8 @@ fn install_files(
         return Err("Namedrop mod is missing main.js or mod.json".into());
     }
     regular(&module.join("config.json"))?;
-    let lease = installed_runtime::package_guard(Some(home), state, Writer::Activation)?;
-    lease.require_write()?;
+    transaction.write(&lease, || {
+        crate::locator::write_install_record(&lease, &crate::locator::install_record(home), state).map_err(|error| error.to_string())?;
     directory(app)?;
     directory(&app.join("mods"))?;
     directory(&state.join("runtime"))?;
@@ -318,6 +342,7 @@ fn install_files(
     Ok(
         json!({"host":"hc","state_directory":state,"module":module,"config":module.join("config.json"),"keys":keys_report,"confirmed":true,"integration_packages":packages,"shell_command":shell,"agent_integration_hook_activation":crate::user_hook_activation_guidance(Some(home),directories.agent_config(),crate::mux::MuxKind::Hc)}),
     )
+    })
 }
 
 fn uninstall(
@@ -328,7 +353,10 @@ fn uninstall(
 ) -> Result<Value, String> {
     let path = record_path(home);
     let record = read_json(&path)?;
-    if record["state"] != json!(state) {
+    if !record["state"]
+        .as_str()
+        .is_some_and(|record| installed_runtime::packages::same(Path::new(record), state))
+    {
         return Ok(json!({"removed":false,"state_preserved":true}));
     }
     let module = app.join("mods/namedrop");

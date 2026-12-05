@@ -18,6 +18,7 @@ use toml_edit::{DocumentMut, Item};
 mod claude_permissions;
 pub(crate) mod codex_sandbox;
 mod command;
+pub(crate) mod transaction;
 pub(crate) use claude_permissions::remove_claude_permissions;
 pub(crate) use command::install_shell_command;
 

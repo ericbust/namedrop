@@ -7,6 +7,8 @@ import re
 import subprocess
 import sys
 
+import update
+
 from update import require, rex_session_panes, rex_server_check, preflight_panes, safe
 
 
@@ -29,7 +31,7 @@ def installed_hosts(state):
     for host in ('rex', 'hc'):
         try:
             record = json.loads((Path(os.environ.get('HOME', '')) / '.config/namedrop' / (host + '.json')).read_text())
-            if record.get('state') == str(state):
+            if isinstance(record.get('state'), str) and Path(record['state']).resolve() == state.resolve():
                 hosts.append(host)
         except (OSError, ValueError, AttributeError):
             pass
@@ -264,7 +266,7 @@ class HcInstall(Install):
     @staticmethod
     def socket_check(endpoint):
         if not endpoint.startswith('hc:'):
-            return rex_server_check(endpoint)
+            return update.rex_server_check(endpoint)
         import socket
         import time
         try:

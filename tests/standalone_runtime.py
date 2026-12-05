@@ -17,8 +17,8 @@ import time
 import unittest
 from unittest import mock
 
-BINARY = Path(sys.argv.pop(1)).resolve()
 REPO = Path(__file__).resolve().parents[1]
+BINARY = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else REPO / 'target/debug/namedrop'
 sys.path.insert(0, str(REPO / 'tests'))
 from runtime_activation import environment, schema, rex_agent, rex_server
 sys.path.insert(0, str(REPO / 'scripts'))

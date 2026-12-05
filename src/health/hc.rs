@@ -58,39 +58,32 @@ fn at_floor(version: &str) -> bool {
     semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(0, 1, 23))
 }
 
-fn mod_current(source: &Path, target: &Path) -> bool {
-    if !fs::symlink_metadata(source).is_ok_and(|m| m.is_dir())
-        || !fs::symlink_metadata(target).is_ok_and(|m| m.is_dir())
-    {
-        return false;
-    }
-    let Ok(entries) = fs::read_dir(source) else {
-        return false;
-    };
-    let mut main = false;
-    let mut manifest = false;
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
-        let name = entry.file_name();
-        if name == "config.json" {
-            continue;
-        }
-        main |= name == "main.js";
-        manifest |= name == "mod.json";
-        let target = target.join(&name);
-        if !entry.file_type().is_ok_and(|m| m.is_file())
-            || !fs::symlink_metadata(&target).is_ok_and(|m| m.is_file())
-            || fs::read(entry.path())
-                .ok()
-                .zip(fs::read(target).ok())
-                .is_none_or(|(a, b)| a != b)
-        {
-            return false;
-        }
-    }
-    main && manifest
+const SHIPPED_MOD: &[(&str, &[u8])] = &[
+    (
+        "main.js",
+        include_bytes!("../../integrations/herdr-app/mods/namedrop/main.js"),
+    ),
+    (
+        "model.js",
+        include_bytes!("../../integrations/herdr-app/mods/namedrop/model.js"),
+    ),
+    (
+        "mod.json",
+        include_bytes!("../../integrations/herdr-app/mods/namedrop/mod.json"),
+    ),
+    (
+        "keys.json",
+        include_bytes!("../../integrations/herdr-app/mods/namedrop/keys.json"),
+    ),
+];
+
+fn mod_current(target: &Path) -> bool {
+    fs::symlink_metadata(target).is_ok_and(|m| m.is_dir())
+        && SHIPPED_MOD.iter().all(|(name, shipped)| {
+            let path = target.join(name);
+            fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                && fs::read(path).is_ok_and(|bytes| bytes == *shipped)
+        })
 }
 
 fn app_candidates(inherited: &dyn Inherited) -> Vec<PathBuf> {
@@ -290,9 +283,7 @@ fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
     let module = app.join("mods/namedrop");
     let config = read_json(&module.join("config.json")).unwrap_or(Value::Null);
     let launcher = state.join("runtime/namedrop");
-    let good = mod_current(&state.join("runtime/herdr-app/namedrop"), &module)
-        && config["namedrop"] == json!(launcher)
-        && launcher.is_file();
+    let good = mod_current(&module) && config["namedrop"] == json!(launcher) && launcher.is_file();
     check(
         "ND-HC-003",
         good,
@@ -670,9 +661,9 @@ mod tests {
         let mut issue = installed_mod_issue(&state, &app);
         assert_eq!(issue.code, "ND-HC-003");
         assert_eq!(issue.severity, HealthSeverity::Notice);
-        for name in ["main.js", "mod.json"] {
-            fs::write(source.join(name), "same").unwrap();
-            fs::write(module.join(name), "same").unwrap();
+        for (name, bytes) in SHIPPED_MOD {
+            fs::write(source.join(name), bytes).unwrap();
+            fs::write(module.join(name), bytes).unwrap();
         }
         fs::write(state.join("runtime/namedrop"), "launcher").unwrap();
         fs::write(
@@ -685,11 +676,12 @@ mod tests {
             HealthSeverity::Info
         );
         fs::write(module.join("main.js"), "old").unwrap();
+        fs::write(source.join("main.js"), "old").unwrap();
         assert_eq!(
             installed_mod_issue(&state, &app).severity,
             HealthSeverity::Notice
         );
-        fs::write(module.join("main.js"), "same").unwrap();
+        fs::write(module.join("main.js"), SHIPPED_MOD[0].1).unwrap();
         fs::write(
             module.join("config.json"),
             json!({"namedrop":"/wrong/launcher"}).to_string(),

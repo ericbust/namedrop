@@ -75,6 +75,22 @@ elif args[:1] == ['--migrate-runtime-state']:
     with sqlite3.connect(str(Path(args[1]) / 'namedrop.sqlite3')) as db:
         db.execute('PRAGMA user_version={schema}')
     print(json.dumps(dict(state_schema={schema})))
+elif 'install' in args and 'hc' in args:
+    if mode == 'hc-fail':
+        print('Herdr app installation stopped: simulated unwritable app home', file=sys.stderr)
+        sys.exit(2)
+    state = Path(args[args.index('--plugin-state') + 1])
+    launcher = str(state / 'runtime/namedrop')
+    module = home / '.config/herdr-app/mods/namedrop'
+    module.mkdir(parents=True, exist_ok=True)
+    for asset in (state / 'runtime/herdr-app/namedrop').iterdir():
+        shutil.copyfile(asset, module / asset.name)
+    (module / 'config.json').write_text(json.dumps(dict(namedrop=launcher)))
+    record = dict(state=str(state), launcher=launcher, module=str(module))
+    (home / '.config/namedrop/hc.json').write_text(json.dumps(record))
+    print(json.dumps(dict(status='ok', operation='hc.install', data=dict(host='hc',
+        state_directory=str(state), module=str(module),
+        integration_packages=dict(codex=dict(installed=True))))))
 elif 'install' in args:
     assert args[args.index('--input-json') + 1] == '{{"confirmed":true}}'
     with open(os.environ['CALLS'], 'a') as log:
@@ -149,6 +165,7 @@ class Installer(unittest.TestCase):
                         ignore=shutil.ignore_patterns('__pycache__'))
         for name in ('runtime.json', 'herdr-plugin.toml'):
             shutil.copy2(REPO / name, self.checkout / name)
+        shutil.copytree(REPO / 'integrations/herdr-app', self.checkout / 'integrations/herdr-app')
         (self.checkout / 'bin').mkdir()
         shutil.copy2(self.binary, self.checkout / 'bin/namedrop')
 
@@ -536,19 +553,31 @@ class Installer(unittest.TestCase):
         records = self.home / '.config/namedrop'
         state = (records / 'state-directory').read_text().strip()
         (records / 'hc.json').write_text(json.dumps(dict(state=state)))
-        script = self.checkout / 'scripts/hc_install.py'
-        script.write_text("import os\ndef main(root, yes):\n"
-                          "    assert yes is True\n"
-                          "    print('HC repair ' + os.environ['NAMEDROP_STATE_DIR'])\n"
-                          "    return 0\n")
         output = self.ok(self.run_install(answer='y\n'))
         self.assertIn('Namedrop is installed for Rex.', output)
-        self.assertIn('HC repair ' + state, output)
         self.assertEqual(output.count('[y/N]'), 1)
         self.assertIn('will also be repaired', output)
+        staged = Path(state) / 'runtime/herdr-app/namedrop/main.js'
+        app = self.home / '.config/herdr-app/mods/namedrop/main.js'
+        self.assertEqual(staged.read_bytes(), app.read_bytes())
+        source = self.checkout / 'integrations/herdr-app/mods/namedrop/main.js'
+        source.write_bytes(source.read_bytes() + b'\n// v2 mod\n')
+        self.binary.write_text(self.binary.read_text() + '\n# v2 runtime\n')
+        shutil.copyfile(self.binary, self.checkout / 'bin/namedrop')
+        old_revision = (Path(state) / 'runtime/current').readlink()
         output = self.ok(self.run_install('--host', 'rex', answer='y\n'))
-        self.assertNotIn('HC repair', output)
+        self.assertNotEqual((Path(state) / 'runtime/current').readlink(), old_revision)
+        self.assertEqual(staged.read_bytes(), source.read_bytes())
+        self.assertEqual(app.read_bytes(), source.read_bytes())
+        hc_calls = [args for args in self.calls() if 'hc' in args and 'install' in args]
+        self.assertEqual(len(hc_calls), 2)
+        self.assertTrue(all(args[args.index('--plugin-state') + 1] == state for args in hc_calls))
         self.assertTrue((records / 'hc.json').is_file())
+        self.env['STUB_MODE'] = 'hc-fail'
+        result = self.run_install('--host', 'rex', '--yes')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('Herdr app installation stopped', result.stderr)
+        self.assertNotIn('Namedrop Rex installation stopped', result.stderr)
 
     def test_rex_bin_dir_precedes_available_app_and_missing_hosts_are_explicit(self):
         self.script('herdr-app', '#!/bin/sh\nexit 98\n')

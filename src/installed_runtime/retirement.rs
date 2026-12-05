@@ -38,7 +38,7 @@ impl Retirement {
                 successor.display()
             ),
             Self::Removed { host, .. } => match host {
-                RemovedHost::Rex => "Namedrop was removed from Rex. Run sh scripts/install.sh --host rex, then namedrop install --input-json '{\"confirmed\":true}' to install it again.".into(),
+                RemovedHost::Rex => "Namedrop was removed from Rex. Run sh scripts/install.sh to install it again.".into(),
                 RemovedHost::Hc => "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc, then namedrop hc install --input-json '{\"confirmed\":true}' to install it again.".into(),
             },
         }
@@ -205,6 +205,10 @@ impl Removal {
             return Ok(false);
         }
         if !super::packages::checked_hosts(&self.home, &self.state)?.is_empty() {
+            match self.host {
+                RemovedHost::Rex => super::helpers::stop_rex(&self.state)?,
+                RemovedHost::Hc => (),
+            }
             self.clear_pending()?;
             return Ok(false);
         }
@@ -249,7 +253,11 @@ impl Removal {
 pub fn begin_removal(state: &Path, home: &Path, host: RemovedHost) -> Result<Removal, String> {
     let standalone = standalone(state)?;
     let gate = if standalone {
-        let gate = exclusive(state, Duration::from_secs(60), "namedrop install --remove")?;
+        let operation = match host {
+            RemovedHost::Rex => "namedrop install --remove",
+            RemovedHost::Hc => "namedrop hc install --remove",
+        };
+        let gate = exclusive(state, Duration::from_secs(60), operation)?;
         check(state, true)?;
         super::packages::checked_hosts(home, state)?;
         Some(gate)
@@ -309,12 +317,13 @@ pub fn begin_removal(state: &Path, home: &Path, host: RemovedHost) -> Result<Rem
     })
 }
 
-pub fn stop_removed_helpers(state: &Path) -> Result<(), String> {
+pub fn stop_removed_helpers(state: &Path) -> Result<bool, String> {
     let _gate = super::command_guard_allow_removed(state, None)?;
     if matches!(retirement(state)?, Some(Retirement::Removed { .. })) {
         super::helpers::stop(state)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]

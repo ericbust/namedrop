@@ -21,6 +21,21 @@ spec.loader.exec_module(check_update)
 
 
 class AppInstall(unittest.TestCase):
+    def test_failed_app_reinstall_names_the_removed_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            marker = base / 'retired.json'
+            for host, words, command in [('hc', 'the Herdr app', 'sh scripts/install.sh --host hc'),
+                                         ('rex', 'Rex', 'sh scripts/install.sh')]:
+                marker.write_text(json.dumps(dict(reason='removed', host=host)))
+                removal = runtime.RemovedMarker(base)
+                removal.set_aside()
+                self.assertEqual(removal.put_back(),
+                                 f'Namedrop stays removed from {words}. Run {command} to install it again.')
+                removal.set_aside()
+                marker.write_text(json.dumps(dict(reason='removed', host=host)))
+                self.assertEqual(removal.put_back(), f'Namedrop was removed from {words} again meanwhile.')
+
     def test_owner_fallback_and_rex_upgrade(self):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)

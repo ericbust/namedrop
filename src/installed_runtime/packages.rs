@@ -239,6 +239,24 @@ pub(crate) fn package_guard(
     locked(home, state, &runtime, writer)
 }
 
+/// Installer snapshots must precede publication of the selected state.
+pub(crate) fn install_package_guard(
+    home: Option<&Path>,
+    state: &Path,
+    writer: Writer,
+) -> Result<PackageLease, String> {
+    let Some(runtime) = super::directory()? else {
+        return Ok(PackageLease::development());
+    };
+    locked_with_record(home, state, &runtime, writer, false)
+}
+
+/// Serialize complete installs, including RPC validation, independently of the
+/// package lease that callbacks must be able to acquire.
+pub(crate) fn install_lock(home: &Path) -> Result<fs::File, String> {
+    lock(&home.join(".config/namedrop/install.lock"), "install lock")
+}
+
 /// The refusal a refresh from this runtime would report, read without the
 /// locks, so the status hook can say it without waiting or writing a file.
 pub(crate) fn refusal_notice(home: Option<&Path>, state: &Path) -> Option<String> {
@@ -316,6 +334,16 @@ fn locked(
     runtime: &Path,
     writer: Writer,
 ) -> Result<PackageLease, String> {
+    locked_with_record(home, state, runtime, writer, true)
+}
+
+fn locked_with_record(
+    home: Option<&Path>,
+    state: &Path,
+    runtime: &Path,
+    writer: Writer,
+    publish_record: bool,
+) -> Result<PackageLease, String> {
     let mine = owner(
         runtime
             .parent()
@@ -388,6 +416,7 @@ fn locked(
         verdict,
     };
     if let Some(home) = home
+        && publish_record
         && matches!(lease.verdict, Verdict::Write)
         && !matches!(writer, Writer::Removal | Writer::Handoff)
     {
@@ -815,6 +844,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn install_lease_does_not_publish_locator() {
+        let fixture = Fixture::new();
+        let home = fixture.0.join("home");
+        let state = fixture.owned("state", Some("standalone"));
+        let locator = crate::locator::install_record(&home);
+        for original in [None, Some("/previous/state\n")] {
+            if let Some(original) = original {
+                fs::write(&locator, original).unwrap();
+            }
+            let lease = locked_with_record(
+                Some(&home),
+                &state,
+                &state.join("runtime"),
+                Writer::Activation,
+                false,
+            )
+            .unwrap();
+            lease.require_write().unwrap();
+            assert_eq!(fs::read_to_string(&locator).ok().as_deref(), original);
+            drop(lease);
+        }
+    }
+
     #[test]
     fn two_processes_with_different_xdg_roots_serialize_on_the_home_lock() {
         let f = Fixture::new();

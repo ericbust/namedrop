@@ -437,7 +437,7 @@ fn main() -> ExitCode {
                     namedrop::RemovedHost::Rex
                 },
             )?;
-            let report = if hc_remove {
+            let mut report = if hc_remove {
                 namedrop::hc_ui::run_install(state, &directories, inherited, true, input)?
             } else {
                 namedrop::rex_ui::remove(state, &directories, inherited)?
@@ -451,8 +451,11 @@ fn main() -> ExitCode {
                 )
             };
             drop(removal);
-            if retired {
-                namedrop::runtime_stop_removed_helpers(state)?;
+            if retired && !namedrop::runtime_stop_removed_helpers(state)? {
+                report = serde_json::json!({
+                    "removed": false,
+                    "message": "Namedrop was installed again. Removal stopped.",
+                });
             }
             Ok(report)
         })();

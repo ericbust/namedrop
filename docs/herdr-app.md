@@ -28,7 +28,7 @@ sh scripts/install.sh --host rex
 sh scripts/install.sh --host hc
 ```
 
-An explicit `--host` adds that integration. Later, `sh scripts/install.sh` repairs both recorded integrations.
+An explicit `--host` adds that integration. Every install or repair refreshes the runtime and all integrations recorded for that state, including when you specify `--host rex` or `--host hc`.
 
 ## Choose keys
 
@@ -57,5 +57,7 @@ notes = false
 This is optional and applies beyond Namedrop. Namedrop does not change that setting.
 
 ## Known limits
+
+The updater checks `hc:<id>` bindings by resolving the core socket from its own environment, using the same path rules as the Rust client. A core started with a different environment can use another socket. The updater does not search for that socket or start a core.
 
 Remote machines and remote relay addresses are not supported. The roster mod must stay shown. A closed app window leaves the core running, but its mod cannot show notices or handle keys. The beta's full agent and popup verification remains part of the integration lane; see [Compatibility](compatibility.md#herdr-app-beta) for evidence and version limits.

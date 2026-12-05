@@ -282,3 +282,60 @@ fn same_state_hosts_survive_each_others_removal_and_rex_shell_repair() {
     );
     assert!(output.status.success(), "{output:?}");
 }
+
+#[test]
+fn failed_first_install_restores_keys_packages_and_membership_then_retries() {
+    let f = Fixture::new();
+    let conflict = f.0.join("home/.claude/skills/namedrop");
+    fs::create_dir_all(&conflict).unwrap();
+    fs::write(conflict.join("SKILL.md"), "personal skill\n").unwrap();
+    let keys = fs::read(f.0.join("app/keys.json")).unwrap();
+    let output = bounded(
+        f.command(false)
+            .args(["--input-json", "{\"confirmed\":true}"])
+            .spawn()
+            .unwrap(),
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(fs::read(f.0.join("app/keys.json")).unwrap(), keys);
+    assert_eq!(
+        fs::read_to_string(conflict.join("SKILL.md")).unwrap(),
+        "personal skill\n"
+    );
+    for path in [
+        "home/.config/namedrop/hc.json",
+        "app/mods/namedrop",
+        "home/.agents/skills/namedrop",
+        "home/.local/bin/namedrop",
+        "state/codex-sandbox.json",
+    ] {
+        assert!(!f.0.join(path).exists(), "left {path}");
+    }
+    fs::remove_dir_all(conflict).unwrap();
+    f.run(false);
+    assert_eq!(f.run(true)["removed"], true);
+    assert!(f.0.join("state/runtime/retired.json").exists());
+}
+
+#[test]
+fn hc_removal_accepts_an_alias_of_the_recorded_state() {
+    let f = Fixture::new();
+    f.run(false);
+    let alias = f.0.join("alias");
+    symlink(f.0.join("state"), &alias).unwrap();
+    let record_path = f.0.join("home/.config/namedrop/hc.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    record["state"] = json!(alias);
+    fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let output = bounded(
+        f.command(true)
+            .args(["--input-json", "{\"confirmed\":true}"])
+            .spawn()
+            .unwrap(),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["data"]["removed"], true);
+    assert!(!f.0.join("home/.config/namedrop/hc.json").exists());
+    assert!(f.0.join("state/runtime/retired.json").exists());
+}
