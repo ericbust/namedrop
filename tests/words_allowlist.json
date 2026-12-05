@@ -1053,11 +1053,11 @@
       "file": "src/main.rs",
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
-        [1405, "HERDR_PLUGIN_EVENT_JSON"],
-        [1419, "HERDR_PLUGIN_EVENT"],
-        [1420, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [1816, "HERDR_PLUGIN_EVENT_JSON"],
-        [1817, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1437, "HERDR_PLUGIN_EVENT_JSON"],
+        [1451, "HERDR_PLUGIN_EVENT"],
+        [1452, "HERDR_PLUGIN_EVENT is required for an event hook"],
+        [1858, "HERDR_PLUGIN_EVENT_JSON"],
+        [1859, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1065,7 +1065,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1658, "PLUGIN_ROOT"]
+        [1699, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1073,7 +1073,7 @@
       "file": "src/main.rs",
       "reason": "An internal invariant that no input reaches.",
       "literals": [
-        [1512, "a Herdr home has a location"]
+        [1544, "a Herdr home has a location"]
       ]
     },
     {
@@ -1081,7 +1081,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1754, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1795, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1145,7 +1145,7 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr's default socket path.",
       "literals": [
-        [410, "herdr/herdr.sock"]
+        [457, "herdr/herdr.sock"]
       ]
     },
     {
@@ -1153,7 +1153,7 @@
       "file": "src/mux/model.rs",
       "reason": "word() for a Herdr home, the actor recorded for Herdr's events.",
       "literals": [
-        [89, "herdr"]
+        [92, "herdr"]
       ]
     },
     {
@@ -1566,33 +1566,16 @@
     },
     {
       "kind": "hc-home-only",
-      "file": "src/mux/home.rs",
-      "reason": "P0 deliberately refuses the unavailable Herdr app adapter and UI. Naming the unsupported host explains the refusal; Rex does not take this branch.",
-      "literals": [
-        [464, "Herdr app support is not built yet"],
-        [483, "Herdr app support is not built yet"]
-      ]
-    },
-    {
-      "kind": "hc-home-only",
       "file": "src/mux/model.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [71, "Namedrop is not activated for this Herdr app space"],
-        [72, "the current pane is not live in this Herdr app space"],
-        [73, "delivery attempt does not exist in this Herdr app space"],
-        [74, "coordination does not exist in this Herdr app space"],
-        [75, "coordination requires its original Herdr app space, address, and exact owner session"],
-        [76, "allow-remote cannot run from a named terminal; run it from another pane in this Herdr app space"],
-        [82, "Herdr app"]
-      ]
-    },
-    {
-      "kind": "hc-home-only",
-      "file": "src/mux.rs",
-      "reason": "P0 deliberately refuses the unavailable Herdr app adapter and UI. Naming the unsupported host explains the refusal; Rex does not take this branch.",
-      "literals": [
-        [42, "Herdr app support is not built yet"]
+        [74, "Namedrop is not activated for this Herdr app space"],
+        [75, "the current pane is not live in this Herdr app space"],
+        [76, "delivery attempt does not exist in this Herdr app space"],
+        [77, "coordination does not exist in this Herdr app space"],
+        [78, "coordination requires its original Herdr app space, address, and exact owner session"],
+        [79, "allow-remote cannot run from a named terminal; run it from another pane in this Herdr app space"],
+        [85, "Herdr app"]
       ]
     },
     {
@@ -1652,10 +1635,10 @@
       "file": "src/spaces.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [1064, "no Herdr app space is labelled"],
-        [1074, "no Herdr app space is labelled"],
-        [1079, "activated Herdr app spaces:"],
-        [1094, "matches more than one Herdr app space"]
+        [1084, "no Herdr app space is labelled"],
+        [1094, "no Herdr app space is labelled"],
+        [1099, "activated Herdr app spaces:"],
+        [1114, "matches more than one Herdr app space"]
       ]
     },
     {
@@ -1732,6 +1715,117 @@
         [882, "agents or terminals in Herdr"],
         [884, "agents or terminals in Herdr"]
       ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/main.rs",
+      "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
+      "literals": [
+        [1248, "Namedrop Herdr app actions need an hc: endpoint"],
+        [1257, "Herdr app core changed while resolving the action target"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc.rs",
+      "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
+      "literals": [
+        [31, "Herdr app core has no id"],
+        [36, "Herdr app core identity changed"],
+        [45, "Herdr app input and actions are not built yet"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc/local.rs",
+      "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
+      "literals": [
+        [159, "herdr-core/config.toml"],
+        [163, "Invalid herdr-core config: {e}"],
+        [173, "Could not read herdr-core config: {e}"],
+        [183, "herdr-core"],
+        [190, "herdr-core"],
+        [196, "No home for the Herdr app socket"],
+        [198, "herdr-core"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc/read.rs",
+      "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
+      "literals": [
+        [22, "Herdr app RPC cancelled"],
+        [35, "Herdr app terminal is no longer live"],
+        [42, "herdr-app"],
+        [50, "herdr.space"],
+        [65, "herdr.space"],
+        [85, "herdr.space"],
+        [99, "Herdr app space {} is no longer live"],
+        [111, "Expected exactly one Herdr app space for this checkout"],
+        [168, "herdr.space"],
+        [169, "Herdr app terminal has no space"],
+        [170, "herdr.tab"],
+        [279, "herdr.tab"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc/rpc.rs",
+      "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
+      "literals": [
+        [27, "Herdr app RPC cancelled"],
+        [30, "Herdr app RPC timed out"],
+        [132, "Herdr app RPC request exceeded frame limit"],
+        [138, "Herdr app RPC connection closed while writing"],
+        [153, "Herdr app RPC cancelled"],
+        [157, "Herdr app RPC exceeded frame limit"],
+        [163, "Herdr app RPC exceeded frame limit"],
+        [167, "Herdr app RPC connection closed"],
+        [199, "Herdr app RPC timed out"],
+        [200, "Herdr app RPC exceeded frame limit"],
+        [200, "Herdr app RPC request exceeded frame limit"],
+        [271, "Herdr app RPC timed out"],
+        [279, "Herdr app RPC exceeded total response limit"],
+        [288, "Herdr app RPC exceeded notification limit"],
+        [298, "Invalid Herdr app RPC envelope"],
+        [308, "Herdr app core is not the local socket peer"],
+        [361, "Herdr app RPC cancelled"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc/wire.rs",
+      "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
+      "literals": [
+        [70, "Invalid Herdr app reply: {e}"],
+        [76, "Herdr app RPC failed"],
+        [83, "Herdr app RPC error has no data.kind"],
+        [94, "Namedrop requires a local Herdr app terminal address"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/home.rs",
+      "reason": "Herdr app home resolution. It runs only when HC_TERMINAL_* or an hc: endpoint names a Herdr app core.",
+      "literals": [
+        [254, "Herdr app identity is unavailable"],
+        [323, "the Herdr app server returned an empty core id"],
+        [329, "herdr.space"],
+        [336, "the Herdr app terminal has no process"],
+        [578, "Herdr app actions require an hc endpoint"],
+        [593, "Herdr app core identity changed"],
+        [598, "Herdr app terminal is outside the requested space"],
+        [644, "HC_TERMINAL_ID does not name a Herdr app server ancestor"],
+        [657, "the Herdr app server changed during identity verification"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/ui_action.rs",
+      "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
+      "literals": [
+        [112, "Herdr app popups are not built yet"]
+      ]
     }
   ],
   "unstaged": [
@@ -1797,7 +1891,7 @@
     },
     {
       "file": "src/mux/model.rs",
-      "line": 72,
+      "line": 75,
       "text": "the current pane is not live in this Rex session",
       "reason": "The authored-error mapper covers a pane that became non-live; the current words FakeMux fixtures do not stage this closed-pane refusal."
     }
@@ -1805,7 +1899,7 @@
   "hc_technical": [
     {
       "file": "src/cli.rs",
-      "line": 642,
+      "line": 660,
       "text": "Install Namedrop's Rex module and shared agent packages",
       "reason": "The shared executable explicitly offers the Rex installer on every host. This command describes the Rex module it actually installs, without claiming Herdr app uses that module."
     }

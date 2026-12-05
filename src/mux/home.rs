@@ -27,6 +27,7 @@ pub enum Home {
     /// Herdr set of names and `verify_inherited_pane`.
     Herdr,
     Rex(Place),
+    Hc(Place),
     /// An agent's sandbox denied the Rex socket, and the block's binding
     /// proved the caller. Only `deferred_commands::try_defer` accepts it.
     RexDeferred(Deferral),
@@ -71,6 +72,7 @@ impl Home {
     pub fn kind(&self) -> MuxKind {
         match self {
             Self::Herdr => MuxKind::Herdr,
+            Self::Hc(_) => MuxKind::Hc,
             Self::Rex(_) | Self::RexDeferred(_) => MuxKind::Rex,
         }
     }
@@ -94,7 +96,7 @@ impl Home {
                     names: crate::locator::home(lookup),
                 })
             }
-            Self::Rex(place) => Some(Location {
+            Self::Rex(place) | Self::Hc(place) => Some(Location {
                 endpoint: Some(place.endpoint.clone()),
                 space: place.space.clone(),
                 pane: place.pane.clone(),
@@ -116,17 +118,7 @@ pub struct HookHome {
 
 impl PartialEq for HookHome {
     fn eq(&self, other: &Self) -> bool {
-        (match (self.kind, other.kind) {
-            (MuxKind::Herdr, MuxKind::Herdr)
-            | (MuxKind::Rex, MuxKind::Rex)
-            | (MuxKind::Hc, MuxKind::Hc) => true,
-            (MuxKind::Herdr, MuxKind::Rex)
-            | (MuxKind::Herdr, MuxKind::Hc)
-            | (MuxKind::Rex, MuxKind::Herdr)
-            | (MuxKind::Rex, MuxKind::Hc)
-            | (MuxKind::Hc, MuxKind::Herdr)
-            | (MuxKind::Hc, MuxKind::Rex) => false,
-        }) && self.location == other.location
+        self.kind.same_kind(other.kind) && self.location == other.location
     }
 }
 
@@ -255,6 +247,21 @@ pub trait Inherited {
     /// `<pid>@<start>` of a live process, or `None` when it is gone or
     /// cannot be read.
     fn incarnation(&self, pid: u32) -> Option<String>;
+    fn hc_peer(&self, socket: &Path) -> io::Result<u32> {
+        self.peer(socket)
+    }
+    fn hc_claimed(&self, _socket: &Path, _terminal: &str) -> Result<HcClaimed, String> {
+        Err("Herdr app identity is unavailable".into())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HcClaimed {
+    pub endpoint: Endpoint,
+    pub space: Option<SpaceId>,
+    pub pane: PaneId,
+    pub server: u32,
+    pub child: u32,
 }
 
 /// This process, read from the system. Built only in `fn main`, so nothing
@@ -282,12 +289,52 @@ impl Inherited for ThisProcess {
         super::rex::claimed(socket, block)
     }
 
+    fn hc_peer(&self, socket: &Path) -> io::Result<u32> {
+        super::hc::local::peer_within(socket, std::time::Duration::from_millis(20))
+    }
+
+    fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
+        hc_identity(socket, terminal)
+    }
+
     fn incarnation(&self, pid: u32) -> Option<String> {
         match ThisMachine.read(pid) {
             super::processes::LocalRead::Alive(process) => Some(process.incarnation.0),
             _ => None,
         }
     }
+}
+
+fn hc_identity(socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
+    super::hc::wire::local_terminal(terminal).map_err(|error| error.to_string())?;
+    let rpc = super::hc::rpc::Socket::new(
+        socket.to_owned(),
+        super::Budget::ADAPTER_DEFAULT,
+        std::sync::Arc::default(),
+    );
+    let status = rpc.server_status().map_err(|error| error.to_string())?;
+    let terminal = rpc
+        .terminal_get(terminal)
+        .map_err(|error| error.to_string())?;
+    if terminal.state != "live" {
+        return Err("HC_TERMINAL_ID names a terminal that is not live".into());
+    }
+    if status.core.id.is_empty() {
+        return Err("the Herdr app server returned an empty core id".into());
+    }
+    Ok(HcClaimed {
+        endpoint: Endpoint::parse(&format!("hc:{}", status.core.id)),
+        space: terminal
+            .labels
+            .get("herdr.space")
+            .filter(|space| !space.is_empty())
+            .map(SpaceId::new),
+        pane: PaneId::new(terminal.address),
+        server: status.pid,
+        child: terminal
+            .pid
+            .ok_or("the Herdr app terminal has no process")?,
+    })
 }
 
 /// What one peer probe showed about a claimed socket.
@@ -461,8 +508,13 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
         return Ok(match endpoint.kind {
             MuxKind::Herdr => Home::Herdr,
             MuxKind::Rex => Home::Rex(place(endpoint, None, None)),
-            MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+            MuxKind::Hc => Home::Hc(place(endpoint, None, None)),
         });
+    }
+    if let Some(terminal) = set(inherited, "HC_TERMINAL_ID")
+        && let Some(home) = hc_home(flags, inherited, &terminal)?
+    {
+        return Ok(home);
     }
     if let Some(block) = set(inherited, "REX_BLOCK") {
         return nearest(flags, inherited, &block).map(|nearest| match nearest {
@@ -480,7 +532,18 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
             let endpoint = Endpoint::parse(&endpoint.to_string_lossy());
             match endpoint.kind {
                 MuxKind::Herdr => return Ok(Home::Herdr),
-                MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+                MuxKind::Hc => {
+                    let read = |locator: Locator| {
+                        locator
+                            .resolve(lookup)
+                            .and_then(|(_, value)| value.into_string().ok())
+                    };
+                    return Ok(Home::Hc(place(
+                        endpoint,
+                        read(Locator::Space),
+                        read(Locator::Pane),
+                    )));
+                }
                 MuxKind::Rex => {}
             }
             {
@@ -498,6 +561,110 @@ pub fn resolve(flags: &Flags<'_>, inherited: &dyn Inherited) -> Result<Home, Str
         }
         _ => Ok(Home::Herdr),
     }
+}
+
+/// Resolve an app action's explicit terminal without inheriting its process.
+pub fn hc_action_place(
+    flags: &Flags<'_>,
+    inherited: &dyn Inherited,
+    terminal: &str,
+) -> Result<Place, String> {
+    super::hc::wire::local_terminal(terminal).map_err(|error| error.to_string())?;
+    let endpoint = flags.endpoint.map(Endpoint::parse);
+    if let Some(endpoint) = &endpoint {
+        match endpoint.kind {
+            MuxKind::Hc => (),
+            MuxKind::Herdr | MuxKind::Rex => {
+                return Err("Herdr app actions require an hc endpoint".into());
+            }
+        }
+    }
+    let socket = endpoint
+        .as_ref()
+        .and_then(Endpoint::unix_socket)
+        .map(Path::to_path_buf)
+        .map(Ok)
+        .unwrap_or_else(|| super::hc::local::resolve_socket(|name| inherited.var(name)))?;
+    let claimed = inherited.hc_claimed(&socket, terminal)?;
+    if let Some(endpoint) = endpoint
+        && endpoint.unix_socket().is_none()
+        && endpoint != claimed.endpoint
+    {
+        return Err("Herdr app core identity changed".into());
+    }
+    if let Some(space) = flags.space
+        && claimed.space.as_ref().map(SpaceId::as_str) != Some(space)
+    {
+        return Err("Herdr app terminal is outside the requested space".into());
+    }
+    Ok(Place {
+        endpoint: claimed.endpoint,
+        space: claimed.space,
+        pane: Some(claimed.pane),
+        caller: None,
+    })
+}
+
+fn hc_home(
+    flags: &Flags<'_>,
+    inherited: &dyn Inherited,
+    terminal: &str,
+) -> Result<Option<Home>, String> {
+    let socket = set(inherited, "HC_TERMINAL_SOCKET")
+        .ok_or("HC_TERMINAL_ID is set without HC_TERMINAL_SOCKET")?;
+    let claim = Claim {
+        socket: PathBuf::from(socket),
+        named: true,
+    };
+    let ancestors = inherited.ancestors();
+    let hc = match inherited.hc_peer(&claim.socket) {
+        Ok(pid) => ancestors
+            .iter()
+            .position(|ancestor| *ancestor == pid)
+            .map_or(Probe::Stranger, Probe::Ancestor),
+        Err(error) => match error.raw_os_error() {
+            Some(libc::EPERM | libc::EACCES) => Probe::Denied,
+            Some(libc::ENOENT) => Probe::NoServer,
+            _ => Probe::Doubt,
+        },
+    };
+    let rex = set(inherited, "REX_BLOCK")
+        .and_then(|_| rex_claim(inherited))
+        .map(|claim| probe(inherited, &claim, &ancestors));
+    let herdr_named = [Locator::Endpoint, Locator::Space, Locator::Pane]
+        .iter()
+        .any(|locator| inherited.var(locator.herdr_var()).is_some());
+    let herdr = herdr_named.then(|| {
+        herdr_claim(inherited).map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
+    });
+    let Probe::Ancestor(depth) = hc else {
+        if rex.is_some() || herdr_named {
+            return Ok(None);
+        }
+        return Err("HC_TERMINAL_ID does not name a Herdr app server ancestor".into());
+    };
+    if rex.is_some_and(|rex| matches!(rex, Probe::Ancestor(other) if other < depth))
+        || herdr.is_some_and(|herdr| match herdr {
+            Probe::Ancestor(other) => other <= depth,
+            Probe::Doubt | Probe::Denied => true,
+            Probe::Stranger | Probe::NoServer => false,
+        })
+    {
+        return Ok(None);
+    }
+    let claimed = inherited.hc_claimed(&claim.socket, terminal)?;
+    if claimed.server != ancestors[depth] {
+        return Err("the Herdr app server changed during identity verification".into());
+    }
+    if claimed.child != inherited.id() && !ancestors.contains(&claimed.child) {
+        return Err("HC_TERMINAL_ID does not run this process".into());
+    }
+    Ok(Some(Home::Hc(Place {
+        endpoint: claimed.endpoint,
+        space: flags.space.map(SpaceId::new).or(claimed.space),
+        pane: Some(flags.pane.map(PaneId::new).unwrap_or(claimed.pane)),
+        caller: None,
+    })))
 }
 
 /// What the nearest server ancestor makes of a Rex claim.

@@ -5,19 +5,17 @@ use namedrop::{
 use std::{ffi::OsString, path::Path, sync::Arc};
 
 #[test]
-fn hc_connections_fail_without_contacting_a_host() {
+fn missing_hc_socket_is_unavailable_without_starting_a_core() {
     let error = match mux::connect(
         Path::new("/unused"),
-        &Endpoint::parse("hc:/unused.sock"),
+        &Endpoint::parse("hc:/nonexistent-namedrop-hc.sock"),
         Budget::ADAPTER_DEFAULT,
         Arc::default(),
     ) {
-        Ok(_) => panic!("phase zero must not connect to Herdr app"),
+        Ok(mux) => mux.survey(mux::Scope::All, mux::Depth::Spaces).unwrap_err(),
         Err(error) => error,
     };
-    assert!(
-        matches!(error, MuxError::Unavailable(ref message) if message == "Herdr app support is not built yet")
-    );
+    assert!(matches!(error, MuxError::Unavailable(_)));
 }
 
 #[test]
@@ -57,7 +55,7 @@ fn hc_words_are_selected_without_changing_other_hosts() {
 }
 
 #[test]
-fn hc_home_is_explicitly_unavailable_for_flags_and_neutral_environment() {
+fn hc_home_accepts_flags_and_neutral_environment() {
     struct AppEnvironment;
     impl home::Inherited for AppEnvironment {
         fn id(&self) -> u32 {
@@ -87,10 +85,11 @@ fn hc_home_is_explicitly_unavailable_for_flags_and_neutral_environment() {
             ..Default::default()
         },
     ] {
-        assert_eq!(
-            home::resolve(&flags, &AppEnvironment).unwrap_err(),
-            "Herdr app support is not built yet"
-        );
+        let resolved = home::resolve(&flags, &AppEnvironment).unwrap();
+        let home::Home::Hc(place) = resolved else {
+            panic!("expected hc home")
+        };
+        assert_eq!(place.endpoint, Endpoint::parse("hc:/unused.sock"));
     }
 }
 

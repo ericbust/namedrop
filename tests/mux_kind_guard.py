@@ -112,6 +112,25 @@ def violations(source):
         return bindings.get(names[0], False)
 
     found = set()
+    full_tokens = list(rust_tokens(source))
+    full_values = [v for _, v, _ in full_tokens]
+    for i, (token_kind, value, line) in enumerate(full_tokens):
+        if value not in ('=', '!') or full_values[i + 1:i + 2] != ['=']:
+            continue
+        left_start = max((j + 1 for j in range(i) if full_values[j] in (';', '{', '}', '=', '>')), default=0)
+        right_end = next((j for j in range(i + 2, len(full_values)) if full_values[j] in (';', '{', '}', '=', '>')), len(full_values))
+        left = full_values[left_start:i]
+        right = full_values[i + 2:right_end]
+        word_call = lambda seq: any(seq[j:j + 4] == ['.', 'word', '(', ')'] for j in range(len(seq)))
+        string_side = lambda seq: any(kind == 'str' for kind, _, _ in seq)
+        if ((word_call(left) and string_side(full_tokens[i + 2:i + 3]))
+                or (word_call(right) and string_side(full_tokens[max(0, i - 1):i]))):
+            found.add(line)
+        # Compare complete discriminant calls, including qualified paths and aliases.
+        def discriminant_call(seq):
+            return any(v == 'discriminant' and seq[j + 1:j + 2] == ['('] for j, v in enumerate(seq))
+        if discriminant_call(left) and discriminant_call(right):
+            found.add(line)
     for i, (value, line) in enumerate(tokens):
         if values[i:i + 2] == ['matches', '!'] and i + 2 in pairs:
             if has_kind(values[i + 3:pairs[i + 2]]):
@@ -155,13 +174,18 @@ def violations(source):
             scrutinee = values[i + 1:start]
             endpoint_kind = 'endpoint' in scrutinee and scrutinee[-2:] == ['.', 'kind']
             if endpoint_kind or typed_scrutinee(i, scrutinee) or any(has_kind(arm) for arm in arms):
-                if any('_' in arm or not has_kind(arm) for arm in arms):
+                if any(not has_kind(arm) and arm != ['None'] for arm in arms):
                     found.add(line)
     return sorted(found)
 
 
 def check_fixtures():
     rejected = (
+        'std::mem::discriminant(&kind) == std::mem::discriminant(&MuxKind::Rex)',
+        'kind.word() == "rex"',
+        '"rex" == kind.word()',
+        'match pair { (MuxKind::Rex, _) => 1, _ => 2 }',
+        'match kind { Some(MuxKind::Rex) => 1, Some(_) => 2, None => 3 }',
         'use MuxKind::*; matches!(kind, Rex)',
         'use namedrop::mux::{Endpoint, ScreenRequest, MuxRead, MuxAct, MuxInput, MuxKind::*}; fn f(kind: MuxKind) -> bool { matches!(kind, Rex) }',
         'use MuxKind as K; matches!(kind, K::Rex)',
@@ -196,10 +220,14 @@ def check_fixtures():
     for source in rejected:
         assert violations(source), source
     for source in (
+        'match pair { (MuxKind::Rex, _) => 1, (MuxKind::Herdr, _) => 2, (MuxKind::Hc, _) => 3 }',
+        'match kind { Some(MuxKind::Rex) => 1, Some(MuxKind::Herdr) => 2, Some(MuxKind::Hc) => 3, None => 4 }',
         'match kind { MuxKind::Herdr => 1, MuxKind::Rex => 2, MuxKind::Hc => 3 }',
         'match kind { MuxKind::Herdr => { match other { _ => 1 } }, MuxKind::Rex | MuxKind::Hc => 2 }',
         '// matches!(kind, MuxKind::Rex)\nlet s = "if let MuxKind::Rex = kind";',
         'match value { Other::Rex => 1, _ => 2 }',
+        'let x = kind.word(); value == "rex";',
+        'let x = std::mem::discriminant(&kind); a == b; let y = std::mem::discriminant(&other);',
         'fn a(kind: MuxKind) {} fn b(kind: String) { match kind { _ => 1 } }',
         'impl MuxKind {} impl Other { fn f(self) { match self { _ => 1 } } }',
         'fn f(kind: MuxKind) { let other = kind; let other = text(); match other { _ => 1 } }',

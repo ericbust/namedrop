@@ -47,7 +47,7 @@ pub enum ResultFormat {
 /// Explicit transport context for permission-matchable direct invocations.
 /// Each flag has a neutral spelling and its Herdr one, and an omitted value
 /// comes from the environment (`crate::locator`).
-#[derive(Debug, Default, Args)]
+#[derive(Clone, Debug, Default, Args)]
 pub struct RuntimeOptions {
     #[arg(long, value_name = "PATH")]
     pub plugin_state: Option<PathBuf>,
@@ -451,6 +451,24 @@ impl Cli {
         }
     }
 
+    pub fn hc_action(&self) -> Option<(&str, Option<&str>)> {
+        match &self.command {
+            Command::Hc {
+                command: HcCommand::Action { name, terminal },
+            } => Some((name, terminal.as_deref())),
+            _ => None,
+        }
+    }
+
+    pub fn hc_unbuilt(&self) -> bool {
+        matches!(
+            self.command,
+            Command::Hc {
+                command: HcCommand::Bridge | HcCommand::Ensure | HcCommand::Install,
+            }
+        )
+    }
+
     pub fn rex_ensure_from_server(&self) -> bool {
         matches!(
             self.command,
@@ -732,6 +750,12 @@ enum Command {
         #[command(subcommand)]
         command: RexCommand,
     },
+    /// Herdr app integration commands, currently in beta.
+    #[command(hide = true)]
+    Hc {
+        #[command(subcommand)]
+        command: HcCommand,
+    },
     /// The relay between this machine's Namedrop and another's, which
     /// Namedrop runs itself.
     #[command(hide = true)]
@@ -758,6 +782,22 @@ enum RelayCommand {
         #[arg(long)]
         host: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum HcCommand {
+    /// Run a Namedrop palette action in this process.
+    Action {
+        name: String,
+        #[arg(long, value_name = "TERMINAL")]
+        terminal: Option<String>,
+    },
+    /// Turn core events into lifecycle work.
+    Bridge,
+    /// Ensure the Herdr app integration is running.
+    Ensure,
+    /// Install the Herdr app integration.
+    Install,
 }
 
 #[derive(Debug, Subcommand)]
@@ -834,6 +874,12 @@ impl Command {
             Self::Rex {
                 command: RexCommand::Ensure { .. },
             } => "rex.ensure",
+            Self::Hc { command } => match command {
+                HcCommand::Action { .. } => "hc.action",
+                HcCommand::Bridge => "hc.bridge",
+                HcCommand::Ensure => "hc.ensure",
+                HcCommand::Install => "hc.install",
+            },
             Self::Relay {
                 command: RelayCommand::Accept { .. },
             } => "relay.accept",

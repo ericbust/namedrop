@@ -10,7 +10,17 @@
 use std::{ffi::OsStr, fs, path::PathBuf, process::Command, sync::OnceLock};
 
 /// The names a Rex block gives its programs to say which block they run in.
-const REX_CLAIM: [&str; 4] = ["REX_BLOCK", "REX_SESSION", "REX_CLIENT", "REX_SERVER"];
+const HOST_CLAIMS: [&str; 9] = [
+    "REX_BLOCK",
+    "REX_SESSION",
+    "REX_CLIENT",
+    "REX_SERVER",
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SOCKET",
+    "HC_SESSION",
+    "HC_SCOPE",
+];
 
 /// The roots of the developer's config and state that Namedrop reads in place
 /// of one under `HOME`. Without them each falls back to the door's `HOME`.
@@ -49,7 +59,7 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// back. A test that needs its own home or root sets it on the command
 /// afterwards, which replaces the door's.
 pub fn isolated(command: &mut Command) -> &mut Command {
-    for name in REX_CLAIM.into_iter().chain(CONFIG_ROOTS) {
+    for name in HOST_CLAIMS.into_iter().chain(CONFIG_ROOTS) {
         command.env_remove(name);
     }
     command.env("HOME", scratch_home())

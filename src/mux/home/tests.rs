@@ -18,6 +18,7 @@ struct Scripted {
     ancestors: Vec<u32>,
     peers: HashMap<PathBuf, Result<u32, i32>>,
     claimed: Option<Result<Claimed, String>>,
+    hc_claimed: Option<Result<HcClaimed, String>>,
     probed: Mutex<Vec<PathBuf>>,
     incarnations: HashMap<u32, String>,
 }
@@ -106,6 +107,13 @@ impl Inherited for Scripted {
         self.claimed
             .clone()
             .unwrap_or_else(|| panic!("the block was read with no scripted answer"))
+    }
+
+    fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, String> {
+        assert_eq!((socket, terminal), (Path::new("/tmp/hc.sock"), "t7"));
+        self.hc_claimed
+            .clone()
+            .expect("hc identity was not scripted")
     }
 
     fn incarnation(&self, pid: u32) -> Option<String> {
@@ -864,6 +872,13 @@ mod identity_boundary {
         }
         let mut breaches = Vec::new();
         for (file, text) in crate::daemon::tests::production_files(src) {
+            if file != "mux/home.rs" {
+                for read in ["var(\"HC_TERMINAL_ID\"", "var_os(\"HC_TERMINAL_ID\""] {
+                    if text.contains(read) {
+                        breaches.push(format!("{file}: {read}"));
+                    }
+                }
+            }
             if READERS.contains(&file.as_str()) {
                 continue;
             }
@@ -915,6 +930,10 @@ mod identity_boundary {
             (
                 "fn a() { env::var_os(\n    \"NAMEDROP_ENDPOINT\",\n); }",
                 "planted.rs: var_os(\"NAMEDROP_ENDPOINT\"",
+            ),
+            (
+                "fn a() { env::var_os(\"HC_TERMINAL_ID\"); }",
+                "planted.rs: var_os(\"HC_TERMINAL_ID\"",
             ),
         ] {
             write("planted.rs", source);
@@ -1054,5 +1073,208 @@ fn the_server_names_the_session_and_an_inherited_rex_session_is_ignored() {
     assert_eq!(
         resolved(&plain_block().var("REX_SESSION", "session:stale")),
         Ok(rex_place())
+    );
+}
+
+fn hc_process(ancestors: &[u32]) -> Scripted {
+    let mut process = Scripted::default()
+        .var("HC_TERMINAL_ID", "t7")
+        .var("HC_TERMINAL_SOCKET", "/tmp/hc.sock")
+        .ancestors(ancestors)
+        .peer("/tmp/hc.sock", Ok(400));
+    process.hc_claimed = Some(Ok(HcClaimed {
+        endpoint: Endpoint::parse("hc:core-id"),
+        space: Some(SpaceId::new("sp1")),
+        pane: PaneId::new("t7"),
+        server: 400,
+        child: 110,
+    }));
+    process
+}
+
+#[test]
+fn hc_nearest_server_wins_in_nested_hosts() {
+    let expected = Home::Hc(Place {
+        endpoint: Endpoint::parse("hc:core-id"),
+        space: Some(SpaceId::new("sp1")),
+        pane: Some(PaneId::new("t7")),
+        caller: None,
+    });
+    let herdr = hc_process(&[110, 400, HERDR_SERVER, 1])
+        .var("HERDR_WORKSPACE_ID", "outer")
+        .var("HERDR_SOCKET_PATH", HERDR)
+        .peer(HERDR, Ok(HERDR_SERVER));
+    assert_eq!(resolved(&herdr), Ok(expected.clone()));
+    let inner_herdr = hc_process(&[110, HERDR_SERVER, 400, 1])
+        .var("HERDR_WORKSPACE_ID", "inner")
+        .var("HERDR_SOCKET_PATH", HERDR)
+        .peer(HERDR, Ok(HERDR_SERVER));
+    assert_eq!(resolved(&inner_herdr), Ok(Home::Herdr));
+
+    let rex = hc_process(&[110, 400, SERVER, 1])
+        .in_block()
+        .peer(REX, Ok(SERVER));
+    assert_eq!(resolved(&rex), Ok(expected));
+    let inner_rex = hc_process(&[110, SERVER, 400, 1])
+        .in_block()
+        .peer(REX, Ok(SERVER))
+        .child(SERVER, 110);
+    assert_eq!(
+        resolved(&inner_rex),
+        Ok(rex_place_under(&[110, SERVER, 400, 1]))
+    );
+}
+
+#[test]
+fn hc_explicit_endpoint_and_neutral_names_preserve_location() {
+    let flags = Flags {
+        endpoint: Some("hc:core-id"),
+        space: Some("sp2"),
+        pane: Some("t8"),
+        ..Flags::default()
+    };
+    let home = resolve(&flags, &Scripted::default()).unwrap();
+    assert!(match home.kind() {
+        MuxKind::Hc => true,
+        MuxKind::Herdr | MuxKind::Rex => false,
+    });
+    assert_eq!(
+        home.location(&Scripted::default()).unwrap().pane,
+        Some(PaneId::new("t8"))
+    );
+    let neutral = Scripted::default()
+        .var("NAMEDROP_ENDPOINT", "hc:core-id")
+        .var("NAMEDROP_SPACE_ID", "sp2")
+        .var("NAMEDROP_PANE_ID", "t8");
+    assert_eq!(resolved(&neutral).unwrap(), home);
+}
+
+#[test]
+fn hc_claim_must_run_this_process() {
+    let mut process = hc_process(&[110, 400, 1]);
+    process.hc_claimed.as_mut().unwrap().as_mut().unwrap().child = 999;
+    assert!(
+        resolved(&process)
+            .unwrap_err()
+            .contains("does not run this process")
+    );
+}
+
+#[test]
+fn hc_identity_is_assembled_at_home_boundary_from_typed_wire() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixListener;
+    let directory = Bound::agent("110@1");
+    let socket = directory.0.join("hc.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = std::thread::spawn(move || {
+        for (method, result) in [
+            (
+                "server.status",
+                serde_json::json!({"core":{"id":"core-wire"},"pid":std::process::id()}),
+            ),
+            (
+                "terminal.get",
+                serde_json::json!({"address":"t7","state":"live","labels":{"herdr.space":"sp-wire"},"cwd":"/tmp","created_ms":1,"pid":110,"rows":24}),
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], method);
+            assert!(request["params"].get("caller").is_none());
+            if method == "terminal.get" {
+                assert_eq!(request["params"]["terminal"], "t7");
+            }
+            writeln!(
+                stream,
+                "{}",
+                serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )
+            .unwrap();
+            let _ = stream.read(&mut [0]);
+        }
+    });
+    let identity = hc_identity(&socket, "t7").unwrap();
+    assert_eq!(
+        identity,
+        HcClaimed {
+            endpoint: Endpoint::parse("hc:core-wire"),
+            space: Some(SpaceId::new("sp-wire")),
+            pane: PaneId::new("t7"),
+            server: std::process::id(),
+            child: 110
+        }
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn hc_remote_identity_is_refused_before_connecting() {
+    let error = hc_identity(Path::new("/nonexistent/hc.sock"), "remote/t7").unwrap_err();
+    assert!(
+        error.contains("local Herdr app terminal address"),
+        "{error}"
+    );
+}
+
+#[test]
+fn hc_action_resolves_an_explicit_terminal_outside_its_process() {
+    let mut process = Scripted::default().var("HC_SOCKET", "/tmp/hc.sock");
+    process.hc_claimed = Some(Ok(HcClaimed {
+        endpoint: Endpoint::parse("hc:core-id"),
+        space: Some(SpaceId::new("sp1")),
+        pane: PaneId::new("t7"),
+        server: 400,
+        child: 110,
+    }));
+    let flags = Flags {
+        pane: Some("t9"),
+        ..Flags::default()
+    };
+    let place = hc_action_place(&flags, &process, "t7").unwrap();
+    assert_eq!(place.endpoint, Endpoint::parse("hc:core-id"));
+    assert_eq!(place.space, Some(SpaceId::new("sp1")));
+    assert_eq!(place.pane, Some(PaneId::new("t7")));
+    assert!(process.probed().is_empty());
+    for flags in [
+        Flags {
+            endpoint: Some("hc:other"),
+            ..Flags::default()
+        },
+        Flags {
+            endpoint: Some("rex:/tmp/rex.sock"),
+            ..Flags::default()
+        },
+        Flags {
+            space: Some("other"),
+            ..Flags::default()
+        },
+    ] {
+        assert!(hc_action_place(&flags, &process, "t7").is_err());
+    }
+    assert_eq!(
+        hc_action_place(
+            &Flags {
+                endpoint: Some("hc:/tmp/hc.sock"),
+                space: Some("sp1"),
+                ..Flags::default()
+            },
+            &Scripted {
+                hc_claimed: process.hc_claimed.clone(),
+                ..Scripted::default()
+            },
+            "t7"
+        )
+        .unwrap(),
+        place
+    );
+    assert!(
+        hc_action_place(&Flags::default(), &Scripted::default(), "m/t7")
+            .unwrap_err()
+            .contains("local Herdr app terminal address")
     );
 }

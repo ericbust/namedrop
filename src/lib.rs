@@ -41,6 +41,7 @@ pub use relay::{accept as relay_accept, run_worker as relay_worker};
 pub mod reminder;
 pub mod rex_bridge;
 pub mod rex_ui;
+pub mod ui_action;
 pub use reminder::execute_reminder_operation;
 mod persona;
 mod ports;

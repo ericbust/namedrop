@@ -7,6 +7,7 @@ mod event;
 #[doc(hidden)]
 pub mod fake;
 pub mod gate;
+pub(crate) mod hc;
 pub mod herdr;
 pub mod home;
 mod input;
@@ -38,9 +39,7 @@ pub fn connect(
     match endpoint.kind {
         MuxKind::Herdr => Ok(herdr::connect(Some(&endpoint.key), budget, cancelled)),
         MuxKind::Rex => rex::connect(state, endpoint, budget, cancelled),
-        MuxKind::Hc => Err(MuxError::Unavailable(
-            "Herdr app support is not built yet".into(),
-        )),
+        MuxKind::Hc => hc::connect(state, endpoint, budget, cancelled),
     }
 }
 

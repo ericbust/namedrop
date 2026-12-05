@@ -178,6 +178,7 @@ fn observing_pane(options: &RuntimeOptions, inherited: &dyn Inherited) -> Option
                 .filter(|block| !block.is_empty())
                 .or(place.pane.map(|pane| pane.as_str().to_owned()));
         }
+        Ok(Home::Hc(place)) => return place.pane.map(|pane| pane.as_str().to_owned()),
         Ok(Home::Herdr | Home::RexDeferred(_)) | Err(_) => {}
     }
     super::location(options, inherited)

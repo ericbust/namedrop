@@ -17,22 +17,37 @@ fn host_kind_branches_are_exhaustive() {
 
 #[test]
 fn compiler_rejects_host_equality_and_membership() {
-    let dependencies = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
-    let library = std::fs::read_dir(&dependencies)
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("libnamedrop-") && name.ends_with(".rlib")
+    let build = binary::command(env!("CARGO"))
+        .args(["build", "--locked", "--lib", "--message-format=json"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("build the exact library for compiler probes");
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let library = String::from_utf8_lossy(&build.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| {
+            event["reason"] == "compiler-artifact" && event["target"]["name"] == "namedrop"
         })
-        .max_by_key(|entry| entry.metadata().unwrap().modified().unwrap())
-        .expect("the namedrop library built for this test")
-        .path();
+        .flat_map(|event| event["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|filename| filename.as_str().map(std::path::PathBuf::from))
+        .find(|filename| {
+            filename
+                .extension()
+                .is_some_and(|extension| extension == "rlib")
+        })
+        .expect("Cargo's exact namedrop rlib artifact");
+    let dependencies = library.parent().unwrap().join("deps");
+    let rustc = std::env::var_os("RUSTC")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO"))
+                .with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX))
+        });
     let scratch = std::env::temp_dir().join(format!("namedrop-kind-guard-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).unwrap();
     let fixtures = [
@@ -89,7 +104,7 @@ fn compiler_rejects_host_equality_and_membership() {
             format!("use namedrop::mux::MuxKind; fn main() {{ {body} }}"),
         )
         .unwrap();
-        let output = binary::command("rustc")
+        let output = binary::command(&rustc)
             .args(["--edition=2024", "--emit=metadata", "--extern"])
             .arg(format!("namedrop={}", library.display()))
             .arg("-L")
