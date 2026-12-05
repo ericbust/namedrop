@@ -1,0 +1,118 @@
+TAP version 13
+# Subtest: every key command reaches a real stub executable with the focused opaque terminal address
+ok 1 - every key command reaches a real stub executable with the focused opaque terminal address
+  ---
+  duration_ms: 71.111834
+  type: 'test'
+  ...
+# Subtest: PATH fallback and explicit roster scope use the current address list envelope
+ok 2 - PATH fallback and explicit roster scope use the current address list envelope
+  ---
+  duration_ms: 0.830167
+  type: 'test'
+  ...
+# Subtest: nonzero actions toast stderr and rejected execs toast their error
+ok 3 - nonzero actions toast stderr and rejected execs toast their error
+  ---
+  duration_ms: 0.426292
+  type: 'test'
+  ...
+# Subtest: commands capture focus before config or exec awaits and reject remote or absent targets
+ok 4 - commands capture focus before config or exec awaits and reject remote or absent targets
+  ---
+  duration_ms: 0.329334
+  type: 'test'
+  ...
+# Subtest: roster renders every status with theme colors and focuses row terminals
+ok 5 - roster renders every status with theme colors and focuses row terminals
+  ---
+  duration_ms: 0.713416
+  type: 'test'
+  ...
+# Subtest: title redraws and idle failures never turn into repeated roster reads
+ok 6 - title redraws and idle failures never turn into repeated roster reads
+  ---
+  duration_ms: 1.232167
+  type: 'test'
+  ...
+# Subtest: missing endpoint keeps label rows and commands usable while config can supply the roster endpoint
+ok 7 - missing endpoint keeps label rows and commands usable while config can supply the roster endpoint
+  ---
+  duration_ms: 0.430209
+  type: 'test'
+  ...
+# Subtest: unknown status labels cannot index inherited object properties
+ok 8 - unknown status labels cannot index inherited object properties
+  ---
+  duration_ms: 0.2895
+  type: 'test'
+  ...
+# Subtest: a missing active space never includes named headless terminals
+ok 9 - a missing active space never includes named headless terminals
+  ---
+  duration_ms: 0.254583
+  type: 'test'
+  ...
+# Subtest: label changes read at most twice per second with one trailing read and no idle polling
+ok 10 - label changes read at most twice per second with one trailing read and no idle polling
+  ---
+  duration_ms: 1.479625
+  type: 'test'
+  ...
+# Subtest: slow reads stay single flight and old scope results cannot populate a new space
+ok 11 - slow reads stay single flight and old scope results cannot populate a new space
+  ---
+  duration_ms: 0.375083
+  type: 'test'
+  ...
+# Subtest: moving into an empty space cancels a pending refresh without reading an invalid scope
+ok 12 - moving into an empty space cancels a pending refresh without reading an invalid scope
+  ---
+  duration_ms: 0.209
+  type: 'test'
+  ...
+# Subtest: first observations seed history and newly blocked agents toast only once
+ok 13 - first observations seed history and newly blocked agents toast only once
+  ---
+  duration_ms: 0.165583
+  type: 'test'
+  ...
+# Subtest: saved aliases seed notice history when the address list arrives
+ok 14 - saved aliases seed notice history when the address list arrives
+  ---
+  duration_ms: 0.23925
+  type: 'test'
+  ...
+# Subtest: notifications are limited to one per second and queued bursts above three collapse
+ok 15 - notifications are limited to one per second and queued bursts above three collapse
+  ---
+  duration_ms: 0.238083
+  type: 'test'
+  ...
+# Subtest: close cancels command receiver and timers, and suppresses late effects
+ok 16 - close cancels command receiver and timers, and suppresses late effects
+  ---
+  duration_ms: 0.262125
+  type: 'test'
+  ...
+# Subtest: app check performs no process calls and invalid config cannot execute
+ok 17 - app check performs no process calls and invalid config cannot execute
+  ---
+  duration_ms: 0.367417
+  type: 'test'
+  ...
+# Subtest: all actions have palette entries and default keys avoid shipped app 0.1.20 collisions
+ok 18 - all actions have palette entries and default keys avoid shipped app 0.1.20 collisions
+  ---
+  duration_ms: 0.694625
+  type: 'test'
+  ...
+1..18
+# tests 18
+# suites 0
+# pass 18
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 119.301125

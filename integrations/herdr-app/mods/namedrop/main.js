@@ -1,0 +1,163 @@
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, Button } from "gpui-base";
+import { terminals, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify } from "herdr";
+import { actions, addressRows, roster, Notices } from "./model.js";
+
+export default class Namedrop extends View {
+  init(_props, cx) {
+    this.closed = false;
+    this.records = [];
+    this.notices = new Notices();
+    this.generation = 0;
+    this.lastRead = -Infinity;
+    this.scope = null;
+    this.error = null;
+    if (checking()) return;
+    this.cx = cx;
+    this.config = readTextFile(appHome() + "/mods/namedrop/config.json").then((text) => {
+      const config = text === null ? {} : JSON.parse(text);
+      if (config.namedrop !== undefined && (typeof config.namedrop !== "string" || !config.namedrop.startsWith("/"))) {
+        throw new Error("Namedrop config must contain an absolute binary path.");
+      }
+      return config;
+    });
+    cx.spawn(async (cx) => {
+      try {
+        this.settings = await this.config;
+        if (this.closed) return;
+        this.changed(cx);
+        cx.notify();
+      } catch (error) {
+        if (!this.closed) { this.error = String(error.message ?? error); cx.notify(); }
+      }
+    });
+    this.commands = cx.spawn(async (cx) => {
+      while (!this.closed) {
+        const command = await nextCommand();
+        if (this.closed) return;
+        if (actions.includes(command)) this.command(command, cx);
+      }
+    });
+  }
+
+  command(name, cx) {
+    const terminal = focused()?.terminal;
+    cx.spawn(async (cx) => {
+      try {
+        if (!terminal || terminal.includes("/")) throw new Error("Focus a local terminal first.");
+        const config = await this.config;
+        if (this.closed) return;
+        const result = await exec(config.namedrop ?? "namedrop", ["hc", "action", name, "--terminal", terminal]);
+        if (this.closed) return;
+        if (result.code !== 0) throw new Error(result.stderr || `Namedrop exited with status ${result.code}.`);
+        this.signature = null;
+        this.changed(cx);
+      } catch (error) {
+        if (!this.closed) this.toast({ title: String(error.message ?? error), level: "error", action: { name: "mod.open", args: { name: "namedrop" } } }, cx);
+      }
+    });
+  }
+
+  changed(cx) {
+    if (this.closed || !this.settings) return;
+    const focus = focused();
+    const space = focus?.space ?? spaces().find((space) => space.active)?.id;
+    const local = space ? terminals().filter((terminal) => terminal.state === "live" && !terminal.address.includes("/") && terminal.labels?.["herdr.space"] === space) : [];
+    const pane = focus?.terminal && local.some((terminal) => terminal.address === focus.terminal) ? focus.terminal : local[0]?.address;
+    const endpoint = this.settings.endpoint ?? local.find((terminal) => terminal.labels?.["namedrop.endpoint"])?.labels["namedrop.endpoint"];
+    const scope = JSON.stringify([endpoint, space]);
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.generation++;
+      this.records = [];
+      this.notices.seen.clear();
+      this.error = null;
+      this.dirty = false;
+      this.readTimer?.cancel();
+      this.readTimer = null;
+    }
+    this.context = { endpoint, space, pane };
+    const signature = JSON.stringify([scope, pane, local.map((terminal) => [terminal.address, terminal.status, terminal.labels])]);
+    if (signature === this.signature) return;
+    this.signature = signature;
+    this.notices.observe(roster(local, this.records, space));
+    this.flush(cx);
+    if (!endpoint || !space || !pane) return;
+    this.dirty = true;
+    this.read(cx);
+  }
+
+  read(cx) {
+    if (this.closed || !this.dirty || this.reading || this.readTimer) return;
+    if (!this.context?.endpoint || !this.context.space || !this.context.pane) { this.dirty = false; return; }
+    const delay = this.lastRead + 500 - Date.now();
+    if (delay > 0) {
+      this.readTimer = cx.timer.after(delay, (cx) => { this.readTimer = null; this.read(cx); });
+      return;
+    }
+    this.dirty = false;
+    this.reading = true;
+    this.lastRead = Date.now();
+    const generation = this.generation;
+    const { endpoint, space, pane } = this.context;
+    cx.spawn(async (cx) => {
+      try {
+        const result = await exec(this.settings.namedrop ?? "namedrop", ["address", "list", "--json", "--endpoint", endpoint, "--space", space, "--pane", pane]);
+        if (this.closed || generation !== this.generation) return;
+        if (result.code !== 0) throw new Error(result.stderr || `Roster exited with status ${result.code}.`);
+        this.records = addressRows(result.stdout);
+        this.error = null;
+        this.notices.observe(roster(terminals(), this.records, space));
+        this.flush(cx);
+      } catch (error) {
+        if (!this.closed && generation === this.generation) this.error = String(error.message ?? error);
+      } finally {
+        this.reading = false;
+        if (!this.closed) { this.read(cx); cx.notify(); }
+      }
+    });
+  }
+
+  toast(notice, cx) {
+    this.notices.add(notice);
+    this.flush(cx);
+  }
+
+  flush(cx) {
+    if (this.closed) return;
+    const notice = this.notices.take(Date.now());
+    if (notice) notify(notice);
+    const delay = this.notices.delay(Date.now());
+    if (delay !== null && !this.toastTimer) this.toastTimer = cx.timer.after(delay, (cx) => { this.toastTimer = null; this.flush(cx); });
+  }
+
+  render() {
+    if (this.cx) this.changed(this.cx);
+    const t = theme();
+    const rows = roster(terminals(), this.records, this.context?.space);
+    return v_flex().id("namedrop").w_full().p(8).gap(4).text_color(t.foreground)
+      .child(div().px(8).py(4).text_size(13).font_semibold().child("Namedrop"))
+      .child(v_flex().id("namedrop-roster").max_h(420).overflow_y_scrollbar().children(rows.map((row) =>
+        Button.new(`namedrop-${row.terminal}`).w_full().px(8).py(5).rounded(6).text_size(12)
+          .text_color(t.foreground).cursor_pointer().hover((style) => style.bg(t.hover))
+          .accessibility_label(`@${row.alias}, ${row.status.word}`)
+          .on_mouse_down("left", (_event, cx) => cx.stop_propagation())
+          .on_click(() => run("pane.focus", { terminal: row.terminal }))
+          .child(h_flex().w_full().gap(8).items_center()
+            .child(div().flex_1().truncate().child(`@${row.alias}`))
+            .child(div().text_color(t[row.status.color]).child(`${row.status.glyph} ${row.status.word}`))))))
+      .when(!rows.length, (element) => element.child(div().px(8).py(4).text_size(12).text_color(t.muted).child("Name this pane with Alt+Shift+I.")))
+      .when(Boolean(this.error), (element) => element.child(div().px(8).text_size(11).text_color(t.blocked).child(this.error)));
+  }
+
+  close(_cx) {
+    this.closed = true;
+    this.generation++;
+    this.commands?.cancel();
+    this.readTimer?.cancel();
+    this.toastTimer?.cancel();
+    this.notices.pending = [];
+    this.notices.overflow = 0;
+    this.cx = null;
+  }
+}

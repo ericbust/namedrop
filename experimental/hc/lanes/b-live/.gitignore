@@ -1,0 +1,5 @@
+app.log
+commands.jsonl
+*.png
+app-check.txt
+results.json

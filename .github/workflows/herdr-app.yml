@@ -1,0 +1,21 @@
+name: Herdr app mod tests
+on:
+  pull_request:
+    paths:
+      - 'integrations/herdr-app/**'
+      - '.github/workflows/herdr-app.yml'
+  push:
+    paths:
+      - 'integrations/herdr-app/**'
+      - '.github/workflows/herdr-app.yml'
+permissions:
+  contents: read
+jobs:
+  mod:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.7.0'
+      - run: node --test integrations/herdr-app/test/*.test.js
