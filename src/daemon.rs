@@ -428,6 +428,11 @@ pub(crate) mod tests {
     /// naming one of `UTILITIES`, by file and call. A Namedrop self-spawn goes through `daemon::command`
     /// or `daemon::scrub`; the exceptions keep their identity on purpose.
     const SPAWNS: &[(&str, &str, Spawn)] = &[
+        (
+            "health/hc.rs",
+            "Command::new(std::env::var_os(\"HERDR_APP_BIN_PATH\").unwrap_or_else(||\"herdr-app\"))",
+            Spawn::Other("Herdr app status and layout inspection"),
+        ),
         ("daemon.rs", "Command::new(executable)", Spawn::Door),
         ("stop_hook.rs", "Command::new(executable)", Spawn::Scrubbed),
         (

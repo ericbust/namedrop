@@ -55,13 +55,9 @@ pub(crate) fn owner(state: &Path) -> Result<Option<Owner>, String> {
         Ok(text) => match text.trim() {
             "rex" => Ok(Some(Owner::Rex)),
             "hc" => Ok(Some(Owner::Hc)),
-            _ => Err(format!(
-                "invalid Namedrop runtime host in {}",
-                state.display()
-            )),
+            _ => Ok(Some(legacy)),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(legacy)),
-        Err(error) => Err(error.to_string()),
+        Err(_) => Ok(Some(legacy)),
     }
 }
 
@@ -456,11 +452,14 @@ mod tests {
             assert_eq!(owner(&state).unwrap(), Some(expected));
         }
         fs::write(state.join("runtime/host"), "herdr").unwrap();
-        assert!(
-            owner(&state)
-                .unwrap_err()
-                .contains("invalid Namedrop runtime host")
-        );
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
+        fs::write(state.join("runtime/host"), [0xff]).unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
+        assert!(super::super::standalone(&state).unwrap());
+        fs::remove_file(state.join("runtime/host")).unwrap();
+        fs::create_dir(state.join("runtime/host")).unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Rex));
+        fs::remove_dir(state.join("runtime/host")).unwrap();
         fs::write(state.join("runtime/owner"), "herdr").unwrap();
         for host in ["herdr", "rex", "hc", "invalid"] {
             fs::write(state.join("runtime/host"), host).unwrap();

@@ -11,6 +11,7 @@ from update import require, rex_session_panes, rex_server_check, preflight_panes
 
 
 class Install:
+    host = 'rex'
     def __init__(self, root, state, executable):
         self.root, self.state, self.executable = root, state, executable
 
@@ -24,8 +25,11 @@ class Install:
             host = runtime / 'host'
             require(not host.is_symlink(), f'Runtime file has an unexpected type: {host}')
             if host.exists():
-                value = host.read_text().strip()
-                require(value in ('rex', 'hc'), f'Invalid Namedrop runtime host in {self.state}')
+                try:
+                    value = host.read_text().strip()
+                except UnicodeDecodeError:
+                    value = 'rex'
+                value = 'hc' if value == 'hc' else 'rex'
         require(value != 'herdr', "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "
                 f'{self.state}. Run Activate Namedrop in Herdr to update them.')
 
@@ -178,3 +182,84 @@ def public(origin):
     user, _, host = parts.netloc.rpartition('@')
     user = '' if parts.scheme in ('http', 'https') else user.partition(':')[0]
     return urlunsplit(parts._replace(netloc=user + '@' + host if user else host))
+
+
+class HcInstall(Install):
+    """App files use their own policy; publication and agent packages stay shared."""
+    host = 'hc'
+
+    def check_owner(self):
+        runtime = self.state / 'runtime'
+        path = runtime / 'owner'
+        require(not path.is_symlink(), f'Runtime file has an unexpected type: {path}')
+        owner = path.read_text().strip() if path.exists() else 'herdr' if (runtime / 'current').exists() else None
+        require(owner in (None, 'standalone'), 'Herdr owns this runtime. Use a standalone state directory for Herdr app.')
+
+    def survey(self):
+        # Only socket probes: this includes hc bindings without invoking its CLI.
+        panes, stopped, unchecked = rex_session_panes(all_endpoints=True, check_endpoint=self.socket_check)
+        self.unknown_servers = [endpoint for endpoint, _ in unchecked]
+        return panes, stopped, unchecked
+
+    @staticmethod
+    def socket_check(endpoint):
+        if endpoint.startswith('hc:/'):
+            return rex_server_check('rex:' + endpoint.removeprefix('hc:'))
+        return rex_server_check(endpoint)
+
+    def session_panes(self):
+        panes, stopped, unchecked = self.survey()
+        require(not unchecked, 'Could not check all bound sessions before Herdr app installation. Finish those agents and retry.')
+        return panes, []
+
+    @staticmethod
+    def refusal(state, agents):
+        return 'Finish the bound agent sessions and pending Namedrop work before installing Herdr app support again; nothing was stopped.'
+
+    def prepare_mod(self):
+        import shutil
+        source = self.root / 'integrations/herdr-app/mods/namedrop'
+        target = self.state / 'runtime/herdr-app/namedrop'
+        require(source.is_dir() and all((source / name).is_file() for name in ('main.js', 'mod.json')),
+                'The release is missing the Namedrop mod.')
+        for path in (target.parent, target):
+            require(not path.is_symlink(), f'Unexpected mod directory: {path}')
+        target.mkdir(parents=True, exist_ok=True)
+        for entry in source.iterdir():
+            require(entry.is_file() and not entry.is_symlink(), f'Unexpected mod asset: {entry}')
+            destination = target / entry.name
+            require(not destination.is_symlink(), f'Unexpected mod asset: {destination}')
+            if not destination.exists() or destination.read_bytes() != entry.read_bytes():
+                shutil.copyfile(entry, destination)
+
+    def remember_host(self):
+        path = self.state / 'runtime/host'
+        require(not path.is_symlink() and (not path.exists() or path.is_file()), f'Unexpected runtime host: {path}')
+        try:
+            self.previous_host = path.read_text() if path.exists() else None
+        except UnicodeDecodeError:
+            self.previous_host = 'rex\n'
+
+    def restore_host(self, previous):
+        from runtime import write_owned
+        runtime = self.state / 'runtime'
+        if previous is not None and (runtime / 'current').readlink() == previous:
+            path = runtime / 'host'
+            if self.previous_host is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_owned(path, self.previous_host, 0o600)
+
+    def verify(self, payload):
+        data = payload.get('data', {})
+        packages = data.get('integration_packages', {})
+        require(payload.get('status') == 'ok' and payload.get('operation') == 'hc.install'
+                and data.get('host') == 'hc' and data.get('state_directory') == str(self.state)
+                and packages and all(p.get('installed') is True for p in packages.values()),
+                'Herdr app installation did not verify its agent packages.')
+        record = json.loads((Path(os.environ['HOME']) / '.config/namedrop/hc.json').read_text())
+        require(record.get('state') == str(self.state)
+                and Path(record['launcher']).resolve() == (self.state / 'runtime/namedrop').resolve()
+                and record.get('module') == data.get('module')
+                and json.loads((Path(record['module']) / 'config.json').read_text()).get('namedrop') == record['launcher'],
+                'Herdr app installation did not verify its mod and launcher.')

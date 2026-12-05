@@ -490,8 +490,16 @@ pub fn integration_package(runtime: AgentRuntime) -> IntegrationPackage {
         capabilities: complete_capability_profile(),
         tool_command: "namedrop",
         tool_descriptor: TOOL_DESCRIPTOR,
-        instructions: INTEGRATION_INSTRUCTIONS,
+        instructions: INTEGRATION_INSTRUCTIONS
+            .split_once("<!-- namedrop-hc-only -->")
+            .map_or(INTEGRATION_INSTRUCTIONS, |(base, _)| base),
     }
+}
+
+pub(crate) fn hc_skill_notes() -> &'static str {
+    INTEGRATION_INSTRUCTIONS
+        .split_once("<!-- namedrop-hc-only -->")
+        .map_or("", |(_, app)| app)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

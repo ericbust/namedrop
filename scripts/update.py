@@ -330,7 +330,7 @@ def rex_server_check(endpoint):
     return None
 
 
-def rex_session_panes(*, all_endpoints=False):
+def rex_session_panes(*, all_endpoints=False, check_endpoint=None):
     """The Rex-bound agent sessions in the store, which Herdr's survey cannot
     see; the stopped Rex servers whose sessions were left out; and the Rex
     servers that could not be checked, with why, whose sessions are counted.
@@ -363,7 +363,8 @@ def rex_session_panes(*, all_endpoints=False):
                     {'' if all_endpoints else "AND b.session_socket_id LIKE 'rex:%'"})
             WHERE session != ''
             ORDER BY endpoint, space, pane""").fetchall()
-    checked = {endpoint: rex_server_check(endpoint) for endpoint in sorted({row[0] for row in rows})}
+    probe = check_endpoint or rex_server_check
+    checked = {endpoint: probe(endpoint) for endpoint in sorted({row[0] for row in rows})}
     # Herdr's names for the agent kinds the integration registers.
     agents = {'claude-code': 'claude', 'codex': 'codex'}
     panes = [dict(_socket=endpoint, workspace_id=space, pane_id=pane, tab_id=tab, label=alias,

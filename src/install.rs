@@ -876,6 +876,10 @@ fn installed_instructions(
     kind: MuxKind,
 ) -> Result<String, String> {
     let instructions = match kind {
+        MuxKind::Herdr | MuxKind::Rex => instructions.to_owned(),
+        MuxKind::Hc => format!("{}{}", instructions, crate::integration::hc_skill_notes()),
+    };
+    let instructions = match kind {
         MuxKind::Herdr => instructions.to_owned(),
         MuxKind::Rex | MuxKind::Hc => instructions
             .replace(
@@ -1522,7 +1526,28 @@ fn session_start_script(
             .concat(),
         AgentRuntime::ClaudeCode => String::new(),
     };
-    let update_notice = forward_update_notice(runtime);
+    let hc = match crate::installed_runtime::packages::owner(Path::new(state_directory))
+        .ok()
+        .flatten()
+        .map(crate::installed_runtime::packages::Owner::kind)
+    {
+        Some(MuxKind::Hc) => true,
+        Some(MuxKind::Herdr | MuxKind::Rex) | None => false,
+    };
+    let app_server_notice = if hc && runtime == AgentRuntime::Codex {
+        format!(
+            "{}if [ \"$output\" = {} ]; then\n  printf '%s' \"$output\"\n  exit 0\nfi\n",
+            app_server_notice,
+            shell_single_quote(&crate::hook::codex_app_server_hook_output(MuxKind::Hc).to_string())
+        )
+    } else {
+        app_server_notice
+    };
+    let update_notice = if hc {
+        forward_update_notice_for(runtime, &[MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc])
+    } else {
+        forward_update_notice(runtime)
+    };
     Ok(format!(
         "#!/bin/sh\noutput=$({}={} {} hook session-start --state-directory {} 2>/dev/null) || exit 0\n{app_server_notice}{}{update_notice}exit 0\n",
         crate::mux::home::HOOK_RUNTIME,
@@ -1534,6 +1559,10 @@ fn session_start_script(
 }
 
 fn forward_update_notice(runtime: AgentRuntime) -> String {
+    forward_update_notice_for(runtime, &[MuxKind::Herdr, MuxKind::Rex])
+}
+
+fn forward_update_notice_for(runtime: AgentRuntime, kinds: &[MuxKind]) -> String {
     let (policy_start, policy_end) =
         crate::hook::context_bounds("SessionStart", crate::persona::POLICY_MARKER);
     let policy_end = policy_end
@@ -1569,7 +1598,7 @@ fn forward_update_notice(runtime: AgentRuntime) -> String {
             ),
         ];
         if runtime == AgentRuntime::Codex {
-            for kind in [MuxKind::Herdr, MuxKind::Rex] {
+            for &kind in kinds {
                 let notice = crate::hook::codex_app_server_hook_output(kind).to_string();
                 let start = notice
                     .strip_suffix("\"}")
@@ -1883,6 +1912,40 @@ mod permission_tests {
                     _ => assert_eq!(herdr.as_ref().unwrap(), &package.files),
                 }
             }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hc_session_wrapper_forwards_app_notice_and_update() {
+        let root = std::env::temp_dir().join(format!("nd-hc-hook-{}", std::process::id()));
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        fs::write(root.join("runtime/owner"), "standalone\n").unwrap();
+        fs::write(root.join("runtime/host"), "hc\n").unwrap();
+        let executable = root.join("fake-hook");
+        fs::write(&executable, "#!/bin/sh\nprintf '%s' \"$HC_TEST_OUTPUT\"\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let wrapper = root.join("session-start");
+        fs::write(
+            &wrapper,
+            session_start_script(AgentRuntime::Codex, &executable, &root).unwrap(),
+        )
+        .unwrap();
+        let mut notice = crate::hook::codex_app_server_hook_output(MuxKind::Hc);
+        for updated in [false, true] {
+            if updated {
+                notice["systemMessage"] = serde_json::json!(format!(
+                    "{}\nNamedrop 2.0.0 is available (you have 1.13.0). Update: download Namedrop 2.0.0 and run sh scripts/install.sh",
+                    notice["systemMessage"].as_str().unwrap()
+                ));
+            }
+            let output = std::process::Command::new("/bin/sh")
+                .arg(&wrapper)
+                .env("HC_TEST_OUTPUT", notice.to_string())
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, notice.to_string().as_bytes());
         }
         fs::remove_dir_all(root).unwrap();
     }

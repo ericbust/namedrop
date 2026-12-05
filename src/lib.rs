@@ -19,6 +19,7 @@ mod domain;
 pub mod final_reply;
 mod groups;
 mod handoff;
+pub mod hc_ui;
 mod health;
 mod hook;
 mod hook_runs;
@@ -78,7 +79,8 @@ pub use groups::execute_group_operation;
 pub use handoff::execute_handoff_operation;
 pub use health::{
     HealthIssue, HealthRepair, HealthRepairKind, HealthReport, HealthSeverity, HealthStatus,
-    diagnose_collaboration, render_health_report_to_text, request_doctor_assistance,
+    diagnose_collaboration, diagnose_hc_installation, render_health_report_to_text,
+    request_doctor_assistance,
 };
 pub use hook::{
     MESSAGE_SENT, execute_codex_app_server_hook, execute_session_start_hook,

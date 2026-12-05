@@ -167,7 +167,11 @@ def gate_holders(path):
 
 
 def standalone_owner(runtime):
-    """Whether `runtime` belongs to an install outside the Herdr TUI."""
+    """Whether `runtime` belongs to an install outside the Herdr TUI.
+
+    Host metadata is deliberately ignored: corrupt host defaults to Rex,
+    and cannot turn a standalone runtime into a Herdr-owned runtime.
+    """
     try:
         return (runtime / 'owner').read_text().strip() == 'standalone'
     except (OSError, ValueError):
@@ -1081,12 +1085,17 @@ def activate(root, args, *, verify='activate'):
     state = Path(os.environ['HERDR_PLUGIN_STATE_DIR'])
     require(state.is_absolute() and state.is_dir(), ('Installation' if verify == 'install' else 'Activation') + ' needs an absolute, existing state directory.')
     installation = None
+    install_host = None
     if verify == 'install':
-        from runtime_install import Install
+        from runtime_install import Install, HcInstall
+        app_install = args[:2] == ['--host', 'hc']
+        install_host = 'hc' if app_install else 'rex'
+        if app_install:
+            args = args[2:]
         require(args in ([], ['--print-config']), 'Install verification accepts only --print-config.')
-        installation = Install(root, state, built_executable(root))
+        installation = (HcInstall if app_install else Install)(root, state, built_executable(root))
         os.environ['NAMEDROP_STATE_DIR'] = str(state)
-        args = ['--plugin-state', str(state), '--json', 'install', '--input-json', '{"confirmed":true}', *args]
+        args = ['--plugin-state', str(state), '--json', *(['hc', 'install'] if app_install else ['install']), '--input-json', '{"confirmed":true}', *args]
     runtime = state / 'runtime'
     retired = runtime / 'retired.json'
     refuse_handoff(retired)
@@ -1152,6 +1161,11 @@ def activate(root, args, *, verify='activate'):
         else:
             switch(runtime, target)
         payload = None
+        def restore_install():
+            restore(runtime, previous, incoming)
+            if installation and install_host == 'hc' and hasattr(installation, 'previous_host'):
+                with lock(runtime, 'packages.lock'):
+                    installation.restore_host(previous)
         def record_source():
             if installation and current(runtime) == target:
                 with lock(runtime, 'packages.lock'):
@@ -1160,7 +1174,10 @@ def activate(root, args, *, verify='activate'):
             with lock(runtime, 'packages.lock'):
                 write_owned(runtime / 'owner', 'standalone\n' if installation else 'herdr\n', 0o600)
                 if installation:
-                    write_owned(runtime / 'host', 'rex\n', 0o600)
+                    if install_host == 'hc':
+                        installation.prepare_mod()
+                        installation.remember_host()
+                    write_owned(runtime / 'host', install_host + '\n', 0o600)
             result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
             if result.returncode == 0:
                 payload = json.loads(result.stdout)
@@ -1201,10 +1218,10 @@ def activate(root, args, *, verify='activate'):
                     record_legacy(runtime, first=not migration['packages_ready'], codex_ready=cache_ready, packages_ready=True,
                                   survey=installation.session_panes if installation else None)
             if result.returncode:
-                restore(runtime, previous, incoming)
+                restore_install()
             record_source()
         except BaseException:
-            restore(runtime, previous, incoming)
+            restore_install()
             record_source()
             raise
         if result.returncode:

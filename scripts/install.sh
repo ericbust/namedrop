@@ -5,10 +5,13 @@ set -eu
 export PYTHONDONTWRITEBYTECODE=1
 namedrop_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 yes=no
+host=auto
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --yes) yes=yes ;;
-    -h|--help) printf '%s\n' 'Usage: sh scripts/install.sh [--yes]' 'Install Namedrop for Rex, or adopt the existing Herdr runtime.'; exit 0 ;;
+    --herdr-app) host=hc ;;
+    --host) shift; host=${1:-}; case "$host" in rex|hc) ;; *) printf 'Expected --host rex or hc\n' >&2; exit 64 ;; esac ;;
+    -h|--help) printf '%s\n' 'Usage: sh scripts/install.sh [--yes] [--host rex|hc]' 'Install Namedrop for Rex or Herdr app, or adopt the existing Herdr runtime.'; exit 0 ;;
     *) printf 'Unknown argument: %s\n' "$1" >&2; exit 64 ;;
   esac
   shift
@@ -26,6 +29,23 @@ esac
 if ! python3 -B -I -c 'import sys' >/dev/null 2>&1; then
   printf '%s\n' 'Namedrop needs Python 3. On macOS, install the Command Line Tools with xcode-select --install, then run sh scripts/install.sh again.' >&2
   exit 69
+fi
+if [ "$host" = auto ]; then
+  host=rex
+  if command -v herdr-app >/dev/null 2>&1; then
+    if command -v rex >/dev/null 2>&1; then
+      if [ "$yes" != yes ]; then
+        printf '%s' 'Host: Rex [1] or Herdr app (beta) [2]? [1] '
+        read -r choice || choice=1
+        [ "$choice" != 2 ] || host=hc
+      fi
+    else
+      host=hc
+    fi
+  fi
+fi
+if [ "$host" = hc ]; then
+  exec python3 -B -I "$namedrop_root/scripts/hc_install.py" "$namedrop_root" "$yes"
 fi
 if ! command -v rex >/dev/null 2>&1; then
   if [ -n "${REX_BIN_DIR:-}" ] && [ -f "$REX_BIN_DIR/rex" ] && [ -x "$REX_BIN_DIR/rex" ]; then
@@ -68,10 +88,12 @@ def owner(state, which='this Namedrop state'):
         if host.exists():
             try:
                 value = host.read_text().strip()
-            except (OSError, UnicodeDecodeError):
+            except UnicodeDecodeError:
+                value = 'rex'
+            except OSError:
                 raise ValueError(f'Namedrop cannot read the host of {which} in {host}: it is not a readable file. '
                                  'Inspect that file, then run sh scripts/install.sh again.') from None
-            require(value in ('rex', 'hc'), f'Invalid Namedrop runtime host in {state}')
+            value = 'hc' if value == 'hc' else 'rex'
     return value
 
 

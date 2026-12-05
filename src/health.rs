@@ -9,6 +9,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod hc;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HealthStatus {
@@ -71,6 +73,18 @@ pub struct HealthReport {
     pub hook_verification: String,
 }
 
+/// Host installation checks usable even when no app pane/core can be resolved.
+pub fn diagnose_hc_installation(
+    home: Option<&std::path::Path>,
+    state: &std::path::Path,
+    endpoint: &crate::mux::Endpoint,
+) -> Vec<HealthIssue> {
+    match endpoint.kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => Vec::new(),
+        crate::mux::MuxKind::Hc => hc::diagnose(home, state, endpoint),
+    }
+}
+
 /// Inspect Namedrop without reconciling, retrying, cancelling, or changing state.
 pub fn diagnose_collaboration<M, C, I>(runtime: &LifecycleRuntime<'_, M, C, I>) -> HealthReport
 where
@@ -100,6 +114,22 @@ where
             report.status = HealthStatus::NeedsAttention;
         }
         report.issues.push(check);
+    }
+    match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {}
+        crate::mux::MuxKind::Hc => {
+            let checks = diagnose_hc_installation(
+                runtime.home_directory,
+                runtime.state_directory,
+                runtime.mux.endpoint(),
+            );
+            if checks.iter().any(|c| c.severity != HealthSeverity::Info)
+                && report.status == HealthStatus::Healthy
+            {
+                report.status = HealthStatus::NeedsAttention;
+            }
+            report.issues.extend(checks);
+        }
     }
     if let Some(diagnostic) = crate::dashboard::tailscale::diagnose(runtime.state_directory) {
         let idle = crate::dashboard::idle_policy(runtime.state_directory);

@@ -349,8 +349,8 @@ class ActivationChecks(unittest.TestCase):
             install.check_owner()
             for value in ('herdr', 'garbage'):
                 (published / 'host').write_text(value)
-                with self.assertRaisesRegex(RuntimeError, 'Invalid Namedrop runtime host'):
-                    install.check_owner()
+                install.check_owner()  # Corrupt host defaults to Rex; owner stays standalone.
+                self.assertTrue(runtime.standalone_owner(published))
             (published / 'host').write_text('hc')
             with self.assertRaisesRegex(RuntimeError, 'Herdr app install'):
                 install.check_owner()
