@@ -105,6 +105,10 @@ You can use both on one machine. They share one Namedrop, as [Use Herdr and Rex 
 
 The rest of this page describes Namedrop in either terminal. In Rex, a workspace is a Rex session, and a pane is a Rex pane. Some features on this page, such as mentions to another workspace, groups and reminders, have not been tested on Rex yet. The list at the end of [What has been tested on Rex](docs/compatibility.md#what-has-been-tested-on-rex) names them.
 
+## Herdr app (beta)
+
+Namedrop also runs in Herdr app terminals on a local machine with herdr-core 0.1.23 or newer. Run `sh scripts/install.sh --host hc`, dock the Namedrop mod, and follow the agent hook setup report. Existing key bindings are preserved. See [Run Namedrop on Herdr app](docs/herdr-app.md) for installation, keys, the optional `notes = false` setting, and beta limits.
+
 ## Keyboard shortcuts
 
 Five of Namedrop's screens have a key: Agent status, Name this pane, Manage names, Doctor, and the tour. Each opens over the pane you open it from. In Herdr, the keys follow Herdr's prefix key. In Rex, Namedrop's module binds them and also adds the screens to Rex's command palette. Your terminal's guide lists them and says how to change them:

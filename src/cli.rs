@@ -274,6 +274,14 @@ impl Cli {
             _ => None,
         }
     }
+    pub fn hc_install_options(&self) -> Option<bool> {
+        match self.command {
+            Command::Hc {
+                command: HcCommand::Install { remove },
+            } => Some(remove),
+            _ => None,
+        }
+    }
     pub fn explicit_state(&self) -> Option<&Path> {
         self.subagent_hook()
             .map(|(s, _)| s)
@@ -486,7 +494,7 @@ impl Cli {
         matches!(
             self.command,
             Command::Hc {
-                command: HcCommand::Bridge | HcCommand::Ensure | HcCommand::Install,
+                command: HcCommand::Bridge | HcCommand::Ensure,
             }
         )
     }
@@ -824,7 +832,10 @@ enum HcCommand {
     /// Ensure the Herdr app integration is running.
     Ensure,
     /// Install the Herdr app integration.
-    Install,
+    Install {
+        #[arg(long)]
+        remove: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -906,7 +917,8 @@ impl Command {
                 HcCommand::Roster { .. } => "hc.roster",
                 HcCommand::Bridge => "hc.bridge",
                 HcCommand::Ensure => "hc.ensure",
-                HcCommand::Install => "hc.install",
+                HcCommand::Install { remove: true } => "hc.install.remove",
+                HcCommand::Install { remove: false } => "hc.install",
             },
             Self::Relay {
                 command: RelayCommand::Accept { .. },

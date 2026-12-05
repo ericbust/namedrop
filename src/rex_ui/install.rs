@@ -98,138 +98,182 @@ pub fn install(
             CONFIG_LINE,
         ));
     }
-    managed_module(&module)?;
-    // A lease that refuses refuses before the baseline, so a refused install
-    // never reloads the person's config. The lease is not held across the
-    // reload, and is taken again for the writes.
-    installed_runtime::package_guard(Some(home), state, Writer::Activation)?.require_write()?;
-    let baseline = rpc(&endpoint, "server.config_reload", None)?;
-    if crate::mux::rex::config_errors(&baseline) {
-        return Err(format!(
-            "Rex's unedited configuration failed: {baseline}. Add {CONFIG_LINE} to {} after repairing it. No config was edited.",
-            config.display()
-        ));
-    }
-    let lease = installed_runtime::package_guard(Some(home), state, Writer::Activation)?;
-    lease.require_write()?;
-    managed_module(&module)?;
-    let mut record = registration(home)?.unwrap_or_else(|| json!({}));
-    let metadata = fs::symlink_metadata(&config);
-    let regular = match &metadata {
-        Ok(m) => m.is_file(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => keymap["config"]["exists"] == false,
-        Err(e) => return Err(e.to_string()),
-    };
-    let bytes = match fs::read(&config) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) if !regular => {
-            let _ = e;
-            Vec::new()
-        }
-        Err(e) => {
-            return Err(format!(
-                "Namedrop could not read {}: {e}. Nothing was changed. Make the file readable, or put {CONFIG_LINE} on its own line in it, then run namedrop install again.",
-                config.display()
-            ));
-        }
-    };
-    let previous = (record["config"] == json!(config))
-        .then(|| record["line"].as_str())
-        .flatten();
-    let mut line = line_state(&bytes, previous, regular, print);
-    let mut reason = match line {
-        Line::Printed if print => {
-            Some("namedrop install --print-config edits no Rex config file.".to_owned())
-        }
-        Line::Printed => Some(format!(
-            "{} is {}, and Namedrop edits only a regular file.",
-            config.display(),
-            if metadata.as_ref().is_ok_and(fs::Metadata::is_symlink) {
-                "a symbolic link"
-            } else {
-                "not a regular file"
-            }
-        )),
-        Line::Removed => Some(format!(
-            "The line Namedrop inserted was removed from {}, and Namedrop never adds it again.",
-            config.display()
-        )),
-        Line::Inserted | Line::Present => None,
-    };
-    let shell = install_packages(&lease, home, state, &launcher, directories.agent_config())?;
-    if let Some(parent) = module.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    crate::install::replace_if_changed(
-        &lease,
-        &module,
-        &super::module_text(&launcher, state)?,
-        Some(0o600),
-    )?;
-    let edit = if !print && line == Line::Inserted && !has_line(&bytes) {
-        let newline = if bytes.windows(2).any(|s| s == b"\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
-        let mut after = format!("{CONFIG_LINE}{newline}").into_bytes();
-        after.extend_from_slice(&bytes);
-        // An edit that fails changes nothing, so the install goes on as
-        // --print-config does and says why.
-        match Edit::apply(
-            &lease,
-            &config,
-            &bytes,
-            after,
-            metadata.as_ref().ok().map(|m| m.permissions().mode()),
-        ) {
-            Ok(edit) => Some(edit),
-            Err(error) => {
-                line = Line::Printed;
-                reason = Some(format!(
-                    "Namedrop could not edit {}: {error}",
+    crate::install::transaction::first(
+        home,
+        state,
+        directories.agent_config(),
+        &crate::locator::rex_registration(home),
+        vec![module.clone()],
+        |transaction| {
+            managed_module(&module)?;
+            // A lease that refuses refuses before the baseline, so a refused install
+            // never reloads the person's config. The lease is not held across the
+            // reload, and is taken again for the writes.
+            installed_runtime::packages::install_package_guard(
+                Some(home),
+                state,
+                Writer::Activation,
+            )?
+            .require_write()?;
+            let baseline = rpc(&endpoint, "server.config_reload", None)?;
+            if crate::mux::rex::config_errors(&baseline) {
+                return Err(format!(
+                    "Rex's unedited configuration failed: {baseline}. Add {CONFIG_LINE} to {} after repairing it. No config was edited.",
                     config.display()
                 ));
-                None
             }
-        }
-    } else {
-        None
-    };
-    record["server"] = json!(endpoint.key);
-    record["config"] = json!(config);
-    record["module"] = json!(module);
-    record["launcher"] = json!(launcher);
-    record["state"] = json!(state);
-    record["line"] = json!(line.word());
-    save(&lease, home, &record)?;
-    drop(lease);
-    let reload = match rpc(&endpoint, "server.config_reload", None) {
-        Ok(reply) => reply,
-        Err(error) => {
-            return Err(restore(
-                home,
+            let lease = installed_runtime::packages::install_package_guard(
+                Some(home),
                 state,
-                edit,
-                &endpoint,
-                &json!({"error":error}),
-                false,
-            )?);
-        }
-    };
-    if crate::mux::rex::config_errors(&reload) {
-        return Err(restore(home, state, edit, &endpoint, &reload, false)?);
-    }
-    if let Some(edit) = &edit {
-        edit.keep_only_its_backup();
-    }
-    let report = rpc(&endpoint, "client.keymap", Some(&record))?;
-    if !matches!(line, Line::Printed | Line::Removed) && report["confirmed"] != true {
-        return Err(format!("Namedrop's module is not confirmed: {report}"));
-    }
-    Ok(
-        json!({"state_directory":state,"module":module,"config":config,"line":line.word(),"config_line":CONFIG_LINE,"manual_config":matches!(line,Line::Printed|Line::Removed),"instruction":format!("Put {CONFIG_LINE} on its own line in {}.", config.display()),"reason":reason,"keys":report["keys"],"confirmed":report["confirmed"],"integration_packages":package_report(home),"shell_command":shell,"agent_integration_hook_activation":crate::user_hook_activation_guidance(Some(home),directories.agent_config(),crate::mux::MuxKind::Rex),"targets":listed(targets(home,directories.agent_config(),&config,&module))}),
+                Writer::Activation,
+            )?;
+            lease.require_write()?;
+            let (shell, edit, record, line, reason, saved) = transaction.write(&lease, || {
+                crate::locator::write_install_record(&lease, &crate::locator::install_record(home), state).map_err(|error| error.to_string())?;
+                managed_module(&module)?;
+                let mut record = registration(home)?.unwrap_or_else(|| json!({}));
+                let metadata = fs::symlink_metadata(&config);
+                let regular = match &metadata {
+                    Ok(m) => m.is_file(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        keymap["config"]["exists"] == false
+                    }
+                    Err(e) => return Err(e.to_string()),
+                };
+                let bytes = match fs::read(&config) {
+                    Ok(bytes) => bytes,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(e) if !regular => {
+                        let _ = e;
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "Namedrop could not read {}: {e}. Nothing was changed. Make the file readable, or put {CONFIG_LINE} on its own line in it, then run namedrop install again.",
+                            config.display()
+                        ));
+                    }
+                };
+                let previous = (record["config"] == json!(config))
+                    .then(|| record["line"].as_str())
+                    .flatten();
+                let mut line = line_state(&bytes, previous, regular, print);
+                let mut reason = match line {
+                    Line::Printed if print => {
+                        Some("namedrop install --print-config edits no Rex config file.".to_owned())
+                    }
+                    Line::Printed => Some(format!(
+                        "{} is {}, and Namedrop edits only a regular file.",
+                        config.display(),
+                        if metadata.as_ref().is_ok_and(fs::Metadata::is_symlink) {
+                            "a symbolic link"
+                        } else {
+                            "not a regular file"
+                        }
+                    )),
+                    Line::Removed => Some(format!(
+                        "The line Namedrop inserted was removed from {}, and Namedrop never adds it again.",
+                        config.display()
+                    )),
+                    Line::Inserted | Line::Present => None,
+                };
+                let shell =
+                    install_packages(&lease, home, state, &launcher, directories.agent_config())?;
+                if let Some(parent) = module.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                crate::install::replace_if_changed(
+                    &lease,
+                    &module,
+                    &super::module_text(&launcher, state)?,
+                    Some(0o600),
+                )?;
+                let edit = if !print && line == Line::Inserted && !has_line(&bytes) {
+                    let newline = if bytes.windows(2).any(|s| s == b"\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    };
+                    let mut after = format!("{CONFIG_LINE}{newline}").into_bytes();
+                    after.extend_from_slice(&bytes);
+                    // An edit that fails changes nothing, so the install goes on as
+                    // --print-config does and says why.
+                    match Edit::apply(
+                        &lease,
+                        &config,
+                        &bytes,
+                        after,
+                        metadata.as_ref().ok().map(|m| m.permissions().mode()),
+                    ) {
+                        Ok(edit) => Some(edit),
+                        Err(error) => {
+                            line = Line::Printed;
+                            reason = Some(format!(
+                                "Namedrop could not edit {}: {error}",
+                                config.display()
+                            ));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                record["server"] = json!(endpoint.key);
+                record["config"] = json!(config);
+                record["module"] = json!(module);
+                record["launcher"] = json!(launcher);
+                record["state"] = json!(state);
+                record["line"] = json!(line.word());
+                let saved = save(&lease, home, &record);
+                Ok((shell, edit, record, line, reason, saved))
+            })?;
+            drop(lease);
+            let result = (|| {
+                saved?;
+                let rejection = if edit.is_some() {
+                    "Rex rejected the edit"
+                } else {
+                    "Rex rejected its configuration"
+                };
+                let reload = rpc(&endpoint, "server.config_reload", None)
+                    .map_err(|error| format!("{rejection}: {}", json!({"error": error})))?;
+                if crate::mux::rex::config_errors(&reload) {
+                    return Err(format!("{rejection}: {reload}"));
+                }
+                if installed_runtime::packages::hosts(home, state).hc {
+                    let lease = installed_runtime::packages::install_package_guard(
+                        Some(home),
+                        state,
+                        Writer::Activation,
+                    )?;
+                    transaction.write(&lease, || {
+                        install_packages(&lease, home, state, &launcher, directories.agent_config())
+                    })?;
+                }
+                let report = rpc(&endpoint, "client.keymap", Some(&record))?;
+                if !matches!(line, Line::Printed | Line::Removed) && report["confirmed"] != true {
+                    return Err(format!("Namedrop's module is not confirmed: {report}"));
+                }
+                Ok(
+                    json!({"state_directory":state,"module":module,"config":config,"line":line.word(),"config_line":CONFIG_LINE,"manual_config":matches!(line,Line::Printed|Line::Removed),"instruction":format!("Put {CONFIG_LINE} on its own line in {}.", config.display()),"reason":reason,"keys":report["keys"],"confirmed":report["confirmed"],"integration_packages":package_report(home),"shell_command":shell,"agent_integration_hook_activation":crate::user_hook_activation_guidance(Some(home),directories.agent_config(),crate::mux::MuxKind::Rex),"targets":listed(targets(home,directories.agent_config(),&config,&module))}),
+                )
+            })();
+            if let Err(error) = result {
+                return Err(restore(
+                    home,
+                    state,
+                    edit,
+                    &endpoint,
+                    &error,
+                    false,
+                    !transaction.should_rollback(),
+                )?);
+            }
+            if let Some(edit) = &edit {
+                edit.keep_only_its_backup();
+            }
+            result
+        },
     )
 }
 
@@ -442,6 +486,11 @@ impl Edit {
             .and_then(|mut file| {
                 let written = file
                     .write_all(&after)
+                    .and_then(|_| {
+                        file.set_permissions(fs::Permissions::from_mode(
+                            mode.unwrap_or(0o600) & 0o777,
+                        ))
+                    })
                     .and_then(|_| file.sync_all())
                     .and_then(|_| fs::rename(&temporary, path));
                 let _ = fs::remove_file(&temporary);
@@ -505,13 +554,14 @@ fn restore(
     state: &Path,
     edit: Option<Edit>,
     endpoint: &Endpoint,
-    diagnostic: &Value,
+    diagnostic: &str,
     removing: bool,
+    update_record: bool,
 ) -> Result<String, String> {
     let Some(edit) = edit else {
-        return Ok(format!("Rex rejected its configuration: {diagnostic}"));
+        return Ok(diagnostic.to_owned());
     };
-    let lease = installed_runtime::package_guard(
+    let lease = installed_runtime::packages::install_package_guard(
         Some(home),
         state,
         if removing {
@@ -520,9 +570,6 @@ fn restore(
             Writer::Command
         },
     )?;
-    if removing && installed_runtime::standalone(state)? {
-        removal_marker(state)?;
-    }
     let message = if fs::symlink_metadata(&edit.path).is_ok_and(|m| m.is_file())
         && fs::read(&edit.path).ok().as_ref() == Some(&edit.after)
     {
@@ -531,7 +578,8 @@ fn restore(
         } else {
             fs::remove_file(&edit.path).map_err(|e| e.to_string())?;
         }
-        if let Some(mut record) = registration(home)?
+        if update_record
+            && let Some(mut record) = registration(home)?
             && record["config"].as_str() == edit.path.to_str()
             && !fs::read(&edit.path).is_ok_and(|bytes| has_line(&bytes))
         {
@@ -539,12 +587,12 @@ fn restore(
             save(&lease, home, &record)?;
         }
         format!(
-            "Rex rejected the edit: {diagnostic}. Restored {} byte for byte.",
+            "{diagnostic}. Restored {} byte for byte.",
             edit.path.display()
         )
     } else {
         format!(
-            "Rex rejected the edit: {diagnostic}. {} changed meanwhile and was left alone; backup: {:?}.",
+            "{diagnostic}. {} changed meanwhile and was left alone; backup: {:?}.",
             edit.path.display(),
             edit.backup
         )
@@ -552,27 +600,6 @@ fn restore(
     drop(lease);
     let _ = rpc(endpoint, "server.config_reload", None);
     Ok(message)
-}
-
-fn removal_marker(state: &Path) -> Result<(), String> {
-    match installed_runtime::retirement(state)? {
-        Some(installed_runtime::Retirement::Removed { .. }) => Ok(()),
-        Some(marker) => Err(marker.message()),
-        None => Err("Namedrop was installed again. Removal stopped.".into()),
-    }
-}
-
-/// What a standalone removal returns once its `removed` marker is gone or
-/// replaced, or `None` while the marker stands.
-fn stopped(state: &Path) -> Option<Result<Value, String>> {
-    match installed_runtime::retirement(state) {
-        Err(error) => Some(Err(error)),
-        Ok(None) => Some(Ok(
-            json!({"removed":false,"message":"Namedrop was installed again. Removal stopped."}),
-        )),
-        Ok(Some(installed_runtime::Retirement::Removed { .. })) => None,
-        Ok(Some(marker)) => Some(Err(marker.message())),
-    }
 }
 
 pub fn remove(
@@ -584,9 +611,19 @@ pub fn remove(
         .home()
         .ok_or("Namedrop removal needs an absolute HOME")?;
     let standalone = installed_runtime::standalone(state)?;
-    // A removal that a reinstall already stopped asks Rex nothing.
-    if standalone && let Some(stopped) = stopped(state) {
-        return stopped;
+    let hosts = if standalone {
+        installed_runtime::packages::checked_hosts(home, state)?
+    } else {
+        Default::default()
+    };
+    if standalone
+        && registration(home)?.is_some_and(|record| {
+            record["state"].as_str().is_some_and(|registered| {
+                !installed_runtime::packages::same(Path::new(registered), state)
+            })
+        })
+    {
+        return Ok(json!({"removed":false,"state_preserved":true}));
     }
     // Rex's verdict on the file before the edit, so an error that was already
     // there is not taken for one the edit made. Read with no lease held.
@@ -601,11 +638,9 @@ pub fn remove(
         crate::mux::rex::config_errors(&reload).then_some(reload)
     });
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
-    if standalone && let Some(stopped) = stopped(state) {
-        return stopped;
-    }
     let record_owner = crate::locator::read_install_record(&crate::locator::install_record(home));
     let remove_packages = standalone
+        && !hosts.hc
         && record_owner
             .as_deref()
             .is_none_or(|r| installed_runtime::packages::same(r, state));
@@ -643,16 +678,21 @@ pub fn remove(
             && edit.is_some()
             && failed_before.is_none()
         {
-            return Err(restore(home, state, edit, &endpoint, &reload, true)?);
+            return Err(restore(
+                home,
+                state,
+                edit,
+                &endpoint,
+                &format!("Rex rejected the edit: {reload}"),
+                true,
+                true,
+            )?);
         }
     }
     if let Some(edit) = &edit {
         edit.keep_only_its_backup();
     }
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
-    if standalone && let Some(stopped) = stopped(state) {
-        return stopped;
-    }
     let owner = crate::locator::read_install_record(&crate::locator::install_record(home));
     let remove_packages = remove_packages
         && owner
@@ -669,9 +709,24 @@ pub fn remove(
         {
             fs::remove_file(module).map_err(|e| e.to_string())?;
         }
-        fs::remove_file(crate::locator::rex_registration(home)).map_err(|e| e.to_string())?;
+        installed_runtime::packages::remove_host_record(
+            &crate::locator::rex_registration(home),
+            &record,
+            || {
+                if !remove_packages && hosts.hc {
+                    install_packages(
+                        &lease,
+                        home,
+                        state,
+                        &state.join("runtime/namedrop"),
+                        directories.agent_config(),
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
     }
-    let mut report = json!({"removed":true,"state_preserved":true,"packages_removed":remove_packages,"message":if remove_packages {"Namedrop was removed from Rex. Its state directory was preserved."} else {"Removed only the Rex configuration. The shared packages and install record belong to another owner."}});
+    let mut report = json!({"removed":true,"state_preserved":true,"packages_removed":remove_packages,"message":if remove_packages {"Namedrop was removed from Rex. Its state directory was preserved."} else if hosts.hc {"Removed only the Rex configuration. Namedrop remains installed for the Herdr app."} else {"Removed only the Rex configuration. The shared packages and install record belong to another owner."}});
     if let Some(diagnostic) = failed_before {
         report["config_error"] = json!(format!(
             "Rex's configuration failed before Namedrop removed its line, so that error is not Namedrop's: {diagnostic}"
@@ -707,6 +762,97 @@ fn planned_removal(mut record: Value) -> Result<Option<(Value, Vec<u8>)>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn config_edit_preserves_mode_under_restrictive_umask() {
+        const CHILD: &str = "NAMEDROP_TEST_REX_CONFIG_MODE";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new("/bin/sh")
+                .args(["-c", "umask 077; exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "rex_ui::install::tests::config_edit_preserves_mode_under_restrictive_umask",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("nd-rex-config-mode-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let state = home.join("state");
+        let config = home.join("init.lua");
+        fs::write(&config, b"original\n").unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        let lease = installed_runtime::packages::install_package_guard(
+            Some(&home),
+            &state,
+            Writer::Command,
+        )
+        .unwrap();
+        Edit::apply(
+            &lease,
+            &config,
+            b"original\n",
+            b"changed\n".to_vec(),
+            Some(0o644),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&config).unwrap(), b"changed\n");
+        assert_eq!(
+            fs::metadata(&config).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn record_save_error_keeps_its_message_with_only_an_actual_restore_note() {
+        let home = std::env::temp_dir().join(format!("nd-rex-save-error-{}", std::process::id()));
+        let state = home.join("state");
+        let record = crate::locator::rex_registration(&home);
+        fs::create_dir_all(&record).unwrap();
+        let config = home.join("init.lua");
+        fs::write(&config, b"original\n").unwrap();
+        let lease = installed_runtime::packages::install_package_guard(
+            Some(&home),
+            &state,
+            Writer::Command,
+        )
+        .unwrap();
+        let error = save(&lease, &home, &json!({"state": state})).unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "Could not read {}: {}",
+                record.display(),
+                fs::read(&record).unwrap_err()
+            )
+        );
+        let edit = Edit::apply(
+            &lease,
+            &config,
+            b"original\n",
+            b"changed\n".to_vec(),
+            Some(0o600),
+        )
+        .unwrap();
+        drop(lease);
+        let endpoint = Endpoint::parse(&format!("rex:{}", home.join("missing.sock").display()));
+        assert_eq!(
+            restore(&home, &state, None, &endpoint, &error, false, false).unwrap(),
+            error
+        );
+        assert_eq!(
+            restore(&home, &state, Some(edit), &endpoint, &error, false, false).unwrap(),
+            format!("{error}. Restored {} byte for byte.", config.display())
+        );
+        assert_eq!(fs::read(&config).unwrap(), b"original\n");
+        fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn whole_lines_and_prior_ownership_decide_the_edit() {
         for bytes in [

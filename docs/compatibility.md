@@ -113,3 +113,11 @@ Tested on macOS on 2026-11-14 at commit `3c18cb9`: Herdr 0.9.5 as the program of
 - The archives aren't signed or notarized, and nobody has checked how macOS treats a downloaded one.
 - Unattended use. Your agent's permission settings can still ask you to approve a command.
 - The 2026-09-10 macOS run came before guided updates, tracked coordination and personas. The 2026-11-16 run covered a tracked handoff, and the personas entry covers personas. Automated tests cover guided updates with stand-in agents, not real ones.
+
+## Herdr app (beta)
+
+| Host | Version floor | Evidence |
+|---|---|---|
+| Herdr app with local herdr-core | Core 0.1.23 or newer; app 0.1.20 spike | Socket/version and app API fixtures: `src/mux/hc/fixtures/`. Installer and Doctor live evidence: `experimental/hc/lanes/c-live.md`. Full agent, popup, and bridge verification is pending integration. Remote machines are unsupported. |
+
+Earlier cores copy the starter's environment into terminals. Update with `hc update` before using Namedrop. See [Run Namedrop on Herdr app](herdr-app.md).

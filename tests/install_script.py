@@ -75,7 +75,34 @@ elif args[:1] == ['--migrate-runtime-state']:
     with sqlite3.connect(str(Path(args[1]) / 'namedrop.sqlite3')) as db:
         db.execute('PRAGMA user_version={schema}')
     print(json.dumps(dict(state_schema={schema})))
+elif 'install' in args and 'hc' in args:
+    if mode == 'hc-concurrent-fail':
+        state = Path(args[args.index('--plugin-state') + 1])
+        (state / 'runtime/herdr-app/namedrop/main.js').write_text('concurrent installation')
+    if mode in ('hc-fail', 'hc-concurrent-fail'):
+        print('Herdr app installation stopped: simulated unwritable app home', file=sys.stderr)
+        sys.exit(2)
+    state = Path(args[args.index('--plugin-state') + 1])
+    launcher = str(state / 'runtime/namedrop')
+    app = Path(os.environ.get('HERDR_APP_HOME') or str(home / '.config/herdr-app'))
+    module = app / 'mods/namedrop'
+    module.mkdir(parents=True, exist_ok=True)
+    for asset in (state / 'runtime/herdr-app/namedrop').iterdir():
+        shutil.copyfile(asset, module / asset.name)
+    (module / 'config.json').write_text(json.dumps(dict(namedrop=launcher)))
+    record = dict(state=str(state), launcher=launcher, module=str(module))
+    directory = home / '.config/namedrop'
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'hc.json').write_text(json.dumps(record))
+    (directory / 'state-directory').write_text(str(state) + '\\n')
+    print(json.dumps(dict(status='ok', operation='hc.install', data=dict(host='hc',
+        state_directory=str(state), module=str(module),
+        integration_packages=dict(codex=dict(installed=True))))))
 elif 'install' in args:
+    if mode == 'rex-fail':
+        print(json.dumps(dict(protocol_version='collab/v1', status='error',
+                              error=dict(message='Start Rex to repair its installation.'))))
+        sys.exit(2)
     assert args[args.index('--input-json') + 1] == '{{"confirmed":true}}'
     with open(os.environ['CALLS'], 'a') as log:
         log.write(json.dumps(['rex on PATH', shutil.which('rex')]) + '\\n')
@@ -134,7 +161,7 @@ class Installer(unittest.TestCase):
             'REX_BLOCK', 'REX_SESSION', 'REX_SERVER', 'REX_CLIENT', 'REX_BIN_DIR',
             'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'NAMEDROP_STATE_DIR', 'CODEX_HOME',
             'CLAUDE_CONFIG_DIR', 'HERDR_PLUGIN_STATE_DIR', 'PYTHONPATH', 'PYTHONHOME',
-            'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'STUB_MODE'}}
+            'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'STUB_MODE', 'HERDR_APP_HOME'}}
         self.env.update(HOME=str(self.home), PATH=str(self.tools), CALLS=str(self.root / 'calls'),
                         XDG_RUNTIME_DIR=str(self.root / 'run'))
         self.cwd = None
@@ -149,6 +176,7 @@ class Installer(unittest.TestCase):
                         ignore=shutil.ignore_patterns('__pycache__'))
         for name in ('runtime.json', 'herdr-plugin.toml'):
             shutil.copy2(REPO / name, self.checkout / name)
+        shutil.copytree(REPO / 'integrations/herdr-app', self.checkout / 'integrations/herdr-app')
         (self.checkout / 'bin').mkdir()
         shutil.copy2(self.binary, self.checkout / 'bin/namedrop')
 
@@ -502,23 +530,186 @@ class Installer(unittest.TestCase):
         self.refused(f"Namedrop cannot read the owner of this Namedrop state in {state / 'runtime/owner'}: "
                      'it is not a readable file.')
 
-    def test_a_standalone_host_that_cannot_be_read_is_named(self):
+    def test_stale_host_metadata_is_ignored(self):
         state = self.root / 'selected state'
         runtime = state / 'runtime'
         runtime.mkdir(parents=True)
         (runtime / 'owner').write_text('standalone\n')
         self.env['NAMEDROP_STATE_DIR'] = str(state)
         host = runtime / 'host'
-        message = (f'Namedrop cannot read the host of this Namedrop state in {host}: '
-                   'it is not a readable file. Inspect that file, then run sh scripts/install.sh again.')
-        host.mkdir()
-        self.refused(message)
-        host.rmdir()
-        host.write_bytes(b'\xffrex')
-        self.refused(message)
-        host.unlink()
-        host.symlink_to(runtime / 'owner')
-        self.refused(f'Runtime file has an unexpected type: {host}')
+        for kind in ('directory', 'corrupt', 'hc', 'symlink'):
+            if kind == 'directory':
+                host.mkdir()
+            elif kind == 'symlink':
+                host.symlink_to(runtime / 'owner')
+            else:
+                host.write_bytes(b'\xffrex' if kind == 'corrupt' else b'hc')
+            before = self.snapshot(self.root)
+            self.assertIn('Namedrop Rex install:', self.ok(self.run_install(answer='n\n')))
+            self.unchanged(before)
+            if host.is_dir():
+                host.rmdir()
+            else:
+                host.unlink()
+
+    def test_both_available_prefer_rex_without_consuming_confirmation(self):
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        output = self.ok(self.run_install(answer='y\n'))
+        self.assertIn('Namedrop is installed for Rex.', output)
+        self.assertNotIn('Host:', output)
+        self.assertEqual(output.count('[y/N]'), 1)
+
+    def test_dual_host_repair_uses_one_confirmation_and_same_state(self):
+        self.ok(self.run_install('--yes'))
+        records = self.home / '.config/namedrop'
+        state = (records / 'state-directory').read_text().strip()
+        self.ok(self.run_install('--host', 'hc', '--yes'))
+        (self.root / 'calls').unlink()
+        output = self.ok(self.run_install(answer='y\n'))
+        self.assertIn('Namedrop is installed for Rex.', output)
+        self.assertEqual(output.count('[y/N]'), 1)
+        self.assertIn('will also be repaired', output)
+        staged = Path(state) / 'runtime/herdr-app/namedrop/main.js'
+        app = self.home / '.config/herdr-app/mods/namedrop/main.js'
+        self.assertEqual(staged.read_bytes(), app.read_bytes())
+        source = self.checkout / 'integrations/herdr-app/mods/namedrop/main.js'
+        source.write_bytes(source.read_bytes() + b'\n// v2 mod\n')
+        self.binary.write_text(self.binary.read_text() + '\n# v2 runtime\n')
+        shutil.copyfile(self.binary, self.checkout / 'bin/namedrop')
+        old_revision = (Path(state) / 'runtime/current').readlink()
+        output = self.ok(self.run_install('--host', 'rex', answer='y\n'))
+        self.assertNotEqual((Path(state) / 'runtime/current').readlink(), old_revision)
+        self.assertEqual(staged.read_bytes(), source.read_bytes())
+        self.assertEqual(app.read_bytes(), source.read_bytes())
+        hc_calls = [args for args in self.calls() if 'hc' in args and 'install' in args]
+        self.assertEqual(len(hc_calls), 2)
+        self.assertTrue(all(args[args.index('--plugin-state') + 1] == state for args in hc_calls))
+        self.assertTrue((records / 'hc.json').is_file())
+        self.env['STUB_MODE'] = 'hc-fail'
+        result = self.run_install('--host', 'rex', '--yes')
+        self.ok(result)
+        self.assertIn('Herdr app', result.stderr)
+        self.assertIn('sh scripts/install.sh --host hc', result.stderr)
+
+    def test_secondary_failure_keeps_requested_install_and_new_runtime(self):
+        for requested, secondary in [('hc', 'rex'), ('rex', 'hc')]:
+            with self.subTest(requested=requested):
+                self.ok(self.run_install('--host', secondary, '--yes'))
+                records = self.home / '.config/namedrop'
+                state = Path((records / 'state-directory').read_text().strip())
+                secondary_record = records / (secondary + '.json')
+                before_record = secondary_record.read_bytes()
+                secondary_home = self.home / '.config' / ('herdr-app' if secondary == 'hc' else 'rex')
+                before_files = self.snapshot(secondary_home)
+                staged = state / 'runtime/herdr-app/namedrop'
+                before_staged = self.snapshot(staged) if secondary == 'hc' else None
+                if secondary == 'hc':
+                    asset = self.checkout / 'integrations/herdr-app/mods/namedrop/main.js'
+                    asset.write_bytes(asset.read_bytes() + b'\n// updated asset\n')
+                old_revision = (state / 'runtime/current').readlink()
+                self.binary.write_text(self.binary.read_text() + '\n# new revision ' + requested + '\n')
+                shutil.copyfile(self.binary, self.checkout / 'bin/namedrop')
+                self.env['STUB_MODE'] = secondary + '-fail'
+                result = self.run_install('--host', requested, '--yes')
+                self.ok(result)
+                self.assertIn('sh scripts/install.sh --host ' + secondary, result.stderr)
+                if secondary == 'rex':
+                    self.assertEqual(result.stderr,
+                        'Warning: Rex repair did not complete: Start Rex to repair its installation. '
+                        'Run sh scripts/install.sh --host rex to repair it. '
+                        'The requested installation and new runtime remain installed.\n')
+                self.assertNotEqual((state / 'runtime/current').readlink(), old_revision)
+                self.assertEqual(secondary_record.read_bytes(), before_record)
+                self.assertEqual(self.snapshot(secondary_home), before_files)
+                if before_staged is not None:
+                    self.assertEqual(self.snapshot(staged), before_staged)
+                retry = self.run_install('--host', requested, '--yes')
+                self.ok(retry)
+                self.assertIn('sh scripts/install.sh --host ' + secondary, retry.stderr)
+                self.assertEqual(secondary_record.read_bytes(), before_record)
+                self.assertEqual(self.snapshot(secondary_home), before_files)
+                self.assertTrue((records / (requested + '.json')).is_file())
+                self.env.pop('STUB_MODE')
+                # Exercise the first requested install in each direction.
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+
+    def test_secondary_app_rollback_preserves_concurrent_staged_assets(self):
+        self.ok(self.run_install('--host', 'hc', '--yes'))
+        self.env['STUB_MODE'] = 'hc-concurrent-fail'
+        result = self.run_install('--host', 'rex', '--yes')
+        self.ok(result)
+        self.assertIn('sh scripts/install.sh --host hc', result.stderr)
+        records = self.home / '.config/namedrop'
+        state = Path((records / 'state-directory').read_text().strip())
+        self.assertEqual((state / 'runtime/herdr-app/namedrop/main.js').read_text(),
+                         'concurrent installation')
+
+    def test_secondary_app_preparation_failure_does_not_undo_rex_install(self):
+        self.ok(self.run_install('--host', 'hc', '--yes'))
+        records = self.home / '.config/namedrop'
+        state = Path((records / 'state-directory').read_text().strip())
+        before = (records / 'hc.json').read_bytes()
+        staged = state / 'runtime/herdr-app/namedrop'
+        before_staged = self.snapshot(staged)
+        source = self.checkout / 'integrations/herdr-app/mods/namedrop'
+        (source / 'main.js').write_text('new app asset')
+        (source / 'unexpected-directory').mkdir()
+        self.binary.write_text(self.binary.read_text() + '\n# updated runtime\n')
+        shutil.copyfile(self.binary, self.checkout / 'bin/namedrop')
+        previous = (state / 'runtime/current').readlink()
+        result = self.run_install('--host', 'rex', '--yes')
+        self.ok(result)
+        self.assertIn('sh scripts/install.sh --host hc', result.stderr)
+        self.assertNotEqual((state / 'runtime/current').readlink(), previous)
+        self.assertEqual((records / 'hc.json').read_bytes(), before)
+        self.assertEqual(self.snapshot(staged), before_staged)
+        self.assertTrue((records / 'rex.json').is_file())
+
+    def test_secondary_app_repair_uses_recorded_home_but_explicit_install_can_move(self):
+        original = self.root / 'original app'
+        moved = self.root / 'moved app'
+        self.env['HERDR_APP_HOME'] = str(original)
+        self.ok(self.run_install('--host', 'hc', '--yes'))
+        self.env.pop('HERDR_APP_HOME')
+        output = self.ok(self.run_install('--host', 'rex', '--yes'))
+        self.assertIn('Herdr app', output)
+        record = self.home / '.config/namedrop/hc.json'
+        self.assertEqual(json.loads(record.read_text())['module'], str(original / 'mods/namedrop'))
+        self.assertFalse((self.home / '.config/herdr-app').exists())
+        self.env['HERDR_APP_HOME'] = str(moved)
+        output = self.ok(self.run_install('--host', 'hc', '--yes'))
+        self.assertIn('Rex', output)
+        self.assertNotIn('Rex configuration are preserved', output)
+        self.assertEqual(json.loads(record.read_text())['module'], str(moved / 'mods/namedrop'))
+
+    def test_rex_bin_dir_precedes_available_app_and_missing_hosts_are_explicit(self):
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        rex_bin = self.root / 'rex bin'
+        rex_bin.mkdir()
+        (self.tools / 'rex').rename(rex_bin / 'rex')
+        self.env['REX_BIN_DIR'] = str(rex_bin)
+        self.assertIn('Namedrop Rex install:', self.ok(self.run_install(answer='n\n')))
+        del self.env['REX_BIN_DIR']
+        (self.tools / 'herdr-app').unlink()
+        result = self.run_install('--yes')
+        self.assertEqual(result.returncode, 69)
+        self.assertIn('--host rex', result.stderr)
+        self.assertIn('--host hc', result.stderr)
+
+    def test_existing_host_records_select_only_matching_state(self):
+        state = self.record()
+        records = self.home / '.config/namedrop'
+        (records / 'hc.json').write_text(json.dumps(dict(state=str(state))))
+        script = self.checkout / 'scripts/hc_install.py'
+        script.write_text("import sys; print('HC repair', sys.argv[2])\n")
+        self.assertIn('HC repair yes', self.ok(self.run_install('--yes')))
+        (records / 'rex.json').write_text(json.dumps(dict(state=str(state))))
+        output = self.ok(self.run_install(answer='n\n'))
+        self.assertIn('Namedrop Rex install:', output)
+        self.assertNotIn('HC repair', output)
+        (records / 'hc.json').write_text(json.dumps(dict(state=str(state / 'other'))))
+        self.assertNotIn('HC repair', self.ok(self.run_install(answer='n\n')))
 
     def test_herdr_adoption_publishes_nothing(self):
         state = self.record('herdr')

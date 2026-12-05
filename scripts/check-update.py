@@ -99,7 +99,9 @@ def registration():
 def standalone(state):
     """Whether `runtime/owner` names a standalone install, as
     `installed_runtime::packages::owner` reads it. Any other owner, or none,
-    is checked as Herdr's, as every state was before owners existed."""
+    is checked as Herdr's, as every state was before owners existed.
+    A corrupt host marker cannot change standalone ownership.
+    """
     try:
         return (state / 'runtime/owner').read_text().strip() == 'standalone'
     except (OSError, ValueError):

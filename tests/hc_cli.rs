@@ -1,5 +1,7 @@
 #[path = "support/binary.rs"]
 mod binary;
+#[path = "support/executable.rs"]
+mod executable;
 
 #[test]
 fn hc_action_refusal_on_other_homes_is_host_neutral() {
@@ -161,7 +163,7 @@ fn unbuilt_hc_commands_exit_unavailable_without_touching_hosts() {
     let socket = root.join("core.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    for command in ["bridge", "ensure", "install"] {
+    for command in ["bridge", "ensure"] {
         let output = binary::namedrop()
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -441,5 +443,148 @@ fn hc_roster_matches_explicit_address_list_json() {
     assert_eq!(actual.status.code(), expected.status.code(), "{actual:?}");
     assert_eq!(actual.stdout, expected.stdout);
     assert_eq!(actual.stderr, expected.stderr);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn doctor_command(root: &std::path::Path) -> std::process::Command {
+    let mut command = binary::namedrop();
+    command
+        .env_clear()
+        .env("HOME", root)
+        .env("HC_SOCKET", root.join("core.sock"))
+        .env("NAMEDROP_STATE_DIR", root.join("state"))
+        .args(["--json", "--endpoint", "hc:expected", "doctor"]);
+    command
+}
+
+fn doctor_root(name: &str) -> std::path::PathBuf {
+    let root = std::path::PathBuf::from(format!("/tmp/nd-doc-cli-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+#[test]
+fn hc_doctor_reports_core_mismatch_in_an_unavailable_report() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let root = doctor_root("mismatch");
+    let listener = std::os::unix::net::UnixListener::bind(root.join("core.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = stop.clone();
+    let server = std::thread::spawn(move || {
+        loop {
+            let until = Instant::now() + Duration::from_secs(5);
+            let (mut stream, _) = loop {
+                if server_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok(stream) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < until, "Doctor did not connect");
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], "server.status");
+            let reply = serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"core":{"id":"another-core"}, "pid":std::process::id(), "version":"0.1.23"}});
+            writeln!(stream, "{reply}").unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        }
+    });
+    let output = doctor_command(&root).output().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(result["data"]["status"], "unavailable");
+    let issues = result["data"]["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|issue| issue["code"] == "ND-INSPECT-001"));
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue["code"] == "ND-HC-006" && issue["severity"] == "notice")
+    );
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue["code"] == "ND-HC-001" && issue["severity"] == "info")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hc_doctor_missing_core_never_executes_cli_and_preserves_rejections() {
+    let root = doctor_root("missing");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = root.join("executed");
+    for name in ["hc", "herdr-app"] {
+        let path = bin.join(name);
+        executable::write_executable(
+            &path,
+            format!("#!/bin/sh\n/bin/touch '{}'\nexit 1\n", marker.display()),
+        );
+    }
+    let run = |extra: &[&str]| {
+        doctor_command(&root)
+            .env("PATH", &bin)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"], "ok", "{result}");
+    assert_eq!(result["data"]["status"], "unavailable");
+    assert!(
+        result["data"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["code"] == "ND-HC-001" && issue["severity"] == "notice")
+    );
+    assert!(!marker.exists());
+    let no_state = binary::namedrop()
+        .env_clear()
+        .args(["--json", "--endpoint", "hc:expected", "doctor"])
+        .output()
+        .unwrap();
+    assert_eq!(no_state.status.code(), Some(2));
+    let result: serde_json::Value = serde_json::from_slice(&no_state.stdout).unwrap();
+    assert_eq!(result["status"], "rejected");
+    assert!(result.get("data").is_none());
+    let invalid = run(&["--input-json", "{\"unexpected\":true}"]);
+    assert_eq!(invalid.status.code(), Some(64));
+    let result: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(result["error"]["code"], "invalid_request");
+    std::fs::create_dir_all(root.join("state/runtime")).unwrap();
+    std::fs::write(
+        root.join("state/runtime/retired.json"),
+        r#"{"reason":"removed","successor":null,"at":"now"}"#,
+    )
+    .unwrap();
+    let retired = run(&[]);
+    assert!(!retired.status.success());
+    assert!(!String::from_utf8_lossy(&retired.stdout).contains("ND-HC-001"));
+    assert!(!marker.exists());
     std::fs::remove_dir_all(root).unwrap();
 }

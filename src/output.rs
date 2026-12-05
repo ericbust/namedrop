@@ -171,10 +171,15 @@ pub fn render_command_result_to_text_for(
                 &data["agent_integration_hook_activation"]["codex"]["app_server"],
                 &mut lines,
             );
-            if data["host"] == "rex" {
-                lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run Activate Namedrop again.".into());
-            } else {
-                lines.push("  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude".into());
+            let host = match data["host"].as_str() {
+                Some("rex") => crate::mux::MuxKind::Rex,
+                Some("hc") => crate::mux::MuxKind::Hc,
+                _ => crate::mux::MuxKind::Herdr,
+            };
+            match host {
+                crate::mux::MuxKind::Rex => lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run Activate Namedrop again.".into()),
+                crate::mux::MuxKind::Hc => lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run namedrop hc install again, then start fresh agents in Herdr app panes.".into()),
+                crate::mux::MuxKind::Herdr => lines.push("  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude".into()),
             }
             lines.push("  Start fresh agent sessions and confirm a request and reply to verify their hooks.".into());
             field("Shell", &data["shell_command"]["next_step"], 1, &mut lines);
@@ -780,6 +785,17 @@ mod tests {
         }
         let quiet = activated(json!({"steps":["codex plugin add namedrop@namedrop --json"]}));
         assert!(!quiet.contains("Warning"), "{quiet}");
+    }
+
+    #[test]
+    fn activation_on_hc_uses_app_hook_advice() {
+        let rendered = render_command_result_to_text(&CommandResult::success(
+            "activate",
+            serde_json::json!({"host":"hc"}),
+        ));
+        assert!(rendered.contains("namedrop hc install"));
+        assert!(!rendered.contains("herdr integration install"));
+        assert!(!rendered.contains("native hooks"));
     }
 
     #[test]

@@ -38,6 +38,7 @@ export default class Namedrop extends View {
       while (!this.closed) {
         const command = await nextCommand();
         if (this.closed) return;
+        if (command === "ping") continue;
         if (actions.includes(command)) this.command(command, cx);
       }
     });

@@ -73,3 +73,8 @@ For health checks, run `doctor` with the installed prefix above and no input; re
 `register` requires the full challenge profile. Current 20; legacy 17/16/14 remain accepted. 14 supports ordinary messaging. Schemas 3–6 upgrade live to 7. Recovery: `docs/operations.md`.
 
 Later, run `reminder.set` with `in_reply_to`. Write `body` as a short task note, like "Tag the release.", without naming who to remind. Reply now with the schedule. `reminder.list` lists pending wakes; `reminder.cancel` cancels by `reminder_id`. Reuse `<new-reminder-key>` on retries.
+<!-- namedrop-hc-only -->
+
+## Herdr app terminals
+
+Herdr app peers use `@name` addresses in spaces, tabs, and panes. Use Namedrop's installed command for bound replies and roster reads. Never run `hc` to check whether a core is running: its CLI can start one. Run `namedrop doctor` instead. The mod must be shown for its keys and palette commands to work. Herdr app support is beta and local only.

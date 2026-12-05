@@ -736,6 +736,7 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         "runtime.json",
         "scripts/setup.sh",
         "scripts/install.sh",
+        "scripts/hc_install.py",
         "scripts/update.sh",
         "scripts/update.py",
         "scripts/run.sh",
@@ -751,9 +752,14 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         "docs/compatibility.md",
         "docs/releasing.md",
         "docs/herdr.md",
+        "docs/herdr-app.md",
         "docs/rex.md",
         "docs/rex-reference.md",
         "docs/channels-testing.md",
+        "integrations/herdr-app/mods/namedrop/main.js",
+        "integrations/herdr-app/mods/namedrop/model.js",
+        "integrations/herdr-app/mods/namedrop/mod.json",
+        "integrations/herdr-app/mods/namedrop/keys.json",
     ];
     for path in expected_files {
         assert!(package.join(path).is_file(), "missing archive file: {path}");
@@ -769,6 +775,7 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         "src",
         "tests",
         "scripts/build.sh",
+        "integrations/herdr-app/test",
     ] {
         assert!(
             !package.join(path).exists(),

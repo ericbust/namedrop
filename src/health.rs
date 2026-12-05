@@ -9,6 +9,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod hc;
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HealthStatus {
@@ -69,6 +71,34 @@ pub struct HealthReport {
     pub pending_reminders: u64,
     pub issues: Vec<HealthIssue>,
     pub hook_verification: String,
+}
+
+/// Host installation checks usable even when no app pane/core can be resolved.
+pub fn diagnose_hc_installation(
+    home: Option<&std::path::Path>,
+    state: &std::path::Path,
+    endpoint: &crate::mux::Endpoint,
+    inherited: &dyn crate::mux::home::Inherited,
+) -> Vec<HealthIssue> {
+    match endpoint.kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => Vec::new(),
+        crate::mux::MuxKind::Hc => hc::diagnose(home, state, endpoint, inherited),
+    }
+}
+
+/// Explain an unavailable app runtime while checking its installation read-only.
+pub fn diagnose_unavailable_hc(
+    home: Option<&std::path::Path>,
+    state: &std::path::Path,
+    endpoint: &crate::mux::Endpoint,
+    inherited: &dyn crate::mux::home::Inherited,
+    error: &str,
+) -> HealthReport {
+    let mut report = unavailable_report(error, crate::mux::MuxKind::Hc);
+    report
+        .issues
+        .extend(hc::diagnose(home, state, endpoint, inherited));
+    report
 }
 
 /// Inspect Namedrop without reconciling, retrying, cancelling, or changing state.
