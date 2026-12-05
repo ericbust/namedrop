@@ -215,7 +215,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let cli = match Cli::try_parse_at(inherited) {
+    let mut cli = match Cli::try_parse_at(inherited) {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -250,6 +250,14 @@ fn main() -> ExitCode {
             );
         }
     };
+    if let Err(error) = cli.resolve_hc_roster(inherited) {
+        return finish_for(
+            "address.list",
+            Err(error),
+            ResultFormat::Full,
+            namedrop::mux::MuxKind::Hc,
+        );
+    }
     if cli.hc_unbuilt() {
         eprintln!("not built yet");
         return ExitCode::from(69);

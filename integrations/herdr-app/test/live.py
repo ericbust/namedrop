@@ -41,7 +41,7 @@ def main():
         shutil.copyfile(REPO / "integrations/herdr-app/mods/namedrop" / name, mod / name)
     stub = ROOT / "bin/namedrop-stub"
     argv_log = ROOT / "argv.jsonl"
-    stub.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\np=Path("/tmp/ndhc-b/argv.jsonl")\nwith p.open("a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nif sys.argv[1:3]==["address","list"]: print(json.dumps({"status":"ok","operation":"address.list","data":[]}))\nelif "doctor" in sys.argv: print("stub doctor refusal",file=sys.stderr); sys.exit(65)\n')
+    stub.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\np=Path("/tmp/ndhc-b/argv.jsonl")\nwith p.open("a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nif sys.argv[1:3]==["hc","roster"]: print(json.dumps({"status":"ok","operation":"address.list","data":[]}))\nelif "doctor" in sys.argv: print("stub doctor refusal",file=sys.stderr); sys.exit(65)\n')
     stub.chmod(0o755)
     argv_log.write_text("")
     (mod / "config.json").write_text(json.dumps({"namedrop": str(stub)}))
@@ -57,8 +57,6 @@ def main():
         probe = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(probe)
         rpc = probe.Rpc()
-        endpoint = "hc:" + rpc.ok("server.status")["core"]["id"]
-        (mod / "config.json").write_text(json.dumps({"namedrop": str(stub), "endpoint": endpoint}))
         app_log = open(OUT / "app.log", "w")
         process = subprocess.Popen([str(SPIKE / "hcx"), "--app"], env=env, stdout=app_log, stderr=app_log)
         deadline = time.monotonic() + 15
@@ -76,7 +74,7 @@ def main():
         for index, status in enumerate(("working", "blocked", "done", "idle", "empty", "error", "unknown")):
             terminal = target if index == 0 else app("tab.new", {"space": space["space"], "name": status})["terminal"]
             terminals_by_status[status] = terminal
-            rpc.ok("terminal.label", {"terminal": terminal, "labels": {"namedrop.name": status, "namedrop.status": status, "namedrop.endpoint": endpoint}})
+            rpc.ok("terminal.label", {"terminal": terminal, "labels": {"namedrop.name": status, "namedrop.status": status}})
         layout_path = ROOT / "app-home/layouts/nd-live.json"
         if not layout_path.exists():
             app("layout.clone", {"name": "main", "as": "nd-live"})
@@ -110,10 +108,11 @@ def main():
         while True:
             logged = [json.loads(line) for line in argv_log.read_text().splitlines()]
             expected = [["hc", "action", name.split(".")[1], "--terminal", target] for name in bindings.values()]
-            if all(args in logged for args in expected):
+            roster_read = any(args[:3] == ["hc", "roster", "--terminal"] for args in logged)
+            if roster_read and all(args in logged for args in expected):
                 break
             if time.monotonic() > deadline:
-                raise AssertionError(f"missing action argv: {expected!r}, got {logged!r}")
+                raise AssertionError(f"missing roster or action argv: {expected!r}, got {logged!r}")
             time.sleep(0.1)
         shutil.copyfile(argv_log, OUT / "argv.jsonl")
         time.sleep(1)

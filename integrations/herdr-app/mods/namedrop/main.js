@@ -3,6 +3,10 @@ import { v_flex, h_flex, Button } from "gpui-base";
 import { terminals, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify } from "herdr";
 import { actions, addressRows, roster, Notices } from "./model.js";
 
+function shownSpace() {
+  return focused()?.space ?? spaces().find((space) => space.active)?.id;
+}
+
 export default class Namedrop extends View {
   init(_props, cx) {
     this.closed = false;
@@ -63,19 +67,16 @@ export default class Namedrop extends View {
   changed(cx) {
     if (this.closed || !this.settings) return;
     const focus = focused();
-    const space = focus?.space ?? spaces().find((space) => space.active)?.id;
+    const space = shownSpace();
     const local = space ? terminals().filter((terminal) => terminal.state === "live" && !terminal.address.includes("/") && terminal.labels?.["herdr.space"] === space) : [];
     const pane = focus?.terminal && local.some((terminal) => terminal.address === focus.terminal) ? focus.terminal : local[0]?.address;
-    const endpoint = this.settings.endpoint ?? local.find((terminal) => terminal.labels?.["namedrop.endpoint"])?.labels["namedrop.endpoint"];
-    const scope = JSON.stringify([endpoint, space]);
+    const scope = space;
     if (scope !== this.scope) {
       this.scope = scope;
       this.generation++;
       this.records = [];
       this.notices.seen.clear();
-      this.notices.pending = [];
-      this.notices.overflow = 0;
-      this.notices.overflowLevel = null;
+      this.notices.retainSpace(space);
       this.toastTimer?.cancel();
       this.toastTimer = null;
       this.error = null;
@@ -83,20 +84,20 @@ export default class Namedrop extends View {
       this.readTimer?.cancel();
       this.readTimer = null;
     }
-    this.context = { endpoint, space, pane };
+    this.context = { space, pane };
     const signature = JSON.stringify([scope, local.map((terminal) => [terminal.address, terminal.status, terminal.labels])]);
     if (signature === this.signature) return;
     this.signature = signature;
-    this.notices.observe(roster(local, this.records, space));
+    this.notices.observe(roster(local, this.records, space), space);
     this.flush(cx);
-    if (!endpoint || !space || !pane) return;
+    if (!space || !pane) return;
     this.dirty = true;
     this.read(cx);
   }
 
   read(cx) {
     if (this.closed || !this.dirty || this.reading || this.readTimer) return;
-    if (!this.context?.endpoint || !this.context.space || !this.context.pane) { this.dirty = false; return; }
+    if (!this.context?.space || !this.context.pane) { this.dirty = false; return; }
     const delay = this.lastRead + 500 - Date.now();
     if (delay > 0) {
       this.readTimer = cx.timer.after(delay, (cx) => { this.readTimer = null; this.read(cx); });
@@ -106,15 +107,15 @@ export default class Namedrop extends View {
     this.reading = true;
     this.lastRead = Date.now();
     const generation = this.generation;
-    const { endpoint, space, pane } = this.context;
+    const { space, pane } = this.context;
     cx.spawn(async (cx) => {
       try {
-        const result = await exec(this.settings.namedrop ?? "namedrop", ["address", "list", "--json", "--endpoint", endpoint, "--space", space, "--pane", pane]);
+        const result = await exec(this.settings.namedrop ?? "namedrop", ["hc", "roster", "--terminal", pane]);
         if (this.closed || generation !== this.generation) return;
         if (result.code !== 0) throw new Error(result.stderr || `Roster exited with status ${result.code}.`);
         this.records = addressRows(result.stdout);
         this.error = null;
-        this.notices.observe(roster(terminals(), this.records, space));
+        this.notices.observe(roster(terminals(), this.records, space), space);
         this.flush(cx);
       } catch (error) {
         if (!this.closed && generation === this.generation) this.error = String(error.message ?? error);
@@ -137,6 +138,7 @@ export default class Namedrop extends View {
     this.toastTimer = cx.timer.after(delay, (cx) => {
       this.toastTimer = null;
       if (this.closed) return;
+      this.notices.retainSpace(shownSpace());
       const notice = this.notices.take(Date.now());
       if (notice) notify(notice);
       this.flush(cx);
@@ -169,6 +171,6 @@ export default class Namedrop extends View {
     this.readTimer?.cancel();
     this.toastTimer?.cancel();
     this.notices.pending = [];
-    this.notices.overflow = 0;
+    this.notices.overflow.clear();
   }
 }

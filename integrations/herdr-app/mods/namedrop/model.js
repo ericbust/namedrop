@@ -1,19 +1,26 @@
 export const actions = ["activate", "name", "manage", "doctor", "status", "tour", "channels", "pause", "resume", "deactivate"];
 
-const statuses = new Map(Object.entries({
-  working: ["●", "working", "working"], busy: ["●", "working", "working"], running: ["●", "working", "working"],
-  blocked: ["▲", "needs you", "blocked"], attention: ["▲", "needs you", "blocked"],
-  done: ["○", "Done", "done"], idle: ["●", "idle", "idle"], ready: ["●", "idle", "idle"],
-  empty: ["○", "No agent", "muted"], none: ["○", "No agent", "muted"],
-  error: ["○", "Error", "blocked"], unknown: ["○", "unknown", "unknown"],
-  "": ["○", "", "muted"],
+const statusWords = new Map(Object.entries({
+  working: "Working", busy: "Working", running: "Working",
+  blocked: "Needs you", attention: "Needs you",
+  idle: "Idle", ready: "Idle", empty: "No agent", none: "No agent",
+}));
+
+const pills = new Map(Object.entries({
+  Working: ["●", "working", "working"], Idle: ["●", "idle", "idle"],
+  "Needs you": ["▲", "needs you", "blocked"], "Delivery off": ["✕", "delivery off", "blocked"],
+  Failed: ["✕", "failed", "blocked"], Held: ["▲", "held", "blocked"], Cancelled: ["▲", "cancelled", "blocked"],
+  Sent: ["●", "sent", "ansi4"], Received: ["●", "received", "ansi4"], Settled: ["●", "settled", "ansi4"],
+  Done: ["○", "Done", "done"], "No agent": ["○", "No agent", "muted"], Error: ["○", "Error", "blocked"],
+  Unknown: ["○", "unknown", "unknown"], "": ["○", "unknown", "unknown"],
 }));
 
 export function statusDisplay(value) {
   const status = String(value ?? "").trim().toLowerCase();
   const label = status.replace(/[_-]/g, " ").replace(/\s+/g, " ").trim();
   const wordFallback = label ? label[0].toUpperCase() + label.slice(1) : "";
-  const [glyph, word, color] = statuses.get(status) ?? ["○", wordFallback, "unknown"];
+  const statusWord = statusWords.get(status) ?? wordFallback;
+  const [glyph, word, color] = pills.get(statusWord) ?? ["○", statusWord, "unknown"];
   return { glyph, word, color };
 }
 
@@ -44,26 +51,37 @@ export function roster(terminals, records, space) {
 export class Notices {
   constructor() {
     this.pending = [];
-    this.overflow = 0;
-    this.overflowLevel = null;
+    this.overflow = new Map();
     this.last = -Infinity;
     this.seen = new Map();
   }
 
   add(notice) {
-    if (this.overflow || this.pending.length === 3) {
-      this.overflow += this.pending.length + 1;
-      if (notice.level === "error" || this.pending.some((item) => item.level === "error")) this.overflowLevel = "error";
+    if (this.overflow.size || this.pending.length === 3) {
+      for (const item of [...this.pending, notice]) {
+        const previous = this.overflow.get(item.space);
+        this.overflow.set(item.space, {
+          count: (previous?.count ?? 0) + 1,
+          level: item.level === "error" || previous?.level === "error" ? "error" : null,
+        });
+      }
       this.pending = [];
     } else this.pending.push(notice);
   }
 
-  observe(rows) {
+  retainSpace(space) {
+    this.pending = this.pending.filter((notice) => notice.space === undefined || notice.space === space);
+    for (const scope of this.overflow.keys()) {
+      if (scope !== undefined && scope !== space) this.overflow.delete(scope);
+    }
+  }
+
+  observe(rows, space) {
     const next = new Map();
     for (const row of rows) {
       const previous = this.seen.get(row.terminal);
       if (previous && previous !== "needs you" && row.status.word === "needs you") {
-        this.add({ title: `@${row.alias} needs you`, action: { name: "agent.focus", args: { terminal: row.terminal } } });
+        this.add({ space, title: `@${row.alias} needs you`, action: { name: "agent.focus", args: { terminal: row.terminal } } });
       }
       next.set(row.terminal, row.status.word);
     }
@@ -71,18 +89,18 @@ export class Notices {
   }
 
   take(now) {
-    if (now < this.last + 1000 || (!this.pending.length && !this.overflow)) return null;
-    const notice = this.overflow ? {
-      title: `${this.overflow} more updates`,
-      ...(this.overflowLevel ? { level: this.overflowLevel } : {}),
+    if (now < this.last + 1000 || (!this.pending.length && !this.overflow.size)) return null;
+    const overflow = [...this.overflow.values()];
+    const { space: _space, ...notice } = overflow.length ? {
+      title: `${overflow.reduce((count, item) => count + item.count, 0)} more updates`,
+      ...(overflow.some((item) => item.level === "error") ? { level: "error" } : {}),
     } : this.pending.shift();
-    this.overflow = 0;
-    this.overflowLevel = null;
+    this.overflow.clear();
     this.last = now;
     return notice;
   }
 
   delay(now) {
-    return this.pending.length || this.overflow ? Math.max(0, this.last + 1000 - now) : null;
+    return this.pending.length || this.overflow.size ? Math.max(0, this.last + 1000 - now) : null;
   }
 }

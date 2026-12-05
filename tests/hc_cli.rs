@@ -296,3 +296,150 @@ fn hc_popup_action_targets_a_terminal_but_refuses_before_effects() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[test]
+fn hc_roster_rejects_remote_terminals_before_connecting() {
+    let output = binary::namedrop()
+        .env_clear()
+        .args(["hc", "roster", "--terminal", "m/t7"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["operation"], "address.list");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("local Herdr app terminal"),
+        "{result}"
+    );
+}
+
+#[test]
+fn hc_roster_missing_core_does_not_start_one() {
+    let root = std::env::temp_dir().join(format!("nd-hc-roster-missing-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let output = binary::namedrop()
+        .env_clear()
+        .env("HOME", &root)
+        .env("HC_SOCKET", root.join("missing.sock"))
+        .env("PATH", "/nonexistent")
+        .args(["hc", "roster", "--terminal", "t7"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["operation"], "address.list");
+    assert!(
+        result["error"]["code"] == "operation_failed"
+            && result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("No such file or directory"),
+        "{result}"
+    );
+    assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn hc_roster_matches_explicit_address_list_json() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+    let root = std::env::temp_dir().join(format!("nd-hc-roster-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let socket = root.join("core.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let server = std::thread::spawn(move || {
+        while !stopped.load(Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(peer) => peer,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut line = String::new();
+            if BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap()
+                == 0
+            {
+                continue;
+            }
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert!(request["params"].get("caller").is_none());
+            let result = match request["method"].as_str().unwrap() {
+                "server.status" => {
+                    serde_json::json!({"core":{"id":"fixture"},"pid":std::process::id()})
+                }
+                "terminal.get" => {
+                    assert_eq!(request["params"]["terminal"], "t7");
+                    serde_json::json!({"address":"t7","state":"live","labels":{"herdr.space":"sp1"},"cwd":"/work","created_ms":1,"pid":std::process::id(),"rows":24})
+                }
+                "terminal.list" => {
+                    serde_json::json!({"terminals":[{"address":"t7","state":"live","labels":{"herdr.space":"sp1","herdr.tab":"tb1"},"cwd":"/work","created_ms":1,"pid":std::process::id(),"rows":24}]})
+                }
+                "doc.get" => serde_json::json!({"value":null,"version":0}),
+                method => panic!("unexpected method {method}"),
+            };
+            writeln!(
+                stream,
+                "{}",
+                serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )
+            .unwrap();
+            let mut next = String::new();
+            assert_eq!(BufReader::new(stream).read_line(&mut next).unwrap(), 0);
+        }
+    });
+    let run = |args: &[&str]| {
+        binary::namedrop()
+            .env_clear()
+            .env("HOME", &root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("HC_SOCKET", &socket)
+            .env("NAMEDROP_STATE_DIR", root.join("state"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    namedrop::StateStore::open(root.join("state"))
+        .unwrap()
+        .transaction(|tx| {
+            tx.activate_worktree(
+                &namedrop::StateNamespace::for_space("hc:fixture", "sp1"),
+                &namedrop::MutationAttribution::new(namedrop::ActorKind::Human, "test", 1),
+            )
+        })
+        .unwrap();
+    let expected = run(&[
+        "--json",
+        "--endpoint",
+        "hc:fixture",
+        "--space",
+        "sp1",
+        "--pane",
+        "t7",
+        "address",
+        "list",
+    ]);
+    let actual = run(&["hc", "roster", "--terminal", "t7"]);
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert!(expected.status.success(), "{expected:?}");
+    assert_eq!(actual.status.code(), expected.status.code(), "{actual:?}");
+    assert_eq!(actual.stdout, expected.stdout);
+    assert_eq!(actual.stderr, expected.stderr);
+    std::fs::remove_dir_all(root).unwrap();
+}

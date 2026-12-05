@@ -21,7 +21,7 @@ function element(id) {
 }
 
 export const terminal = (address, alias, status = "idle", space = "sp1") => ({ address, state: "live", status, labels: {
-  "herdr.space": space, "namedrop.name": alias, "namedrop.endpoint": "hc:core1",
+  "herdr.space": space, "namedrop.name": alias,
 } });
 export const response = (rows = []) => ({ code: 0, stdout: JSON.stringify({ status: "ok", operation: "address.list", data: rows }), stderr: "" });
 
@@ -47,7 +47,7 @@ export function harness(options = {}) {
   const api = {
     View: class {}, div: element, v_flex: element, h_flex: element, Button: { new: element },
     terminals: () => h.terminals, focused: () => h.focus, spaces: () => [{ id: h.focus?.space ?? "sp1", active: true }],
-    theme: () => Object.fromEntries(["foreground", "muted", "hover", "working", "blocked", "done", "idle", "unknown"].map((key) => [key, key])),
+    theme: () => Object.fromEntries(["foreground", "muted", "hover", "working", "blocked", "done", "idle", "unknown", "ansi4"].map((key) => [key, key])),
     run: (name, args) => h.runs.push({ name, args }),
     exec: async (binary, args) => { h.calls.push({ binary, args, at: h.now }); return options.exec ? options.exec(binary, args) : response(); },
     appHome: () => "/scratch/app-home", readTextFile: async () => options.config === undefined ? null : options.config,

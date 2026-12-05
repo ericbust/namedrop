@@ -24,15 +24,16 @@ test("every key command reaches a real stub executable with the focused opaque t
     await Promise.all(tasks);
     await h.settle();
     const logged = readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+    assert.ok(logged.some((args) => JSON.stringify(args) === JSON.stringify(["hc", "roster", "--terminal", "t1b"])));
     for (const name of actions) assert.ok(logged.some((args) => JSON.stringify(args) === JSON.stringify(["hc", "action", name, "--terminal", "t1b"])));
     assert.deepEqual(h.notifications, []);
     h.view.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("PATH fallback and explicit roster scope use the current address list envelope", async () => {
+test("PATH fallback reads hc roster and accepts the address list envelope", async () => {
   const h = harness(); await h.settle();
-  assert.deepEqual(h.calls[0], { binary: "namedrop", at: 0, args: ["address", "list", "--json", "--endpoint", "hc:core1", "--space", "sp1", "--pane", "t1b"] });
+  assert.deepEqual(h.calls[0], { binary: "namedrop", at: 0, args: ["hc", "roster", "--terminal", "t1b"] });
   await h.command("doctor");
   assert.equal(h.calls[1].binary, "namedrop");
   assert.deepEqual(addressRows(response([{ alias: "a", pane_id: "t1", retired: false }]).stdout), [{ alias: "a", pane_id: "t1", retired: false }]);
@@ -41,7 +42,7 @@ test("PATH fallback and explicit roster scope use the current address list envel
 });
 
 test("nonzero actions toast stderr and rejected execs toast their error", async () => {
-  const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : { code: 65, stderr: "raw refusal\nwith detail", stdout: "" } });
+  const h = harness({ exec: async (_binary, args) => args[1] === "roster" ? response() : { code: 65, stderr: "raw refusal\nwith detail", stdout: "" } });
   await h.settle(); await h.command("name");
   assert.equal(h.notifications.length, 1);
   assert.equal(h.notifications[0].title, "raw refusal\nwith detail");
@@ -70,6 +71,10 @@ const expectedStatuses = [
   ["empty", "○", "No agent", "muted"], ["none", "○", "No agent", "muted"],
   ["error", "○", "Error", "blocked"], ["unknown", "○", "unknown", "unknown"],
   ["auth_required-now", "○", "Auth required now", "unknown"],
+  ["failed", "✕", "failed", "blocked"], ["held", "▲", "held", "blocked"], ["cancelled", "▲", "cancelled", "blocked"],
+  ["sent", "●", "sent", "ansi4"], ["received", "●", "received", "ansi4"], ["settled", "●", "settled", "ansi4"],
+  ["delivery_off", "✕", "delivery off", "blocked"], ["needs_you", "▲", "needs you", "blocked"],
+  ["needs you", "▲", "needs you", "blocked"], ["off", "○", "Off", "unknown"],
 ];
 
 test("status glyphs and words match Rust status_word followed by popup pills, with pinned theme tokens", () => {
@@ -78,7 +83,7 @@ test("status glyphs and words match Rust status_word followed by popup pills, wi
     assert.deepEqual(statusDisplay(`  ${input.toUpperCase()}  `), { glyph, word, color }, input);
   }
   for (const value of [undefined, null, "", "  "]) {
-    assert.deepEqual(statusDisplay(value), { glyph: "○", word: "", color: "muted" });
+    assert.deepEqual(statusDisplay(value), { glyph: "○", word: "unknown", color: "unknown" });
   }
 });
 
@@ -95,7 +100,7 @@ test("roster renders literal Rust statuses, sorts aliases, and focuses row termi
   assert.ok(textOf(find(tree, "namedrop-absent")).includes("○ No agent"));
   assert.equal(find(tree, "namedrop-absent").items[0].items[1].color, "muted");
   assert.deepEqual(find(tree, "namedrop-roster").items.map((row) => row.nodeId), [
-    "namedrop-t0", "namedrop-t1", "namedrop-t2", "namedrop-t3", "namedrop-t4", "namedrop-t5", "namedrop-t6", "namedrop-t7", "namedrop-t8", "namedrop-t9", "namedrop-t10", "namedrop-t11", "namedrop-t12", "namedrop-absent",
+    ...expectedStatuses.map((_, i) => `namedrop-t${i}`), "namedrop-absent",
   ]);
   assert.ok(!text.includes("outside") && !text.includes("finished") && !text.includes("remote"));
   find(tree, "namedrop-t2").handlers.click();
@@ -112,13 +117,16 @@ test("title redraws and idle failures never turn into repeated roster reads", as
   assert.ok(textOf(h.render()).includes("not activated"));
 });
 
-test("missing endpoint keeps label rows and commands usable while config can supply the roster endpoint", async () => {
-  const h = harness(); delete h.terminals[0].labels["namedrop.endpoint"]; await h.settle();
-  assert.equal(h.calls.length, 0); assert.ok(textOf(h.render()).includes("@writer"));
-  await h.command("status"); assert.deepEqual(h.calls[0].args, ["hc", "action", "status", "--terminal", "t1b"]);
-  const configured = harness({ config: '{"endpoint":"hc:configured"}' });
-  delete configured.terminals[0].labels["namedrop.endpoint"]; await configured.settle();
-  assert.equal(configured.calls[0].args[4], "hc:configured");
+test("roster needs no endpoint and ignores config and labels that claim a different core", async () => {
+  const h = harness(); await h.settle();
+  assert.deepEqual(h.calls[0].args, ["hc", "roster", "--terminal", "t1b"]);
+  const configured = harness({ config: '{"endpoint":"hc:untrusted"}' });
+  configured.terminals[0].labels["namedrop.endpoint"] = "hc:another-core";
+  await configured.settle();
+  assert.deepEqual(configured.calls[0].args, ["hc", "roster", "--terminal", "t1b"]);
+  assert.ok(textOf(h.render()).includes("@writer"));
+  await h.command("status");
+  assert.deepEqual(h.calls[1].args, ["hc", "action", "status", "--terminal", "t1b"]);
 });
 
 test("unknown status labels cannot index inherited object properties", async () => {
@@ -149,7 +157,7 @@ test("label changes read at most twice per second with one trailing read and no 
 
 test("slow reads stay single flight and old scope results cannot populate a new space", async () => {
   const pending = deferred();
-  const h = harness({ exec: async (_binary, args) => args.includes("sp1") ? pending.promise : response([{ alias: "fresh", pane_id: "t2" }]) });
+  const h = harness({ exec: async (_binary, args) => args.at(-1) === "t1b" ? pending.promise : response([{ alias: "fresh", pane_id: "t2" }]) });
   await h.settle();
   h.now = 1000; h.terminals[0].labels["namedrop.name"] = "changed"; h.render();
   assert.equal(h.calls.length, 1);
@@ -233,14 +241,14 @@ test("all actions have palette entries and default keys avoid shipped app 0.1.20
 
 
 test("error toasts never open another mod copy", async () => {
-  const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : { code: 1, stderr: "refused" } });
+  const h = harness({ exec: async (_binary, args) => args[1] === "roster" ? response() : { code: 1, stderr: "refused" } });
   await h.settle(); await h.command("doctor");
   assert.equal(h.notifications[0].action, undefined);
 });
 
 test("action error titles trim stderr, cap at 160 characters, and name the failed action for blank stderr", async () => {
   for (const [stderr, title] of [["  refusal\n  ", "refusal"], ["x".repeat(200), "x".repeat(159) + "…"], [" \n\t", "Namedrop doctor failed"], ["", "Namedrop doctor failed"]]) {
-    const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : { code: 65, stderr } });
+    const h = harness({ exec: async (_binary, args) => args[1] === "roster" ? response() : { code: 65, stderr } });
     await h.settle(); await h.command("doctor");
     assert.equal(h.notifications[0].title, title);
   }
@@ -297,7 +305,7 @@ test("closing before config resolves prevents an action exec", async () => {
 
 test("closing during an action exec prevents late success from changing refresh state", async () => {
   const pending = deferred();
-  const h = harness({ exec: async (_binary, args) => args[0] === "address" ? response() : pending.promise });
+  const h = harness({ exec: async (_binary, args) => args[1] === "roster" ? response() : pending.promise });
   await h.settle(); h.view.command("doctor", h.cx); await h.settle();
   const signature = h.view.signature; const redraws = h.redraws;
   h.view.close(h.cx); pending.resolve({ code: 0 }); await h.settle();
@@ -328,9 +336,9 @@ test("changing scopes cancels the old roster timer immediately", async () => {
 });
 
 
-test("absent status has no Rust word and named shell panes display no agent", () => {
+test("blank statuses render the Rust unknown pill and named shell panes display no agent", () => {
   for (const status of [undefined, null, "", "   "]) {
-    assert.equal(statusDisplay(status).word, "");
+    assert.deepEqual(statusDisplay(status), { glyph: "○", word: "unknown", color: "unknown" });
     const shell = terminal("shell", "shell"); shell.status = status;
     assert.deepEqual(roster([shell], [], "sp1")[0].status, { glyph: "○", word: "No agent", color: "muted" });
   }
