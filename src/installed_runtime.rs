@@ -3,7 +3,9 @@ pub(crate) mod helpers;
 pub(crate) mod packages;
 pub(crate) mod retirement;
 pub(crate) use packages::{PackageLease, Writer, package_guard};
-pub use retirement::{Retirement, begin_removal, retirement, standalone};
+pub use retirement::{
+    Removal, RemovedHost, Retirement, begin_removal, retirement, standalone, stop_removed_helpers,
+};
 #[cfg(test)]
 pub(crate) fn test_package_lease() -> PackageLease {
     PackageLease::development()

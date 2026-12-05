@@ -64,6 +64,83 @@ fn directory(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| e.to_string())
 }
 
+// Keys are user-authored; preserve their ordering without changing JSON ordering
+// for generated hooks and the rest of the runtime.
+#[derive(Default)]
+struct OrderedKeys(Vec<(String, Box<serde_json::value::RawValue>)>);
+
+impl<'de> serde::Deserialize<'de> for OrderedKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = OrderedKeys;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a keys object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<OrderedKeys, M::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(OrderedKeys(entries))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+impl serde::Serialize for OrderedKeys {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+fn render_keys(original: &str, keys: &Value) -> Result<String, String> {
+    fn update(original: &str, updated: &Value, top: bool) -> Result<OrderedKeys, String> {
+        let mut ordered: OrderedKeys = serde_json::from_str(original).map_err(|e| e.to_string())?;
+        let object = updated.as_object().ok_or("keys.json must be an object")?;
+        ordered.0.retain(|(key, _)| object.contains_key(key));
+        for (key, raw) in &mut ordered.0 {
+            let value = &object[key];
+            if top && key == "global" {
+                *raw = serde_json::value::to_raw_value(&update(raw.get(), value, false)?)
+                    .map_err(|e| e.to_string())?;
+            } else if serde_json::from_str::<Value>(raw.get()).map_err(|e| e.to_string())? != *value
+            {
+                *raw = serde_json::value::to_raw_value(value).map_err(|e| e.to_string())?;
+            }
+        }
+        for (key, value) in object {
+            if !ordered.0.iter().any(|(existing, _)| existing == key) {
+                ordered.0.push((
+                    key.clone(),
+                    serde_json::value::to_raw_value(value).map_err(|e| e.to_string())?,
+                ));
+            }
+        }
+        Ok(ordered)
+    }
+    serde_json::to_string_pretty(&update(original, keys, true)?)
+        .map(|text| format!("{text}\n"))
+        .map_err(|e| e.to_string())
+}
+
+fn original_keys(app: &Path) -> Result<String, String> {
+    match fs::read_to_string(app.join("keys.json")) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("{}".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub(crate) fn merge_keys(keys: &mut Value, previous: &Value) -> Result<(Value, Value), String> {
     let object = keys.as_object_mut().ok_or("keys.json must be an object")?;
     let global = object
@@ -71,10 +148,15 @@ pub(crate) fn merge_keys(keys: &mut Value, previous: &Value) -> Result<(Value, V
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or("keys.json global must be an object")?;
-    let mut owned = json!({});
+    let mut owned = previous
+        .as_object()
+        .cloned()
+        .map(Value::Object)
+        .unwrap_or_else(|| json!({}));
     let mut report = Vec::new();
     for &(key, action) in DEFAULT_KEYS {
         let status = match global.get(key) {
+            None if previous[key] == action => "unmapped",
             None => {
                 global.insert(key.into(), json!(action));
                 owned[key] = json!(action);
@@ -88,7 +170,7 @@ pub(crate) fn merge_keys(keys: &mut Value, previous: &Value) -> Result<(Value, V
             }
             Some(_) => "shadowed",
         };
-        report.push(json!({"key":key,"action":action,"status":status,"effective_action":global[key],"source":"keys.json"}));
+        report.push(json!({"key":key,"action":action,"status":status,"effective_action":global.get(key),"source":"keys.json"}));
     }
     Ok((owned, json!(report)))
 }
@@ -125,8 +207,7 @@ pub fn run_install(
             "Herdr owns this runtime. Install Herdr app support in a standalone state directory."
                 .into(),
         ),
-        Some(installed_runtime::packages::Owner::Rex | installed_runtime::packages::Owner::Hc)
-        | None => {}
+        Some(installed_runtime::packages::Owner::Standalone) | None => {}
     }
     let source = state.join("runtime/herdr-app/namedrop");
     install_files(home, state, &app, &launcher, &source, directories)
@@ -147,7 +228,17 @@ fn install_files(
         return Err(format!("{} is not managed by Namedrop", module.display()));
     }
     let mut keys = read_json(&app.join("keys.json"))?;
-    let (owned, keys_report) = merge_keys(&mut keys, &previous["inserted_keys"])?;
+    let mut applied = previous["inserted_keys"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for (key, action) in previous["pending_keys"].as_object().into_iter().flatten() {
+        if keys["global"].get(key) == Some(action) {
+            applied.insert(key.clone(), action.clone());
+        }
+    }
+    let applied = Value::Object(applied);
+    let (owned, keys_report) = merge_keys(&mut keys, &applied)?;
     let mut files = Vec::new();
     for entry in fs::read_dir(source).map_err(|e| {
         format!(
@@ -175,20 +266,28 @@ fn install_files(
     lease.require_write()?;
     directory(app)?;
     directory(&app.join("mods"))?;
-    directory(&module)?;
     directory(&state.join("runtime"))?;
-    // Host must be durable before any shared package is prepared.
     crate::install::replace_if_changed(
         &lease,
         &state.join("runtime/owner"),
         "standalone\n",
         Some(0o600),
     )?;
-    crate::install::replace_if_changed(&lease, &state.join("runtime/host"), "hc\n", Some(0o600))?;
+    installed_runtime::retirement::atomic_json(
+        &record_file,
+        &json!({"module":module,"state":state,"launcher":launcher,"inserted_keys":applied,"pending_keys":owned}),
+    )?;
+    crate::install::replace_if_changed(
+        &lease,
+        &app.join("keys.json"),
+        &render_keys(&original_keys(app)?, &keys)?,
+        Some(0o600),
+    )?;
     installed_runtime::retirement::atomic_json(
         &record_file,
         &json!({"module":module,"state":state,"launcher":launcher,"inserted_keys":owned}),
     )?;
+    directory(&module)?;
     for (name, text) in files {
         crate::install::replace_if_changed(&lease, &module.join(name), &text, Some(0o600))?;
     }
@@ -196,15 +295,6 @@ fn install_files(
         &lease,
         &module.join("config.json"),
         &format!("{}\n", json!({"namedrop":launcher})),
-        Some(0o600),
-    )?;
-    crate::install::replace_if_changed(
-        &lease,
-        &app.join("keys.json"),
-        &format!(
-            "{}\n",
-            serde_json::to_string_pretty(&keys).map_err(|e| e.to_string())?
-        ),
         Some(0o600),
     )?;
     let shell = crate::install::install_shell_command(&lease, home, launcher, state)?;
@@ -245,9 +335,14 @@ fn uninstall(
     if record["module"] != json!(module) {
         return Err("HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop.".into());
     }
+    let shared = installed_runtime::packages::checked_hosts(home, state)?.rex;
     let mut keys = read_json(&app.join("keys.json"))?;
+    let before = keys.clone();
     if let Some(global) = keys.get_mut("global").and_then(Value::as_object_mut) {
-        for (key, action) in record["inserted_keys"].as_object().into_iter().flatten() {
+        for (key, action) in ["inserted_keys", "pending_keys"]
+            .iter()
+            .flat_map(|field| record[field].as_object().into_iter().flatten())
+        {
             if global.get(key) == Some(action) {
                 global.remove(key);
             }
@@ -255,17 +350,17 @@ fn uninstall(
     }
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
     lease.require_write()?;
-    crate::install::replace_if_changed(
-        &lease,
-        &app.join("keys.json"),
-        &format!("{}\n", keys),
-        Some(0o600),
-    )?;
+    if keys != before {
+        crate::install::replace_if_changed(
+            &lease,
+            &app.join("keys.json"),
+            &render_keys(&original_keys(app)?, &keys)?,
+            Some(0o600),
+        )?;
+    }
     if fs::symlink_metadata(&module).is_ok_and(|m| m.is_dir()) {
         fs::remove_dir_all(&module).map_err(|e| e.to_string())?;
     }
-    // Rex on the same machine continues using these shared agent packages.
-    let shared = crate::locator::rex_registration(home).exists();
     let record_owner =
         crate::locator::read_install_record(&directories.agent_config().install_record(home));
     let remove_packages = !shared
@@ -276,7 +371,26 @@ fn uninstall(
     if remove_packages {
         crate::install::remove_all(&lease, home, state, directories.agent_config())?;
     }
-    fs::remove_file(path).map_err(|e| e.to_string())?;
+    installed_runtime::packages::remove_host_record(&path, &record, || {
+        if installed_runtime::packages::hosts(home, state).rex
+            && installed_runtime::standalone(state)?
+            && record_owner
+                .as_deref()
+                .is_none_or(|r| installed_runtime::packages::same(r, state))
+        {
+            for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+                crate::install::install_integration_package_with_config(
+                    &lease,
+                    home,
+                    agent,
+                    &state.join("runtime/namedrop"),
+                    state,
+                    directories.agent_config(),
+                )?;
+            }
+        }
+        Ok(())
+    })?;
     Ok(json!({"removed":true,"state_preserved":true,"packages_removed":remove_packages}))
 }
 
@@ -295,7 +409,11 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&app).unwrap();
         fs::create_dir_all(home.join(".config/namedrop")).unwrap();
-        fs::write(home.join(".config/namedrop/rex.json"), "{\"keep\":true}\n").unwrap();
+        fs::write(
+            home.join(".config/namedrop/rex.json"),
+            json!({"state":state}).to_string(),
+        )
+        .unwrap();
         fs::write(source.join("main.js"), "export default class Namedrop {}\n").unwrap();
         fs::write(source.join("mod.json"), "{\"place\":\"none\"}\n").unwrap();
         fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
@@ -337,11 +455,11 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(state.join("runtime/host")).unwrap(),
-            "hc\n"
+            "rex\n"
         );
         assert_eq!(
             fs::read_to_string(home.join(".config/namedrop/rex.json")).unwrap(),
-            "{\"keep\":true}\n"
+            json!({"state":state}).to_string()
         );
         let mut keys = read_json(&app.join("keys.json")).unwrap();
         keys["global"]["alt-shift-m"] = json!("person.changed");
@@ -360,6 +478,17 @@ mod tests {
             uninstall(&home, &state, &app, &dirs).unwrap()["removed"],
             false
         );
+        install_files(&home, &state, &app, &launcher, &source, &dirs).unwrap();
+        fs::write(
+            crate::locator::rex_registration(&home),
+            json!({"state":"/another/rex/state"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            uninstall(&home, &state, &app, &dirs).unwrap()["packages_removed"],
+            true
+        );
+        assert!(!home.join(".agents/skills/namedrop/SKILL.md").exists());
         fs::remove_file(home.join(".config/namedrop/rex.json")).unwrap();
         install_files(&home, &state, &app, &launcher, &source, &dirs).unwrap();
         assert_eq!(
@@ -383,6 +512,106 @@ mod tests {
         }
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn deleted_keys_stay_deleted_and_personal_order_survives() {
+        let mut keys: Value = serde_json::from_str(
+            r#"{"terminal":{"z":"last","a":"first"},"global":{"z":"personal.z","a":"personal.a"}}"#,
+        )
+        .unwrap();
+        let (owned, _) = merge_keys(&mut keys, &json!({})).unwrap();
+        keys["global"]
+            .as_object_mut()
+            .unwrap()
+            .remove("alt-shift-i");
+        let (owned_again, report) = merge_keys(&mut keys, &owned).unwrap();
+        assert!(keys["global"].get("alt-shift-i").is_none());
+        assert_eq!(owned_again, owned);
+        assert_eq!(report[0]["status"], "unmapped");
+        let original =
+            r#"{"terminal":{"z":"last","a":"first"},"global":{"z":"personal.z","a":"personal.a"}}"#;
+        let rendered = render_keys(original, &keys).unwrap();
+        assert!(rendered.find("terminal").unwrap() < rendered.find("global").unwrap());
+        assert!(rendered.contains(r#"{"z":"last","a":"first"}"#));
+        assert!(rendered.find("personal.z").unwrap() < rendered.find("personal.a").unwrap());
+    }
+
+    #[test]
+    fn failed_keys_write_or_mod_copy_retries_without_losing_defaults() {
+        for failure in ["keys", "mod"] {
+            let root =
+                std::env::temp_dir().join(format!("nd-hc-retry-{}-{failure}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let home = root.join("home");
+            let state = root.join("state");
+            let app = root.join("app");
+            let module = app.join("mods/namedrop");
+            let source = state.join("runtime/herdr-app/namedrop");
+            fs::create_dir_all(&source).unwrap();
+            fs::create_dir_all(&module).unwrap();
+            fs::write(source.join("main.js"), "main").unwrap();
+            fs::write(source.join("mod.json"), "{}").unwrap();
+            fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
+            let launcher = state.join("runtime/namedrop");
+            crate::executable::write_executable(&launcher, "#!/bin/sh\n");
+            installed_runtime::retirement::atomic_json(
+                &record_path(&home),
+                &json!({"module":module,"state":state}),
+            )
+            .unwrap();
+            let blocked = if failure == "keys" { &app } else { &module };
+            fs::set_permissions(blocked, fs::Permissions::from_mode(0o500)).unwrap();
+            let dirs = InheritedDirectories::default();
+            let failed = install_files(&home, &state, &app, &launcher, &source, &dirs);
+            fs::set_permissions(blocked, fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(failed.is_err());
+            if failure == "keys" {
+                let pending = read_json(&record_path(&home)).unwrap();
+                assert!(pending["inserted_keys"].get("alt-shift-i").is_none());
+                assert_eq!(pending["pending_keys"]["alt-shift-i"], "namedrop.name");
+            }
+            assert_eq!(
+                read_json(&record_path(&home)).unwrap()["module"],
+                json!(module)
+            );
+            install_files(&home, &state, &app, &launcher, &source, &dirs).unwrap();
+            assert_eq!(fs::read_to_string(module.join("main.js")).unwrap(), "main");
+            assert_eq!(
+                read_json(&app.join("keys.json")).unwrap()["global"]["alt-shift-i"],
+                "namedrop.name"
+            );
+            assert!(record_path(&home).is_file());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn removal_leaves_untouched_keys_bytes_and_missing_app_home_alone() {
+        let root = std::env::temp_dir().join(format!("nd-hc-remove-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let state = root.join("state");
+        let app = root.join("app");
+        fs::create_dir_all(state.join("runtime")).unwrap();
+        fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
+        fs::create_dir_all(&app).unwrap();
+        let original = "{ \"global\": {\"z\":\"keep\", \"a\":\"also.keep\"} }\n";
+        fs::write(app.join("keys.json"), original).unwrap();
+        for missing in [false, true] {
+            if missing {
+                fs::remove_dir_all(&app).unwrap();
+            }
+            installed_runtime::retirement::atomic_json(&record_path(&home), &json!({"state":state,"module":app.join("mods/namedrop"),"inserted_keys":{"alt-shift-i":"namedrop.name"}})).unwrap();
+            let result = uninstall(&home, &state, &app, &InheritedDirectories::default()).unwrap();
+            assert_eq!(result["removed"], true);
+            if missing {
+                assert!(!app.exists());
+            } else {
+                assert_eq!(fs::read_to_string(app.join("keys.json")).unwrap(), original);
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn hc_app_home_precedence_and_absolute_paths() {
         let home = Path::new("/home/person");

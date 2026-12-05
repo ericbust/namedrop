@@ -424,18 +424,37 @@ fn main() -> ExitCode {
             } else {
                 namedrop::rex_ui::confirm_remove(&input)?;
             }
-            let _gate = if namedrop::runtime_standalone(state)? {
-                namedrop::runtime_begin_removal(state)?;
-                None
-            } else {
-                namedrop::runtime_removal_guard(state, None)?
-            };
             let directories = namedrop::InheritedDirectories::from_environment();
-            if hc_remove {
-                namedrop::hc_ui::run_install(state, &directories, inherited, true, input)
+            let home = directories
+                .home()
+                .ok_or("Namedrop removal needs an absolute HOME")?;
+            let removal = namedrop::runtime_begin_removal(
+                state,
+                home,
+                if hc_remove {
+                    namedrop::RemovedHost::Hc
+                } else {
+                    namedrop::RemovedHost::Rex
+                },
+            )?;
+            let report = if hc_remove {
+                namedrop::hc_ui::run_install(state, &directories, inherited, true, input)?
             } else {
-                namedrop::rex_ui::remove(state, &directories, inherited)
+                namedrop::rex_ui::remove(state, &directories, inherited)?
+            };
+            let retired = if report["removed"] == true {
+                removal.finish()?
+            } else {
+                matches!(
+                    namedrop::retirement(state)?,
+                    Some(namedrop::Retirement::Removed { .. })
+                )
+            };
+            drop(removal);
+            if retired {
+                namedrop::runtime_stop_removed_helpers(state)?;
             }
+            Ok(report)
         })();
         if result.is_err()
             && let Some(state) = selected_state.as_deref()

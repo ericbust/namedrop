@@ -502,27 +502,81 @@ class Installer(unittest.TestCase):
         self.refused(f"Namedrop cannot read the owner of this Namedrop state in {state / 'runtime/owner'}: "
                      'it is not a readable file.')
 
-    def test_a_standalone_host_that_cannot_be_read_is_named(self):
+    def test_stale_host_metadata_is_ignored(self):
         state = self.root / 'selected state'
         runtime = state / 'runtime'
         runtime.mkdir(parents=True)
         (runtime / 'owner').write_text('standalone\n')
         self.env['NAMEDROP_STATE_DIR'] = str(state)
         host = runtime / 'host'
-        message = (f'Namedrop cannot read the host of this Namedrop state in {host}: '
-                   'it is not a readable file. Inspect that file, then run sh scripts/install.sh again.')
-        host.mkdir()
-        self.refused(message)
-        host.rmdir()
-        host.write_bytes(b'\xffrex')
-        before = self.snapshot(self.root)
-        result = self.run_install(answer='n\n')
-        self.ok(result)
-        self.assertIn('Namedrop Rex install:', result.stdout)
-        self.unchanged(before)
-        host.unlink()
-        host.symlink_to(runtime / 'owner')
-        self.refused(f'Runtime file has an unexpected type: {host}')
+        for kind in ('directory', 'corrupt', 'hc', 'symlink'):
+            if kind == 'directory':
+                host.mkdir()
+            elif kind == 'symlink':
+                host.symlink_to(runtime / 'owner')
+            else:
+                host.write_bytes(b'\xffrex' if kind == 'corrupt' else b'hc')
+            before = self.snapshot(self.root)
+            self.assertIn('Namedrop Rex install:', self.ok(self.run_install(answer='n\n')))
+            self.unchanged(before)
+            if host.is_dir():
+                host.rmdir()
+            else:
+                host.unlink()
+
+    def test_both_available_prefer_rex_without_consuming_confirmation(self):
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        output = self.ok(self.run_install(answer='y\n'))
+        self.assertIn('Namedrop is installed for Rex.', output)
+        self.assertNotIn('Host:', output)
+        self.assertEqual(output.count('[y/N]'), 1)
+
+    def test_dual_host_repair_uses_one_confirmation_and_same_state(self):
+        self.ok(self.run_install('--yes'))
+        records = self.home / '.config/namedrop'
+        state = (records / 'state-directory').read_text().strip()
+        (records / 'hc.json').write_text(json.dumps(dict(state=state)))
+        script = self.checkout / 'scripts/hc_install.py'
+        script.write_text("import os\ndef main(root, yes):\n"
+                          "    assert yes is True\n"
+                          "    print('HC repair ' + os.environ['NAMEDROP_STATE_DIR'])\n"
+                          "    return 0\n")
+        output = self.ok(self.run_install(answer='y\n'))
+        self.assertIn('Namedrop is installed for Rex.', output)
+        self.assertIn('HC repair ' + state, output)
+        self.assertEqual(output.count('[y/N]'), 1)
+        self.assertIn('will also be repaired', output)
+        output = self.ok(self.run_install('--host', 'rex', answer='y\n'))
+        self.assertNotIn('HC repair', output)
+        self.assertTrue((records / 'hc.json').is_file())
+
+    def test_rex_bin_dir_precedes_available_app_and_missing_hosts_are_explicit(self):
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        rex_bin = self.root / 'rex bin'
+        rex_bin.mkdir()
+        (self.tools / 'rex').rename(rex_bin / 'rex')
+        self.env['REX_BIN_DIR'] = str(rex_bin)
+        self.assertIn('Namedrop Rex install:', self.ok(self.run_install(answer='n\n')))
+        del self.env['REX_BIN_DIR']
+        (self.tools / 'herdr-app').unlink()
+        result = self.run_install('--yes')
+        self.assertEqual(result.returncode, 69)
+        self.assertIn('--host rex', result.stderr)
+        self.assertIn('--host hc', result.stderr)
+
+    def test_existing_host_records_select_only_matching_state(self):
+        state = self.record()
+        records = self.home / '.config/namedrop'
+        (records / 'hc.json').write_text(json.dumps(dict(state=str(state))))
+        script = self.checkout / 'scripts/hc_install.py'
+        script.write_text("import sys; print('HC repair', sys.argv[2])\n")
+        self.assertIn('HC repair yes', self.ok(self.run_install('--yes')))
+        (records / 'rex.json').write_text(json.dumps(dict(state=str(state))))
+        output = self.ok(self.run_install(answer='n\n'))
+        self.assertIn('Namedrop Rex install:', output)
+        self.assertNotIn('HC repair', output)
+        (records / 'hc.json').write_text(json.dumps(dict(state=str(state / 'other'))))
+        self.assertNotIn('HC repair', self.ok(self.run_install(answer='n\n')))
 
     def test_herdr_adoption_publishes_nothing(self):
         state = self.record('herdr')

@@ -10,8 +10,81 @@ import sys
 from update import require, rex_session_panes, rex_server_check, preflight_panes, safe
 
 
+def selected_state():
+    home = Path(os.environ.get('HOME', ''))
+    try:
+        record = (home / '.config/namedrop/state-directory').read_text()
+        state = Path(record[:-1] if record.endswith('\n') else record)
+        launcher = state / 'runtime/namedrop'
+        if state.is_absolute() and not launcher.is_symlink() and launcher.is_file() and os.access(launcher, os.X_OK):
+            return state
+    except (OSError, ValueError):
+        pass
+    return Path(os.environ.get('NAMEDROP_STATE_DIR') or
+                str(Path(os.environ.get('XDG_STATE_HOME') or str(home / '.local/state')) / 'namedrop'))
+
+
+def installed_hosts(state):
+    hosts = []
+    for host in ('rex', 'hc'):
+        try:
+            record = json.loads((Path(os.environ.get('HOME', '')) / '.config/namedrop' / (host + '.json')).read_text())
+            if record.get('state') == str(state):
+                hosts.append(host)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return hosts
+
+
+def hc_socket():
+    for name in ('HC_TERMINAL_SOCKET', 'HC_SOCKET'):
+        if os.environ.get(name):
+            return os.environ[name]
+    home = Path(os.environ['HOME'])
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or str(home / '.config')) / 'herdr-core/config.toml'
+    try:
+        text = config.read_text()
+    except FileNotFoundError:
+        text = None
+    if text is not None:
+        try:
+            import tomllib
+        except ImportError:
+            # Older system Pythons can read the core's single-line socket setting.
+            value = None
+            for line in text.splitlines():
+                if line.lstrip().startswith('['):
+                    break
+                match = re.match(r"^\s*(?:socket|\"socket\"|'socket')\s*=\s*(.*)$", line)
+                if match:
+                    require(value is None, 'Duplicate herdr-core socket setting')
+                    literal = match[1]
+                    if literal.startswith("'"):
+                        end = literal.find("'", 1)
+                        require(end > 0 and (not literal[end + 1:].strip() or literal[end + 1:].lstrip().startswith('#')),
+                                'Invalid herdr-core socket setting')
+                        value = literal[1:end]
+                    else:
+                        value, end = json.JSONDecoder().raw_decode(literal)
+                        require(not literal[end:].strip() or literal[end:].lstrip().startswith('#'),
+                                'Invalid herdr-core socket setting')
+        else:
+            value = tomllib.loads(text).get('socket')
+        if isinstance(value, str) and value:
+            return value
+    session = os.environ.get('HC_SESSION') or 'default'
+    require(session not in ('.', '..') and '/' not in session and '\\' not in session, 'Invalid HC_SESSION')
+    if os.environ.get('XDG_RUNTIME_DIR'):
+        return str(Path(os.environ['XDG_RUNTIME_DIR']) / 'herdr-core' / (session + '.sock'))
+    if sys.platform == 'linux':
+        runtime = Path('/run/user') / str(os.geteuid())
+        if runtime.is_dir():
+            return str(runtime / 'herdr-core' / (session + '.sock'))
+    state = Path(os.environ.get('XDG_STATE_HOME') or str(home / '.local/state'))
+    return str(state / 'herdr-core' / session / (session + '.sock'))
+
+
 class Install:
-    host = 'rex'
     def __init__(self, root, state, executable):
         self.root, self.state, self.executable = root, state, executable
 
@@ -21,23 +94,11 @@ class Install:
         require(not owner.is_symlink(), f'Runtime file has an unexpected type: {owner}')
         value = owner.read_text().strip() if owner.exists() else 'herdr' if (runtime / 'current').exists() else None
         require(value in (None, 'herdr', 'standalone'), f'Invalid Namedrop runtime owner in {self.state}')
-        if value == 'standalone':
-            host = runtime / 'host'
-            require(not host.is_symlink(), f'Runtime file has an unexpected type: {host}')
-            if host.exists():
-                try:
-                    value = host.read_text().strip()
-                except UnicodeDecodeError:
-                    value = 'rex'
-                value = 'hc' if value == 'hc' else 'rex'
         require(value != 'herdr', "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "
                 f'{self.state}. Run Activate Namedrop in Herdr to update them.')
 
-        require(value != 'hc', "ND-INSTALL-002: Namedrop's shared agent packages belong to the Herdr app install in "
-                f'{self.state}. Use that install to update them.')
-
     def survey(self):
-        panes, stopped, unchecked = rex_session_panes(all_endpoints=True)
+        panes, stopped, unchecked = rex_session_panes(all_endpoints=True, check_endpoint=HcInstall.socket_check)
         endpoints = {p['_socket'] for p in panes if p['_socket'].startswith('rex:')}
         record = Path(os.environ['HOME']) / '.config/namedrop/rex.json'
         if record.exists():
@@ -186,7 +247,6 @@ def public(origin):
 
 class HcInstall(Install):
     """App files use their own policy; publication and agent packages stay shared."""
-    host = 'hc'
 
     def check_owner(self):
         runtime = self.state / 'runtime'
@@ -203,9 +263,42 @@ class HcInstall(Install):
 
     @staticmethod
     def socket_check(endpoint):
-        if endpoint.startswith('hc:/'):
-            return rex_server_check('rex:' + endpoint.removeprefix('hc:'))
-        return rex_server_check(endpoint)
+        if not endpoint.startswith('hc:'):
+            return rex_server_check(endpoint)
+        import socket
+        import time
+        try:
+            path = endpoint[3:] if endpoint.startswith('hc:/') else hc_socket()
+            if not os.path.isabs(path):
+                return 'not a Unix socket path'
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(2)
+                probe.connect(path)
+                probe.sendall(b'{"jsonrpc":"2.0","id":1,"method":"server.status","params":{}}\n')
+                response = b''
+                deadline = time.monotonic() + 2
+                while b'\n' not in response:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return 'Herdr app status timed out'
+                    probe.settimeout(remaining)
+                    chunk = probe.recv(4096)
+                    if not chunk:
+                        return 'Herdr app closed its status connection'
+                    response += chunk
+                    if len(response) > 65536:
+                        return 'Herdr app status exceeds size limit'
+                status = json.loads(response.split(b'\n', 1)[0])
+                core = status['result']['core']['id']
+                if status.get('jsonrpc') != '2.0' or status.get('id') != 1 or not isinstance(core, str) or not core:
+                    return 'Invalid Herdr app status'
+                if not endpoint.startswith('hc:/') and endpoint != 'hc:' + core:
+                    return 'Herdr app core identity changed'
+                return None
+        except (ConnectionRefusedError, FileNotFoundError):
+            return 'stopped'
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            return str(error) or type(error).__name__
 
     def session_panes(self):
         panes, stopped, unchecked = self.survey()
@@ -231,24 +324,6 @@ class HcInstall(Install):
             require(not destination.is_symlink(), f'Unexpected mod asset: {destination}')
             if not destination.exists() or destination.read_bytes() != entry.read_bytes():
                 shutil.copyfile(entry, destination)
-
-    def remember_host(self):
-        path = self.state / 'runtime/host'
-        require(not path.is_symlink() and (not path.exists() or path.is_file()), f'Unexpected runtime host: {path}')
-        try:
-            self.previous_host = path.read_text() if path.exists() else None
-        except UnicodeDecodeError:
-            self.previous_host = 'rex\n'
-
-    def restore_host(self, previous):
-        from runtime import write_owned
-        runtime = self.state / 'runtime'
-        if previous is not None and (runtime / 'current').readlink() == previous:
-            path = runtime / 'host'
-            if self.previous_host is None:
-                path.unlink(missing_ok=True)
-            else:
-                write_owned(path, self.previous_host, 0o600)
 
     def verify(self, payload):
         data = payload.get('data', {})

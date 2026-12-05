@@ -224,6 +224,10 @@ pub fn install(
     if let Some(edit) = &edit {
         edit.keep_only_its_backup();
     }
+    if installed_runtime::packages::hosts(home, state).hc {
+        let lease = installed_runtime::package_guard(Some(home), state, Writer::Activation)?;
+        install_packages(&lease, home, state, &launcher, directories.agent_config())?;
+    }
     let report = rpc(&endpoint, "client.keymap", Some(&record))?;
     if !matches!(line, Line::Printed | Line::Removed) && report["confirmed"] != true {
         return Err(format!("Namedrop's module is not confirmed: {report}"));
@@ -520,9 +524,6 @@ fn restore(
             Writer::Command
         },
     )?;
-    if removing && installed_runtime::standalone(state)? {
-        removal_marker(state)?;
-    }
     let message = if fs::symlink_metadata(&edit.path).is_ok_and(|m| m.is_file())
         && fs::read(&edit.path).ok().as_ref() == Some(&edit.after)
     {
@@ -554,27 +555,6 @@ fn restore(
     Ok(message)
 }
 
-fn removal_marker(state: &Path) -> Result<(), String> {
-    match installed_runtime::retirement(state)? {
-        Some(installed_runtime::Retirement::Removed { .. }) => Ok(()),
-        Some(marker) => Err(marker.message()),
-        None => Err("Namedrop was installed again. Removal stopped.".into()),
-    }
-}
-
-/// What a standalone removal returns once its `removed` marker is gone or
-/// replaced, or `None` while the marker stands.
-fn stopped(state: &Path) -> Option<Result<Value, String>> {
-    match installed_runtime::retirement(state) {
-        Err(error) => Some(Err(error)),
-        Ok(None) => Some(Ok(
-            json!({"removed":false,"message":"Namedrop was installed again. Removal stopped."}),
-        )),
-        Ok(Some(installed_runtime::Retirement::Removed { .. })) => None,
-        Ok(Some(marker)) => Some(Err(marker.message())),
-    }
-}
-
 pub fn remove(
     state: &Path,
     directories: &InheritedDirectories,
@@ -584,9 +564,19 @@ pub fn remove(
         .home()
         .ok_or("Namedrop removal needs an absolute HOME")?;
     let standalone = installed_runtime::standalone(state)?;
-    // A removal that a reinstall already stopped asks Rex nothing.
-    if standalone && let Some(stopped) = stopped(state) {
-        return stopped;
+    let hosts = if standalone {
+        installed_runtime::packages::checked_hosts(home, state)?
+    } else {
+        Default::default()
+    };
+    if standalone
+        && registration(home)?.is_some_and(|record| {
+            record["state"].as_str().is_some_and(|registered| {
+                !installed_runtime::packages::same(Path::new(registered), state)
+            })
+        })
+    {
+        return Ok(json!({"removed":false,"state_preserved":true}));
     }
     // Rex's verdict on the file before the edit, so an error that was already
     // there is not taken for one the edit made. Read with no lease held.
@@ -601,11 +591,9 @@ pub fn remove(
         crate::mux::rex::config_errors(&reload).then_some(reload)
     });
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
-    if standalone && let Some(stopped) = stopped(state) {
-        return stopped;
-    }
     let record_owner = crate::locator::read_install_record(&crate::locator::install_record(home));
     let remove_packages = standalone
+        && !hosts.hc
         && record_owner
             .as_deref()
             .is_none_or(|r| installed_runtime::packages::same(r, state));
@@ -650,9 +638,6 @@ pub fn remove(
         edit.keep_only_its_backup();
     }
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
-    if standalone && let Some(stopped) = stopped(state) {
-        return stopped;
-    }
     let owner = crate::locator::read_install_record(&crate::locator::install_record(home));
     let remove_packages = remove_packages
         && owner
@@ -669,9 +654,24 @@ pub fn remove(
         {
             fs::remove_file(module).map_err(|e| e.to_string())?;
         }
-        fs::remove_file(crate::locator::rex_registration(home)).map_err(|e| e.to_string())?;
+        installed_runtime::packages::remove_host_record(
+            &crate::locator::rex_registration(home),
+            &record,
+            || {
+                if !remove_packages && hosts.hc {
+                    install_packages(
+                        &lease,
+                        home,
+                        state,
+                        &state.join("runtime/namedrop"),
+                        directories.agent_config(),
+                    )?;
+                }
+                Ok(())
+            },
+        )?;
     }
-    let mut report = json!({"removed":true,"state_preserved":true,"packages_removed":remove_packages,"message":if remove_packages {"Namedrop was removed from Rex. Its state directory was preserved."} else {"Removed only the Rex configuration. The shared packages and install record belong to another owner."}});
+    let mut report = json!({"removed":true,"state_preserved":true,"packages_removed":remove_packages,"message":if remove_packages {"Namedrop was removed from Rex. Its state directory was preserved."} else if hosts.hc {"Removed only the Rex configuration. Namedrop remains installed for the Herdr app."} else {"Removed only the Rex configuration. The shared packages and install record belong to another owner."}});
     if let Some(diagnostic) = failed_before {
         report["config_error"] = json!(format!(
             "Rex's configuration failed before Namedrop removed its line, so that error is not Namedrop's: {diagnostic}"

@@ -30,17 +30,24 @@ if ! python3 -B -I -c 'import sys' >/dev/null 2>&1; then
   printf '%s\n' 'Namedrop needs Python 3. On macOS, install the Command Line Tools with xcode-select --install, then run sh scripts/install.sh again.' >&2
   exit 69
 fi
+if ! command -v rex >/dev/null 2>&1 && [ -n "${REX_BIN_DIR:-}" ] && [ -f "$REX_BIN_DIR/rex" ] && [ -x "$REX_BIN_DIR/rex" ]; then
+  PATH="$REX_BIN_DIR:$PATH"
+  export PATH
+fi
 if [ "$host" = auto ]; then
-  host=rex
-  if command -v herdr-app >/dev/null 2>&1; then
-    if command -v rex >/dev/null 2>&1; then
-      if [ "$yes" != yes ]; then
-        printf '%s' 'Host: Rex [1] or Herdr app (beta) [2]? [1] '
-        read -r choice || choice=1
-        [ "$choice" != 2 ] || host=hc
-      fi
+  host=$(python3 -B -I - "$namedrop_root" <<'SELECT'
+import sys
+sys.path.insert(0, sys.argv[1] + '/scripts')
+from runtime_install import installed_hosts, selected_state
+print(' '.join(installed_hosts(selected_state())))
+SELECT
+)
+  if [ -z "$host" ]; then
+    if command -v rex >/dev/null 2>&1; then host=rex
+    elif command -v herdr-app >/dev/null 2>&1; then host=hc
     else
-      host=hc
+      printf '%s\n' 'No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.' >&2
+      exit 69
     fi
   fi
 fi
@@ -48,17 +55,12 @@ if [ "$host" = hc ]; then
   exec python3 -B -I "$namedrop_root/scripts/hc_install.py" "$namedrop_root" "$yes"
 fi
 if ! command -v rex >/dev/null 2>&1; then
-  if [ -n "${REX_BIN_DIR:-}" ] && [ -f "$REX_BIN_DIR/rex" ] && [ -x "$REX_BIN_DIR/rex" ]; then
-    PATH="$REX_BIN_DIR:$PATH"
-    export PATH
-  else
-    printf '%s\n' 'Namedrop needs Rex. Put rex on PATH, or set REX_BIN_DIR to the directory containing rex, then run sh scripts/install.sh again.' >&2
-    exit 69
-  fi
+  printf '%s\n' 'Namedrop needs Rex. Put rex on PATH, or set REX_BIN_DIR to the directory containing rex, then run sh scripts/install.sh again.' >&2
+  exit 69
 fi
 # The answer is read from fd 3. A closed stdin answers no.
 if (exec 9<&0) 2>/dev/null; then exec 3<&0; else exec 3</dev/null; fi
-python3 -B -I - "$namedrop_root" "$yes" <<'PY'
+python3 -B -I - "$namedrop_root" "$yes" "$host" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -82,18 +84,6 @@ def owner(state, which='this Namedrop state'):
         raise ValueError(f'Namedrop cannot read the owner of {which} in {path}: it is not a readable file. '
                          'Inspect that file, then run sh scripts/install.sh again.') from None
     require(value in (None, 'standalone', 'herdr'), f'Invalid Namedrop runtime owner in {state}')
-    if value == 'standalone':
-        host = runtime / 'host'
-        require(not host.is_symlink(), f'Runtime file has an unexpected type: {host}')
-        if host.exists():
-            try:
-                value = host.read_text().strip()
-            except UnicodeDecodeError:
-                value = 'rex'
-            except OSError:
-                raise ValueError(f'Namedrop cannot read the host of {which} in {host}: it is not a readable file. '
-                                 'Inspect that file, then run sh scripts/install.sh again.') from None
-            value = 'hc' if value == 'hc' else 'rex'
     return value
 
 
@@ -193,8 +183,6 @@ try:
         require(reason != 'herdr_handoff', 'Namedrop is moving to Herdr. Run Activate Namedrop in Herdr again.')
         require(reason == 'removed', f'Invalid Namedrop retirement marker in {state}')
     selected_owner = owner(state)
-    require(selected_owner != 'hc', "ND-INSTALL-002: Namedrop's shared agent packages belong to the Herdr app install in "
-            f'{state}. Use that install to update them.')
     require(recorded or selected_owner != 'herdr',
             "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "
             f'{state}. Run Activate Namedrop in Herdr to update them.')
@@ -247,6 +235,8 @@ try:
     show_targets(plan['targets'])
     if decision == 'adopt':
         print("Herdr keeps its runtime and updates it. This archive publishes no runtime.")
+    if 'hc' in sys.argv[3].split():
+        print('Existing Herdr app support in this state directory will also be repaired.')
     if yes != 'yes':
         print('Install Namedrop for Rex? [y/N] ', end='', flush=True)
         with os.fdopen(3) as answer:
@@ -309,6 +299,11 @@ try:
             for step in steps or []:
                 print(f'    {step}')
     print('In the Rex palette, run Activate Namedrop, then Name this pane. Start new agent sessions.')
+    if 'hc' in sys.argv[3].split():
+        sys.path.insert(0, str(root / 'scripts'))
+        from hc_install import main as install_app
+        os.environ['NAMEDROP_STATE_DIR'] = str(state)
+        sys.exit(install_app(root, True))
 except KeyboardInterrupt:
     print('\nNamedrop Rex installation interrupted. Run sh scripts/install.sh again to finish it.' if started
           else '\nInstallation cancelled; no files changed.', file=sys.stderr)

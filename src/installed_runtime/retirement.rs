@@ -17,7 +17,17 @@ pub enum Retirement {
     Removed {
         successor: Option<PathBuf>,
         at: String,
+        #[serde(default)]
+        host: RemovedHost,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovedHost {
+    #[default]
+    Rex,
+    Hc,
 }
 
 impl Retirement {
@@ -27,10 +37,10 @@ impl Retirement {
                 "ND-INSTALL-001: Namedrop on Rex moved to Herdr's install in {}. In each Rex session, run Activate Namedrop again and name the panes again. Restart an agent there that shows Hook failed or does not answer a mention.",
                 successor.display()
             ),
-            Self::Removed { .. } => {
-                "Namedrop was removed from Rex. Run sh scripts/install.sh to install it again."
-                    .into()
-            }
+            Self::Removed { host, .. } => match host {
+                RemovedHost::Rex => "Namedrop was removed from Rex. Run sh scripts/install.sh --host rex, then namedrop install --input-json '{\"confirmed\":true}' to install it again.".into(),
+                RemovedHost::Hc => "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc, then namedrop hc install --input-json '{\"confirmed\":true}' to install it again.".into(),
+            },
         }
     }
     pub(crate) fn hands_to(&self, state: &Path) -> bool {
@@ -139,11 +149,22 @@ pub(crate) fn exclusive(state: &Path, wait: Duration, operation: &str) -> Result
                 std::thread::sleep(Duration::from_millis(20))
             }
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(match super::packages::owner(state).ok().flatten() {
-                    Some(super::packages::Owner::Hc) => format!(
+                let hosts = if standalone(state).unwrap_or(false) {
+                    std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .map(|home| super::packages::hosts(&home, state))
+                        .unwrap_or_default()
+                } else {
+                    Default::default()
+                };
+                return Err(match (hosts.rex, hosts.hc) {
+                    (false, true) => format!(
                         "Namedrop on the Herdr app is busy. Close any Namedrop screen that is open in the Herdr app, such as the tour, then run {operation} again."
                     ),
-                    Some(super::packages::Owner::Herdr | super::packages::Owner::Rex) | None => {
+                    (true, true) => format!(
+                        "Namedrop on Rex or the Herdr app is busy. Close any Namedrop screen that is open in Rex or the Herdr app, such as the tour, then run {operation} again."
+                    ),
+                    (false, false) | (true, false) => {
                         format!(
                             "Namedrop on Rex is busy. Close any Namedrop screen that is open in Rex, such as the tour, then run {operation} again."
                         )
@@ -159,24 +180,140 @@ pub fn standalone(state: &Path) -> Result<bool, String> {
     Ok(super::packages::owner(state)?.is_some_and(super::packages::Owner::standalone))
 }
 
-pub fn begin_removal(state: &Path) -> Result<(), String> {
-    let exclusive = exclusive(state, Duration::from_secs(60), "namedrop install --remove")?;
-    check(state, true)?;
-    if retirement(state)?.is_none() {
-        write(
-            state,
-            &Retirement::Removed {
-                successor: None,
-                at: utc_now(),
-            },
-        )?;
+/// The command gate and original registration make a failed final retirement
+/// retryable even after the host's files and packages have been removed.
+#[derive(Debug)]
+pub struct Removal {
+    _gate: Option<fs::File>,
+    state: PathBuf,
+    home: PathBuf,
+    host: RemovedHost,
+    record: Option<serde_json::Value>,
+    pending: Option<PathBuf>,
+}
+
+impl Removal {
+    fn record_path(home: &Path, host: RemovedHost) -> PathBuf {
+        home.join(".config/namedrop").join(match host {
+            RemovedHost::Rex => "rex.json",
+            RemovedHost::Hc => "hc.json",
+        })
     }
-    drop(exclusive);
-    let gate = super::command_guard_allow_removed(state, None)?;
+
+    pub fn finish(&self) -> Result<bool, String> {
+        if !standalone(&self.state)? {
+            return Ok(false);
+        }
+        if !super::packages::checked_hosts(&self.home, &self.state)?.is_empty() {
+            self.clear_pending()?;
+            return Ok(false);
+        }
+        if retirement(&self.state)?.is_none() {
+            let result = write(
+                &self.state,
+                &Retirement::Removed {
+                    successor: None,
+                    at: utc_now(),
+                    host: self.host,
+                },
+            );
+            if let Err(error) = result {
+                if let Some(record) = &self.record {
+                    atomic_json(&Self::record_path(&self.home, self.host), record).map_err(
+                        |restore| {
+                            format!(
+                                "{error}; could not restore the install record for retry: {restore}"
+                            )
+                        },
+                    )?;
+                }
+                return Err(error);
+            }
+        }
+        self.clear_pending()?;
+        Ok(true)
+    }
+
+    fn clear_pending(&self) -> Result<(), String> {
+        if let Some(path) = &self.pending {
+            match fs::remove_file(path) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn begin_removal(state: &Path, home: &Path, host: RemovedHost) -> Result<Removal, String> {
+    let standalone = standalone(state)?;
+    let gate = if standalone {
+        let gate = exclusive(state, Duration::from_secs(60), "namedrop install --remove")?;
+        check(state, true)?;
+        super::packages::checked_hosts(home, state)?;
+        Some(gate)
+    } else {
+        super::command_guard_allow_removed(state, None)?
+    };
+    let mut pending = None;
+    let record = if standalone {
+        let path = Removal::record_path(home, host);
+        let journal = state.join("runtime").join(match host {
+            RemovedHost::Rex => "removing-rex.json",
+            RemovedHost::Hc => "removing-hc.json",
+        });
+        let read = |path: &Path| -> Result<Option<serde_json::Value>, String> {
+            match fs::read(path) {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(|error| error.to_string()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        let mut record = read(&path)?;
+        if record.is_none()
+            && let Some(saved) = read(&journal)?
+        {
+            if !saved["state"]
+                .as_str()
+                .is_some_and(|saved| super::packages::same(Path::new(saved), state))
+            {
+                return Err("The pending removal names another state directory".into());
+            }
+            atomic_json(&path, &saved)?;
+            record = Some(saved);
+        }
+        if let Some(record) = &record
+            && record["state"]
+                .as_str()
+                .is_some_and(|record| super::packages::same(Path::new(record), state))
+        {
+            // This survives a crash after unlinking the registration and before
+            // publishing retirement or finishing the survivor's package refresh.
+            atomic_json(&journal, record)?;
+            pending = Some(journal);
+        }
+        record
+    } else {
+        None
+    };
+    Ok(Removal {
+        _gate: gate,
+        state: state.to_owned(),
+        home: home.to_owned(),
+        host,
+        record,
+        pending,
+    })
+}
+
+pub fn stop_removed_helpers(state: &Path) -> Result<(), String> {
+    let _gate = super::command_guard_allow_removed(state, None)?;
     if matches!(retirement(state)?, Some(Retirement::Removed { .. })) {
         super::helpers::stop(state)?;
     }
-    drop(gate);
     Ok(())
 }
 
@@ -184,12 +321,47 @@ pub fn begin_removal(state: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
+    fn a_crash_after_unlinking_the_last_record_can_finish_retirement() {
+        let root = std::env::temp_dir().join(format!("nd-removal-crash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let state = root.join("state");
+        let home = root.join("home");
+        fs::create_dir_all(state.join("runtime")).unwrap();
+        fs::create_dir_all(home.join(".config/namedrop")).unwrap();
+        fs::write(state.join("runtime/owner"), "standalone").unwrap();
+        for host in [RemovedHost::Rex, RemovedHost::Hc] {
+            let record = Removal::record_path(&home, host);
+            let saved = serde_json::json!({"state":state});
+            atomic_json(&record, &saved).unwrap();
+            let removal = begin_removal(&state, &home, host).unwrap();
+            fs::remove_file(&record).unwrap();
+            drop(removal);
+            let resumed = begin_removal(&state, &home, host).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&fs::read(&record).unwrap()).unwrap(),
+                saved
+            );
+            fs::remove_file(&record).unwrap();
+            assert!(resumed.finish().unwrap());
+            drop(resumed);
+            assert!(
+                matches!(retirement(&state).unwrap(), Some(Retirement::Removed {host:removed, ..}) if removed == host)
+            );
+            assert!(!state.join("runtime/removing-rex.json").exists());
+            assert!(!state.join("runtime/removing-hc.json").exists());
+            fs::remove_file(state.join("runtime/retired.json")).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_retired_state_creates_no_command_lock_and_removed_has_one_exception() {
         let root = std::env::temp_dir().join(format!("nd-u7-retire-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let marker = Retirement::Removed {
             successor: None,
             at: "2026-11-15T00:00:00Z".into(),
+            host: RemovedHost::Rex,
         };
         write(&root, &marker).unwrap();
         assert_eq!(retirement(&root).unwrap(), Some(marker));
@@ -242,11 +414,6 @@ mod tests {
             "Namedrop on Rex is busy. Close any Namedrop screen that is open in Rex, such as the tour, then run Activate Namedrop again."
         );
         fs::write(root.join("runtime/owner"), "standalone").unwrap();
-        fs::write(root.join("runtime/host"), "hc").unwrap();
-        assert_eq!(
-            exclusive(&root, Duration::ZERO, "Activate Namedrop").unwrap_err(),
-            "Namedrop on the Herdr app is busy. Close any Namedrop screen that is open in the Herdr app, such as the tour, then run Activate Namedrop again."
-        );
         for invalid in ["rex", "hc", "invalid"] {
             fs::write(root.join("runtime/owner"), invalid).unwrap();
             assert_eq!(

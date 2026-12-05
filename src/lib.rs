@@ -107,9 +107,10 @@ pub use installed_runtime::{
     running_executable_matches as runtime_running_executable_matches,
 };
 pub use installed_runtime::{
-    Retirement, begin_removal as runtime_begin_removal,
+    Removal as RuntimeRemoval, RemovedHost, Retirement, begin_removal as runtime_begin_removal,
     command_guard_allow_removed as runtime_removal_guard, own_state as runtime_own_state,
     retirement, standalone as runtime_standalone,
+    stop_removed_helpers as runtime_stop_removed_helpers,
 };
 pub use integration::{
     AgentRuntime, AttachedContext, CONTEXT_DELIVERY_OPERATIONS, CatalogExample, CatalogOperation,

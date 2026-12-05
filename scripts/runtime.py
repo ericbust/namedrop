@@ -169,8 +169,7 @@ def gate_holders(path):
 def standalone_owner(runtime):
     """Whether `runtime` belongs to an install outside the Herdr TUI.
 
-    Host metadata is deliberately ignored: corrupt host defaults to Rex,
-    and cannot turn a standalone runtime into a Herdr-owned runtime.
+    Host registration does not change runtime ownership.
     """
     try:
         return (runtime / 'owner').read_text().strip() == 'standalone'
@@ -1163,9 +1162,6 @@ def activate(root, args, *, verify='activate'):
         payload = None
         def restore_install():
             restore(runtime, previous, incoming)
-            if installation and install_host == 'hc' and hasattr(installation, 'previous_host'):
-                with lock(runtime, 'packages.lock'):
-                    installation.restore_host(previous)
         def record_source():
             if installation and current(runtime) == target:
                 with lock(runtime, 'packages.lock'):
@@ -1173,11 +1169,8 @@ def activate(root, args, *, verify='activate'):
         try:
             with lock(runtime, 'packages.lock'):
                 write_owned(runtime / 'owner', 'standalone\n' if installation else 'herdr\n', 0o600)
-                if installation:
-                    if install_host == 'hc':
-                        installation.prepare_mod()
-                        installation.remember_host()
-                    write_owned(runtime / 'host', install_host + '\n', 0o600)
+                if installation and install_host == 'hc':
+                    installation.prepare_mod()
             result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
             if result.returncode == 0:
                 payload = json.loads(result.stdout)

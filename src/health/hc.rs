@@ -311,23 +311,65 @@ fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
 
 fn keys_issue(app: &Path) -> HealthIssue {
     let keys = read_json(&app.join("keys.json"));
-    let conflicts: Vec<_> = DEFAULT_KEYS
+    let bindings: Vec<_> = DEFAULT_KEYS
         .iter()
-        .filter(|(key, action)| keys.as_ref().map_or(true, |v| v["global"][*key] != *action))
-        .map(|(key, action)| json!({"key":key,"action":action}))
+        .map(|(default_key, action)| {
+            let effective_keys: Vec<_> = keys
+                .as_ref()
+                .ok()
+                .and_then(|value| value["global"].as_object())
+                .into_iter()
+                .flatten()
+                .filter(|(_, value)| *value == action)
+                .map(|(key, _)| key.clone())
+                .collect();
+            let effective_action = keys.as_ref().ok()
+                .and_then(|value| value["global"][*default_key].as_str())
+                .filter(|action| !action.is_empty());
+            json!({"key":default_key,"action":action,"effective_action":effective_action,"effective_keys":effective_keys})
+        })
         .collect();
+    let all_mapped = bindings.iter().all(|binding| {
+        binding["effective_action"].is_string()
+            || !binding["effective_keys"].as_array().unwrap().is_empty()
+    });
+    let detail = bindings
+        .iter()
+        .map(|binding| {
+            if let Some(action) = binding["effective_action"].as_str() {
+                return format!("{}: {}", binding["key"].as_str().unwrap(), action);
+            }
+            let mapped = binding["effective_keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{}: {}",
+                binding["action"].as_str().unwrap(),
+                if mapped.is_empty() {
+                    "unmapped"
+                } else {
+                    &mapped
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let mut check = check(
         "ND-HC-005",
-        conflicts.is_empty(),
-        if conflicts.is_empty() {
-            "Namedrop's Herdr app keys are in effect."
+        all_mapped,
+        if all_mapped {
+            "Herdr app keys retain their effective bindings."
         } else {
-            "Namedrop's Herdr app keys have collisions or missing bindings."
+            "Some Herdr app keys are unmapped."
         },
-        "Namedrop preserves keys you already bound.",
+        &detail,
         "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want.",
     );
-    check.diagnostic = json!({"keys":conflicts,"path":app.join("keys.json")});
+    check.diagnostic = json!({"keys":bindings,"path":app.join("keys.json")});
     check
 }
 
@@ -665,7 +707,40 @@ mod tests {
         assert_eq!(issue.severity, HealthSeverity::Info);
         keys["global"][DEFAULT_KEYS[0].0] = json!("person.action");
         fs::write(app.join("keys.json"), keys.to_string()).unwrap();
+        let personal = keys_issue(&app);
+        assert_eq!(personal.severity, HealthSeverity::Info);
+        assert!(personal.explanation.contains("alt-shift-i: person.action"));
+        assert!(
+            personal.diagnostic["keys"][0]["effective_keys"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        keys["global"]
+            .as_object_mut()
+            .unwrap()
+            .remove(DEFAULT_KEYS[0].0);
+        fs::write(app.join("keys.json"), keys.to_string()).unwrap();
         assert_eq!(keys_issue(&app).severity, HealthSeverity::Notice);
+        keys["global"]["ctrl-custom"] = json!("namedrop.name");
+        fs::write(app.join("keys.json"), keys.to_string()).unwrap();
+        let replacement = keys_issue(&app);
+        assert_eq!(replacement.severity, HealthSeverity::Info);
+        assert!(
+            replacement
+                .explanation
+                .contains("namedrop.name: ctrl-custom")
+        );
+        keys["global"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ctrl-custom");
+        fs::write(app.join("keys.json"), keys.to_string()).unwrap();
+        assert!(
+            keys_issue(&app)
+                .explanation
+                .contains("namedrop.name: unmapped")
+        );
         for endpoint in ["/unused/herdr.sock", "rex:/unused/rex.sock"] {
             assert!(
                 crate::diagnose_hc_installation(

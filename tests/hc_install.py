@@ -6,13 +6,14 @@ from pathlib import Path
 import socket
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import runtime
-from runtime_install import HcInstall, Install
+from runtime_install import HcInstall, Install, hc_socket, installed_hosts
 
 spec = importlib.util.spec_from_file_location('check_update', ROOT / 'scripts/check-update.py')
 check_update = importlib.util.module_from_spec(spec)
@@ -39,8 +40,10 @@ class AppInstall(unittest.TestCase):
             (base / 'host').write_text('garbage')
             Install(ROOT,state,None).check_owner()
             (base / 'host').write_text('hc')
-            with self.assertRaisesRegex(RuntimeError, 'Herdr app'):
-                Install(ROOT,state,None).check_owner()
+            Install(ROOT,state,None).check_owner()
+            (base / 'host').unlink()
+            (base / 'host').mkdir()
+            Install(ROOT,state,None).check_owner()
             (base / 'owner').write_text('herdr')
             with self.assertRaisesRegex(RuntimeError, 'Herdr owns'):
                 app.check_owner()
@@ -70,35 +73,110 @@ class AppInstall(unittest.TestCase):
                 app.prepare_mod()
             self.assertEqual(rex.read_text(),'person configuration')
 
-    def test_failed_app_publish_restores_rex_host(self):
+    def test_socket_resolution_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:
-            state = Path(tmp)
-            base = state / 'runtime'
-            base.mkdir()
-            old = Path('releases/old')
-            (base / 'current').symlink_to(old)
-            (base / 'host').write_text('rex\n')
-            app = HcInstall(ROOT,state,None)
-            app.remember_host()
-            (base / 'host').write_text('hc\n')
-            app.restore_host(old)
-            self.assertEqual((base / 'host').read_text(),'rex\n')
-            (base / 'host').unlink()
-            app.remember_host()
-            (base / 'host').write_text('hc\n')
-            app.restore_host(old)
-            self.assertFalse((base / 'host').exists())
+            root = Path(tmp)
+            config = root / '.config/herdr-core/config.toml'
+            config.parent.mkdir(parents=True)
+            config.write_text('socket = "/config.sock"\n')
+            with mock.patch.dict(os.environ, dict(HOME=tmp, HC_TERMINAL_SOCKET='/terminal.sock',
+                    HC_SOCKET='/socket.sock', XDG_RUNTIME_DIR='/run', HC_SESSION='test'), clear=True), \
+                    mock.patch('runtime_install.sys.platform', 'darwin'):
+                self.assertEqual(hc_socket(), '/terminal.sock')
+                del os.environ['HC_TERMINAL_SOCKET']
+                self.assertEqual(hc_socket(), '/socket.sock')
+                del os.environ['HC_SOCKET']
+                self.assertEqual(hc_socket(), '/config.sock')
+                config.unlink()
+                self.assertEqual(hc_socket(), '/run/herdr-core/test.sock')
+                del os.environ['XDG_RUNTIME_DIR']
+                self.assertEqual(hc_socket(), str(root / '.local/state/herdr-core/test/test.sock'))
 
-    def test_socket_only_checks(self):
+    def test_linux_runtime_and_state_fallback_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.dict(os.environ, dict(HOME=tmp, XDG_STATE_HOME=str(root / 'state')), clear=True), \
+                    mock.patch('runtime_install.sys.platform', 'linux'), \
+                    mock.patch('runtime_install.os.geteuid', return_value=1234), \
+                    mock.patch.object(Path, 'is_dir', return_value=True) as exists:
+                self.assertEqual(hc_socket(), '/run/user/1234/herdr-core/default.sock')
+                exists.assert_called_once_with()
+                exists.return_value = False
+                self.assertEqual(hc_socket(), str(root / 'state/herdr-core/default/default.sock'))
+                del os.environ['XDG_STATE_HOME']
+                self.assertEqual(hc_socket(), str(root / '.local/state/herdr-core/default/default.sock'))
+
+    def test_socket_only_checks_core_identity(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
-            path = str(Path(tmp) / 'core.sock')
-            self.assertEqual(HcInstall.socket_check('hc:' + path),'stopped')
-            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as listener:
-                listener.bind(path)
-                listener.listen(4)
-                with mock.patch('subprocess.run',side_effect=AssertionError('no CLI probe')):
-                    self.assertIsNone(HcInstall.socket_check('hc:' + path))
+            for location in ('explicit', 'state'):
+                path = Path(tmp) / ('core.sock' if location == 'explicit' else 'herdr-core/default/default.sock')
+                path.parent.mkdir(parents=True, exist_ok=True)
+                env = dict(HOME=tmp)
+                env['HC_SOCKET' if location == 'explicit' else 'XDG_STATE_HOME'] = str(path) if location == 'explicit' else tmp
+                with mock.patch.dict(os.environ, env, clear=True), \
+                        mock.patch('runtime_install.sys.platform', 'darwin'):
+                    self.assertEqual(HcInstall.socket_check('hc:expected'), 'stopped')
+                    for identity, expected in [('expected', None), ('other', 'Herdr app core identity changed')]:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                            listener.bind(str(path))
+                            listener.listen(1)
+                            requests = []
+                            def answer():
+                                connection, _ = listener.accept()
+                                with connection:
+                                    requests.append(json.loads(connection.recv(4096)))
+                                    connection.sendall(json.dumps(dict(jsonrpc='2.0', id=1,
+                                        result=dict(core=dict(id=identity)))).encode() + b'\n')
+                            thread = threading.Thread(target=answer)
+                            thread.start()
+                            with mock.patch('subprocess.run', side_effect=AssertionError('no CLI probe')):
+                                self.assertEqual(HcInstall.socket_check('hc:expected'), expected)
+                            thread.join(3)
+                            self.assertFalse(thread.is_alive())
+                            self.assertEqual(requests[0]['method'], 'server.status')
+                        path.unlink()
 
+    def test_update_classification_accepts_each_nonempty_host_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            state = home / 'state'
+            runtime_dir = state / 'runtime'
+            runtime_dir.mkdir(parents=True)
+            (runtime_dir / 'host').mkdir()
+            records = home / '.config/namedrop'
+            records.mkdir(parents=True)
+            with mock.patch.dict(os.environ, dict(HOME=tmp), clear=True):
+                for hosts in (('rex',), ('hc',), ('rex', 'hc')):
+                    with self.subTest(hosts=hosts):
+                        for host in ('rex', 'hc'):
+                            record = records / (host + '.json')
+                            record.unlink(missing_ok=True)
+                            if host in hosts:
+                                record.write_text(json.dumps(dict(state=str(state))))
+                        self.assertEqual(installed_hosts(state), list(hosts))
+                        (runtime_dir / 'owner').write_text('standalone\n')
+                        self.assertTrue(check_update.standalone(state))
+                        self.assertTrue(runtime.standalone_owner(runtime_dir))
+                        (runtime_dir / 'owner').write_text('herdr\n')
+                        self.assertFalse(check_update.standalone(state))
+                        self.assertFalse(runtime.standalone_owner(runtime_dir))
+
+    def test_explicit_state_overrides_recorded_herdr_state(self):
+        import hc_install
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            record = home / '.config/namedrop/state-directory'
+            record.parent.mkdir(parents=True)
+            herdr = home / 'herdr'
+            (herdr / 'runtime').mkdir(parents=True)
+            (herdr / 'runtime/owner').write_text('herdr')
+            (herdr / 'runtime/namedrop').touch()
+            record.write_text(str(herdr))
+            explicit = home / 'explicit'
+            with mock.patch.dict(os.environ, dict(HOME=tmp, NAMEDROP_STATE_DIR=str(explicit)), clear=True), \
+                    mock.patch('sys.stdin.readline', return_value='n\n'):
+                self.assertEqual(hc_install.main(ROOT, False), 0)
+            self.assertFalse(explicit.exists())
 
 
 if __name__ == '__main__':

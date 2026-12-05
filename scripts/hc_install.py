@@ -15,7 +15,7 @@ def main(root, yes):
     record = home / '.config/namedrop/state-directory'
     state = Path(os.environ.get('NAMEDROP_STATE_DIR') or
                  str(Path(os.environ.get('XDG_STATE_HOME') or str(home / '.local/state')) / 'namedrop'))
-    if record.is_file():
+    if not os.environ.get('NAMEDROP_STATE_DIR') and record.is_file():
         recorded = Path(record.read_text().rstrip('\n'))
         if recorded.is_absolute() and (recorded / 'runtime/namedrop').is_file():
             state = recorded

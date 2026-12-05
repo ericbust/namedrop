@@ -58,10 +58,11 @@ impl HookScript {
         runtime: AgentRuntime,
         executable: &Path,
         state: &Path,
+        hosts: crate::installed_runtime::packages::Hosts,
     ) -> Result<String, String> {
         match self {
             Self::Prompt => hook_script(runtime, executable, state),
-            Self::Session => session_start_script(runtime, executable, state),
+            Self::Session => session_start_script(runtime, executable, state, hosts.hc),
             Self::Subagent => subagent_script(runtime, executable, state),
             Self::Stop => stop_script(executable, state),
         }
@@ -582,17 +583,20 @@ fn prepare_integration_package(
     }
     let directory = verified_package_directory(root, runtime)?;
     let package = integration_package(runtime);
-    let kind = crate::installed_runtime::packages::owner(state_directory)
-        .ok()
-        .flatten()
-        .map(crate::installed_runtime::packages::Owner::kind)
+    let kind = crate::installed_runtime::packages::prose_kind(root, state_directory)
         .unwrap_or(MuxKind::Herdr);
+    let hosts = if crate::installed_runtime::standalone(state_directory).unwrap_or(false) {
+        crate::installed_runtime::packages::hosts(root, state_directory)
+    } else {
+        crate::installed_runtime::packages::Hosts::default()
+    };
     let instructions = installed_instructions(
         package.instructions,
         runtime,
         executable,
         state_directory,
         kind,
+        hosts,
     )?;
     let descriptor = crate::integration::catalog_prose_for(kind, package.tool_descriptor);
     let hooks = hooks_manifest(&directory)?;
@@ -601,7 +605,7 @@ fn prepare_integration_package(
         .map(|script| {
             Ok((
                 script.file(),
-                script.render(runtime, executable, state_directory)?,
+                script.render(runtime, executable, state_directory, hosts)?,
                 Some(0o700),
             ))
         })
@@ -874,10 +878,17 @@ fn installed_instructions(
     executable: &Path,
     state_directory: &Path,
     kind: MuxKind,
+    hosts: crate::installed_runtime::packages::Hosts,
 ) -> Result<String, String> {
-    let instructions = match kind {
-        MuxKind::Herdr | MuxKind::Rex => instructions.to_owned(),
-        MuxKind::Hc => format!("{}{}", instructions, crate::integration::hc_skill_notes()),
+    let instructions = if hosts.rex && hosts.hc {
+        let description = "agents or terminals in Rex or the Herdr app";
+        format!("{}{}", instructions, crate::integration::hc_skill_notes())
+            .replace("agents or terminals in Herdr", description)
+    } else {
+        match kind {
+            MuxKind::Herdr | MuxKind::Rex => instructions.to_owned(),
+            MuxKind::Hc => format!("{}{}", instructions, crate::integration::hc_skill_notes()),
+        }
     };
     let instructions = match kind {
         MuxKind::Herdr => instructions.to_owned(),
@@ -929,7 +940,11 @@ fn installed_instructions(
     let body = format!(
         "{body}\n## Invocation\n\n{invocation} Keep operation tokens and flags as shown; single-quote literal values. For long JSON, write and verify a file in a separate tool call, then use `--input-json-file <absolute-path>` instead of `--input-json`; retain all bound fields. Use no environment prefix, shell substitution, pipes or wrappers. An OS sandbox access error is not an approval decision: request normal host approval for this exact invocation. If approval policy rejects it, report the blocker and keep the reply pending; do not broaden permissions or relay around the denial.\n"
     );
-    let transport = kind.text("Herdr", "Rex", "the Herdr app");
+    let transport = if hosts.rex && hosts.hc {
+        "Rex or the Herdr app"
+    } else {
+        kind.text("Herdr", "Rex", "the Herdr app")
+    };
     if runtime != AgentRuntime::ClaudeCode {
         return Ok(format!(
             "{frontmatter}\n---\n{body}\nCodex: Activation adds only Namedrop's deferred-commands directory to the writable roots; its runtime and database remain outside that grant. Use normal sandbox execution for send, reply, ack, complete, and the current-workspace address list. If the sandbox blocks {transport}, Namedrop queues these commands for its outside worker. A pending result has unknown commit status. Retry the exact command to recover its result. Start a new Codex session after activation to load the grant.\n"
@@ -1499,6 +1514,7 @@ fn session_start_script(
     runtime: AgentRuntime,
     executable: &Path,
     state_directory: &Path,
+    hc: bool,
 ) -> Result<String, String> {
     let executable = executable.to_str().ok_or_else(|| {
         format!(
@@ -1525,14 +1541,6 @@ fn session_start_script(
             })
             .concat(),
         AgentRuntime::ClaudeCode => String::new(),
-    };
-    let hc = match crate::installed_runtime::packages::owner(Path::new(state_directory))
-        .ok()
-        .flatten()
-        .map(crate::installed_runtime::packages::Owner::kind)
-    {
-        Some(MuxKind::Hc) => true,
-        Some(MuxKind::Herdr | MuxKind::Rex) | None => false,
     };
     let app_server_notice = if hc && runtime == AgentRuntime::Codex {
         format!(
@@ -1853,33 +1861,44 @@ mod permission_tests {
             std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let state = root.join("state");
-        fs::create_dir_all(state.join("runtime")).unwrap();
+        let home = root.join("home");
+        fs::create_dir_all(state.join("runtime/host")).unwrap();
+        fs::create_dir_all(home.join(".config/namedrop")).unwrap();
         for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
             let mut legacy = None;
             let mut herdr = None;
-            for (owner, host, expected) in [
-                ("herdr", None, "agents or terminals in Herdr;"),
-                ("herdr", Some("hc"), "agents or terminals in Herdr;"),
-                ("standalone", None, "agents or terminals in Rex;"),
-                ("standalone", Some("rex"), "agents or terminals in Rex;"),
+            for (owner, rex, hc, expected) in [
+                ("herdr", false, false, "agents or terminals in Herdr;"),
+                ("herdr", false, true, "agents or terminals in Herdr;"),
+                ("standalone", false, false, "agents or terminals in Rex;"),
+                ("standalone", true, false, "agents or terminals in Rex;"),
                 (
                     "standalone",
-                    Some("hc"),
+                    false,
+                    true,
                     "agents or panes in the Herdr app;",
                 ),
-                ("corrupt", None, "agents or terminals in Herdr;"),
-                ("rex", None, "agents or terminals in Herdr;"),
-                ("hc", None, "agents or terminals in Herdr;"),
+                (
+                    "standalone",
+                    true,
+                    true,
+                    "agents or terminals in Rex or the Herdr app;",
+                ),
+                ("corrupt", false, false, "agents or terminals in Herdr;"),
+                ("rex", false, false, "agents or terminals in Herdr;"),
+                ("hc", false, false, "agents or terminals in Herdr;"),
             ] {
                 fs::write(state.join("runtime/owner"), owner).unwrap();
-                let host_path = state.join("runtime/host");
-                if let Some(host) = host {
-                    fs::write(&host_path, host).unwrap();
-                } else if host_path.exists() {
-                    fs::remove_file(host_path).unwrap();
+                for (file, installed) in [("rex.json", rex), ("hc.json", hc)] {
+                    let path = home.join(".config/namedrop").join(file);
+                    if installed {
+                        fs::write(path, json!({"state":state}).to_string()).unwrap();
+                    } else if path.exists() {
+                        fs::remove_file(path).unwrap();
+                    }
                 }
                 let package = prepare_integration_package(
-                    &root.join("home"),
+                    &home,
                     runtime,
                     Path::new("/test/namedrop"),
                     &state,
@@ -1892,23 +1911,17 @@ mod permission_tests {
                     .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
                     .unwrap()
                     .1;
-                assert!(instructions.contains(expected), "{owner}/{host:?}");
-                match (owner, host) {
-                    ("standalone", None) => legacy = Some(package.files),
-                    ("standalone", Some("rex")) => {
+                assert!(instructions.contains(expected), "{owner}/{rex}/{hc}");
+                match (owner, rex, hc) {
+                    ("standalone", false, false) => legacy = Some(package.files),
+                    ("standalone", true, false) => {
                         assert_eq!(legacy.as_ref().unwrap(), &package.files)
                     }
-                    ("standalone", Some("hc")) => {
-                        assert!(!instructions.contains("Rex"));
-                        let descriptor = &package
-                            .files
-                            .iter()
-                            .find(|(name, _, _)| *name == DESCRIPTOR_FILE)
-                            .unwrap()
-                            .1;
-                        assert!(!descriptor.contains("Rex"));
+                    ("standalone", false, true) => assert!(!instructions.contains("Rex")),
+                    ("standalone", true, true) => {
+                        assert!(instructions.contains(crate::integration::hc_skill_notes().trim()))
                     }
-                    ("herdr", None) => herdr = Some(package.files),
+                    ("herdr", false, false) => herdr = Some(package.files),
                     _ => assert_eq!(herdr.as_ref().unwrap(), &package.files),
                 }
             }
@@ -1921,7 +1934,6 @@ mod permission_tests {
         let root = std::env::temp_dir().join(format!("nd-hc-hook-{}", std::process::id()));
         fs::create_dir_all(root.join("runtime")).unwrap();
         fs::write(root.join("runtime/owner"), "standalone\n").unwrap();
-        fs::write(root.join("runtime/host"), "hc\n").unwrap();
         let executable = root.join("fake-hook");
         crate::executable::write_executable(
             &executable,
@@ -1931,7 +1943,7 @@ mod permission_tests {
         let wrapper = root.join("session-start");
         fs::write(
             &wrapper,
-            session_start_script(AgentRuntime::Codex, &executable, &root).unwrap(),
+            session_start_script(AgentRuntime::Codex, &executable, &root, true).unwrap(),
         )
         .unwrap();
         let mut notice = crate::hook::codex_app_server_hook_output(MuxKind::Hc);
@@ -1965,6 +1977,7 @@ mod permission_tests {
                             AgentRuntime::Codex,
                             Path::new("/test/namedrop"),
                             Path::new("/test/state"),
+                            Default::default(),
                         )
                         .unwrap(),
                 )
@@ -2004,7 +2017,12 @@ mod permission_tests {
         fs::write(
             &wrapper,
             HookScript::Session
-                .render(AgentRuntime::Codex, &executable, Path::new("/s"))
+                .render(
+                    AgentRuntime::Codex,
+                    &executable,
+                    Path::new("/s"),
+                    Default::default(),
+                )
                 .unwrap(),
         )
         .unwrap();
@@ -2060,7 +2078,12 @@ mod permission_tests {
     fn the_context_wrappers_name_their_runtime_and_start_no_wake() {
         for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
             let wrapper = HookScript::Prompt
-                .render(runtime, Path::new("/x/namedrop"), Path::new("/s"))
+                .render(
+                    runtime,
+                    Path::new("/x/namedrop"),
+                    Path::new("/s"),
+                    Default::default(),
+                )
                 .unwrap();
             let prompt = format!(
                 concat!(
@@ -2076,7 +2099,12 @@ mod permission_tests {
             assert!(wrapper.starts_with(&prompt), "{wrapper}");
             assert!(!wrapper.contains("mailbox-wake"), "{wrapper}");
             let session = HookScript::Session
-                .render(runtime, Path::new("/x/namedrop"), Path::new("/s"))
+                .render(
+                    runtime,
+                    Path::new("/x/namedrop"),
+                    Path::new("/s"),
+                    Default::default(),
+                )
                 .unwrap();
             let start = format!(
                 "#!/bin/sh\noutput=$(NAMEDROP_HOOK_RUNTIME={} '/x/namedrop' hook session-start --state-directory '/s' 2>/dev/null) || exit 0\n",

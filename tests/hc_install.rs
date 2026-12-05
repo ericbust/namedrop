@@ -39,7 +39,6 @@ impl Fixture {
         );
         fs::set_permissions(runtime.join("namedrop"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(runtime.join("owner"), "standalone\n").unwrap();
-        fs::write(runtime.join("host"), "hc\n").unwrap();
         let source =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("integrations/herdr-app/mods/namedrop");
         for entry in fs::read_dir(source).unwrap() {
@@ -109,8 +108,12 @@ impl Drop for Fixture {
     }
 }
 
-fn bounded(mut child: Child) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(10);
+fn bounded(child: Child) -> Output {
+    bounded_for(child, Duration::from_secs(10))
+}
+
+fn bounded_for(mut child: Child, timeout: Duration) -> Output {
+    let deadline = Instant::now() + timeout;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -135,7 +138,6 @@ fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
         ("home/.config/rex/init.lua", "require('namedrop').setup()\n"),
         ("home/.config/rex/namedrop.lua", "return { keep = true }\n"),
         ("rex-state/runtime/owner", "standalone\n"),
-        ("rex-state/runtime/host", "rex\n"),
         ("rex-state/runtime/namedrop", "Rex launcher\n"),
     ];
     for (path, contents) in rex {
@@ -176,7 +178,7 @@ fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
     }
     let removed = f.run(true);
     assert_eq!(removed["removed"], true);
-    assert_eq!(removed["packages_removed"], false);
+    assert_eq!(removed["packages_removed"], true);
     assert!(!f.0.join("app/mods/namedrop").exists());
     let keys: Value =
         serde_json::from_slice(&fs::read(f.0.join("app/keys.json")).unwrap()).unwrap();
@@ -184,10 +186,7 @@ fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
         keys,
         json!({"global":{"alt-shift-i":"person.action","ctrl-k":"keep"},"terminal":{"ctrl-c":"copy"}})
     );
-    assert_eq!(
-        fs::read(f.0.join("home/.agents/skills/namedrop/SKILL.md")).unwrap(),
-        package
-    );
+    assert!(!f.0.join("home/.agents/skills/namedrop/SKILL.md").exists());
     assert_eq!(f.run(true)["removed"], false);
     let refused = bounded(
         f.command(false)
@@ -264,4 +263,22 @@ fn hc_install_uses_standalone_state_selection_and_refuses_handoff() {
             assert!(f.0.join("app/mods/namedrop").exists());
         }
     }
+}
+
+#[test]
+fn same_state_hosts_survive_each_others_removal_and_rex_shell_repair() {
+    let output = bounded_for(
+        binary::command("python3")
+            .args([
+                "-I",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hc_coexist.py"),
+                binary::namedrop_path(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+        Duration::from_secs(90),
+    );
+    assert!(output.status.success(), "{output:?}");
 }
