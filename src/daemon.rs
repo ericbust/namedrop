@@ -430,7 +430,7 @@ pub(crate) mod tests {
     const SPAWNS: &[(&str, &str, Spawn)] = &[
         (
             "health/hc.rs",
-            "Command::new(std::env::var_os(\"HERDR_APP_BIN_PATH\").unwrap_or_else(||\"herdr-app\"))",
+            "Command::new(binary)",
             Spawn::Other("Herdr app status and layout inspection"),
         ),
         ("daemon.rs", "Command::new(executable)", Spawn::Door),

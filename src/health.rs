@@ -78,11 +78,27 @@ pub fn diagnose_hc_installation(
     home: Option<&std::path::Path>,
     state: &std::path::Path,
     endpoint: &crate::mux::Endpoint,
+    inherited: &dyn crate::mux::home::Inherited,
 ) -> Vec<HealthIssue> {
     match endpoint.kind {
         crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => Vec::new(),
-        crate::mux::MuxKind::Hc => hc::diagnose(home, state, endpoint),
+        crate::mux::MuxKind::Hc => hc::diagnose(home, state, endpoint, inherited),
     }
+}
+
+/// Explain an unavailable app runtime while checking its installation read-only.
+pub fn diagnose_unavailable_hc(
+    home: Option<&std::path::Path>,
+    state: &std::path::Path,
+    endpoint: &crate::mux::Endpoint,
+    inherited: &dyn crate::mux::home::Inherited,
+    error: &str,
+) -> HealthReport {
+    let mut report = unavailable_report(error, crate::mux::MuxKind::Hc);
+    report
+        .issues
+        .extend(hc::diagnose(home, state, endpoint, inherited));
+    report
 }
 
 /// Inspect Namedrop without reconciling, retrying, cancelling, or changing state.
@@ -114,22 +130,6 @@ where
             report.status = HealthStatus::NeedsAttention;
         }
         report.issues.push(check);
-    }
-    match runtime.mux.endpoint().kind {
-        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {}
-        crate::mux::MuxKind::Hc => {
-            let checks = diagnose_hc_installation(
-                runtime.home_directory,
-                runtime.state_directory,
-                runtime.mux.endpoint(),
-            );
-            if checks.iter().any(|c| c.severity != HealthSeverity::Info)
-                && report.status == HealthStatus::Healthy
-            {
-                report.status = HealthStatus::NeedsAttention;
-            }
-            report.issues.extend(checks);
-        }
     }
     if let Some(diagnostic) = crate::dashboard::tailscale::diagnose(runtime.state_directory) {
         let idle = crate::dashboard::idle_policy(runtime.state_directory);

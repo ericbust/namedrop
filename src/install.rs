@@ -1923,7 +1923,10 @@ mod permission_tests {
         fs::write(root.join("runtime/owner"), "standalone\n").unwrap();
         fs::write(root.join("runtime/host"), "hc\n").unwrap();
         let executable = root.join("fake-hook");
-        fs::write(&executable, "#!/bin/sh\nprintf '%s' \"$HC_TEST_OUTPUT\"\n").unwrap();
+        crate::executable::write_executable(
+            &executable,
+            "#!/bin/sh\nprintf '%s' \"$HC_TEST_OUTPUT\"\n",
+        );
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let wrapper = root.join("session-start");
         fs::write(

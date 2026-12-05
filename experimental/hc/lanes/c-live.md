@@ -62,7 +62,7 @@ That older Doctor run reported ND-HC-001, ND-HC-002 and ND-HC-003 `info`. ND-HC-
 
 `hc_ui::run_install(state, directories, inherited, remove, input)` runs before pane/home resolution. Operations are `hc.install` and `hc.install.remove`. The CLI applies the same state selection, retirement refusal and removed-state removal exception as Rex. It confirms removal before taking Rex's existing removal gate. Removal returns before acquiring a shared command lock, so it cannot wait on its own lock while taking the exclusive gate.
 
-`diagnose_hc_installation(home, state, endpoint)` is public and returns no checks for Herdr/Rex. It can report a stopped hc core before pane resolution succeeds. The regular collaboration Doctor includes these checks for hc. ND-HC-004 requires positive shown-mod evidence from status/ls and no status errors; its docked-layout shape still needs live integration verification. Lane E supplies the bridge-alive check.
+`diagnose_hc_installation(home, state, endpoint, inherited)` is public and returns no checks for Herdr/Rex. The CLI Doctor appends these checks using the environment captured by `main`, including when an hc runtime cannot connect. ND-HC-004 requires positive shown-mod evidence from status/ls and no status errors; its docked-layout shape still needs live integration verification. Lane E supplies the bridge-alive check.
 
 ## Round 2 verification
 
@@ -86,3 +86,57 @@ All checks unset `CODEX_HOME` and `CLAUDE_CONFIG_DIR` and prepend `/tmp/nd-test-
 | `git diff --check` | Exit 0 |
 
 Model the Domain keeps install/remove selection in the existing CLI command enum. Prove It Works led to binary-level regression tests and real shell-installer receipts. No new host abstraction, integration-mod edit, commit or push was needed. The full suite belongs to the coordinator and was not run in round 2.
+
+## Round 3: Doctor with canonical core IDs
+
+The old binary reproduced ND-HC-001 `notice` with `No absolute core socket was selected` for the real endpoint `hc:b432c7b446a9ef95a7b9e0e97c5339d9`. A wrong ID produced only the CLI rejection `Herdr app core identity changed`, before Doctor could inspect the installation.
+
+Doctor now resolves the socket through `Inherited` and Lane A's `hc_socket`, then uses Lane A's direct `server.status` transport with a two-second, 64-KiB bound. It reports the version and emits ND-HC-006 for an ID mismatch. The CLI's hc-only fallback returns these installation checks when runtime connection fails, while preserving malformed-input, missing-state, and retirement rejections. Other hosts keep their existing error path.
+
+App discovery uses the requested override, PATH, local symlink, system bundle, and user bundle order. All environment reads use `Inherited`. Missing CLI and closed-window notices differ. Doctor requires a bounded socket peer connection before running `status` or `ls`. The loaded-mod repair uses the command palette, Duplicate layout, and reinstalling or opening Namedrop. It no longer calls a split pane a dock.
+
+The app's generated scratch `AGENTS.md` documents the symlink at lines 1021-1023 and `status` at line 926. It does not explicitly promise no autolaunch. With no socket, this release's `hcx --app status` returned exit 2, `no Herdr window ... No such file or directory`, without opening one. The product retains its own socket gate.
+
+The final binary was built, copied to `bin/namedrop`, and installed through the real `hcx --exec sh scripts/install.sh --host hc --yes`, exit 0. Its SHA256 matched the selected installed binary. Direct core API `terminal.run` created `t4` with `no_parent:true` and space/tab labels `sp-nd-c-round3-live` / `tb-nd-c-round3-live`.
+
+The installed runtime's real CLI returned:
+
+| Input | Result |
+|---|---|
+| Correct `hc:<id>`, core 0.1.23 | ND-HC-001/002/003 `info`; exit 1 for separate activation, closed-window, and preserved key-collision notices |
+| `hc:another-core` | ND-HC-006 `notice`, `Namedrop is pointed at another core`; unavailable report, exit 2 |
+| Correct ID after stopping the core | ND-HC-001 `notice`; exit 2; a subsequent direct socket connection still failed, proving Doctor did not restart it |
+
+The scratch terminal was killed and `probe.py stop` returned `{"stopped":true}`. No app window remained open. App launch and the real installed-mod check each exited 134 with macOS XPC errors. Running-window ND-HC-004 remains blocked; [BLOCKED.md](../../../BLOCKED.md) contains exact outside-sandbox commands.
+
+Raw receipts are `/tmp/ndhc-c/round3-{before,after,mismatch,stopped}.json`, `round3-install.log`, `round3-app.log`, `round3-app-check.log`, and `round3-stop.log`.
+
+Regression coverage is in `health::hc::tests` for canonical endpoints, version floor, malformed/status bounds, mismatched IDs, full app candidate order, inherited child settings, missing CLI, and no CLI execution without a socket. `tests/hc_cli.rs` covers mismatch/stopped-core reports and preserved rejection gates. Words relocations classify the new hc-only text and paths. Model the Domain led to typed `CoreStatus`; Fix Root Causes led to shared socket/RPC resolution; Prove It Works led to the installed-runtime checks above.
+
+The full-suite attempt caught environment/spawn boundary violations missed by the hc filter. These were fixed by injecting `Inherited` from `main`, clearing the app child environment, and updating the existing app spawn declaration. Eight focused environment/spawn and executable-publication guard tests then passed. The hc fixture scripts now use the repository's existing executable publisher, preserving their permission-test modes.
+
+All commands below unset `CODEX_HOME` and `CLAUDE_CONFIG_DIR` and prepend `/tmp/nd-test-platform-copy-bin` to PATH.
+
+| Command | Final result |
+|---|---|
+| `cargo fmt --all -- --check` | Exit 0 |
+| `cargo clippy --locked --all-targets --all-features -- -D warnings` | Exit 0 |
+| `cargo test --locked --lib hc` | 49 passed |
+| `cargo test --locked --test hc_cli --test hc_install` | 11 and 3 passed |
+| `cargo test --locked --test executable_writes` | 2 passed |
+| Library filters `identity_boundary`, `this_process_boundary`, `every_self_spawn_goes_through_the_daemon_door`, `the_self_spawn_check_catches_a_spawn_outside_the_door` | 2, 2, 1, and 1 passed |
+| `cargo test --locked --test words` | Exit 101; 25 passed, known `/bin/ps` PermissionDenied in `rex_words_sweep` |
+| `cargo test --locked --test words -- --skip rex_words_sweep` | Final source: 25 passed |
+| `python3 -B tests/hc_install.py` | 4 passed |
+| `python3 -B tests/install_script.py` | 24 passed |
+| `python3 -B tests/runtime_activation.py` | 17 passed; existing SQLite ResourceWarnings |
+| `python3 -B tests/words_literals.py --relocate tests/words_allowlist.json` | Exit 0; moved pins relocated and new hc-only literals classified |
+| `python3 -B tests/words_literals.py` | Exit 0 |
+| `python3 -B tests/words_literals_regression.py` | Exit 0; 23 mutations rejected plus relocation checks |
+| `python3 -B tests/mux_kind_guard.py` | Exit 0 |
+| `cargo build --locked --bin namedrop` | Exit 0; final installed runtime used above |
+| `cargo test --locked --all-targets --no-fail-fast` | Interrupted, exit 130, after failures and a stalled `rex_ui` startup fixture |
+
+The broad attempt was not green. Its log includes process-inspection PermissionDenied errors, nested `sandbox-exec` denial, and cleanup aborts. Other unresolved failures include router result, daemon process-group parsing, read-profile control, terminal-column, server-count, and release archive-count assertions. Their baseline status was not verified; they must not be described as proven sandbox failures. The release assertion observed 29 archive files where its expectation lists 23. The source-boundary and executable-publication failures found in that attempt were subsequently repaired and verified separately. The interrupted broad attempt predates those final fixes and is not a final-source full-suite pass.
+
+Final command receipts are `/tmp/ndhc-c/round3-checks-final.json`, `round3-python-{0,1,2}.log`, `round3-all-targets.log`, and `round3-live-metadata.json`. Outside-sandbox app and broad-suite reruns are in `BLOCKED.md`. All source changes remain uncommitted.

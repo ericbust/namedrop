@@ -770,15 +770,33 @@ fn main() -> ExitCode {
             );
         }
         let report = match with_runtime_options(&cli.runtime, inherited, |runtime| {
-            Ok(diagnose_collaboration(runtime))
+            let mut report = diagnose_collaboration(runtime);
+            let checks = namedrop::diagnose_hc_installation(
+                runtime.home_directory,
+                runtime.state_directory,
+                runtime.mux.endpoint(),
+                inherited,
+            );
+            if report.status == namedrop::HealthStatus::Healthy
+                && checks
+                    .iter()
+                    .any(|check| check.severity != namedrop::HealthSeverity::Info)
+            {
+                report.status = namedrop::HealthStatus::NeedsAttention;
+            }
+            report.issues.extend(checks);
+            Ok(report)
         }) {
             Ok(report) => report,
-            Err(error) => {
-                return write_result(
-                    &CommandResult::rejected(operation, "operation_failed", error),
-                    2,
-                );
-            }
+            Err(error) => match unavailable_hc_doctor(&cli.runtime, inherited, &error) {
+                Some(report) => report,
+                None => {
+                    return write_result(
+                        &CommandResult::rejected(operation, "operation_failed", error),
+                        2,
+                    );
+                }
+            },
         };
         let exit_code = match report.status {
             namedrop::HealthStatus::Healthy => 0,
@@ -800,6 +818,32 @@ fn main() -> ExitCode {
         }
         Ran::Finished(result) => finish(operation, result),
     }
+}
+
+fn unavailable_hc_doctor(
+    options: &RuntimeOptions,
+    inherited: &dyn Inherited,
+    error: &str,
+) -> Option<namedrop::HealthReport> {
+    let place = match home::resolve(&options.flags(), inherited).ok()? {
+        Home::Hc(place) => place,
+        Home::Herdr | Home::Rex(_) | Home::RexDeferred(_) => return None,
+    };
+    let state =
+        locator::state_directory(options.plugin_state.clone(), place.endpoint.kind, |name| {
+            inherited.var(name)
+        })?;
+    if namedrop::retirement(&state).ok()?.is_some() {
+        return None;
+    }
+    let home = inherited.var("HOME").map(PathBuf::from);
+    Some(namedrop::diagnose_unavailable_hc(
+        home.as_deref(),
+        &state,
+        &place.endpoint,
+        inherited,
+        error,
+    ))
 }
 
 /// An input the CLI refuses before running anything, or the operation's own

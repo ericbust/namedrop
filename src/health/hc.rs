@@ -1,21 +1,20 @@
 use super::{HealthIssue, HealthRepairKind, HealthSeverity, issue};
 use crate::{
     hc_ui::install::{DEFAULT_KEYS, read_json},
-    mux::Endpoint,
+    mux::{Budget, Endpoint, home::Inherited},
 };
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
-    path::Path,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::Command,
-    sync::atomic::AtomicBool,
-    time::{Duration, Instant},
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 const REINSTALL: &str =
-    "Run sh scripts/install.sh --host hc again, then dock the Namedrop mod in the Herdr app.";
+    "Run sh scripts/install.sh --host hc, then open Namedrop from the command palette.";
 
 fn check(code: &str, good: bool, summary: &str, detail: &str, repair: &str) -> HealthIssue {
     issue(
@@ -32,35 +31,27 @@ fn check(code: &str, good: bool, summary: &str, detail: &str, repair: &str) -> H
     )
 }
 
-/// Plain JSON-RPC over an existing socket. No CLI and no core autostart.
-fn core_version(mut socket: UnixStream) -> Result<String, String> {
-    socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|e| e.to_string())?;
-    socket
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .map_err(|e| e.to_string())?;
-    socket
-        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hello\",\"params\":{}}\n")
-        .map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut reader = BufReader::new(socket).take(65536);
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("Core closed the connection or exceeded the reply limit".into());
-        }
-        let reply: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        if reply["id"] == 1 {
-            return reply["result"]["version"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "Core hello did not report a version".into());
-        }
-        if Instant::now() >= deadline {
-            return Err("Core hello timed out".into());
-        }
-    }
+const CORE_BUDGET: Budget = Budget {
+    timeout: Duration::from_secs(2),
+    max_output_bytes: 65536,
+};
+
+#[derive(serde::Deserialize)]
+struct CoreStatus {
+    core: crate::mux::hc::wire::Core,
+    version: String,
+}
+
+fn core_status(endpoint: &Endpoint, inherited: &dyn Inherited) -> Result<CoreStatus, String> {
+    let path = match endpoint.unix_socket() {
+        Some(path) => path.to_owned(),
+        None => crate::mux::home::hc_socket(inherited)?,
+    };
+    let status =
+        crate::mux::hc::rpc::Socket::new(path, CORE_BUDGET, Arc::new(AtomicBool::new(false)))
+            .call("server.status", json!({}), CORE_BUDGET, None)
+            .map_err(|error| error.to_string())?;
+    serde_json::from_value(status).map_err(|error| format!("Invalid core status: {error}"))
 }
 
 fn at_floor(version: &str) -> bool {
@@ -117,10 +108,58 @@ fn shown(value: &Value) -> bool {
     }
 }
 
-fn app_call(app: &Path, method: &str) -> Result<Value, String> {
-    let mut command =
-        Command::new(std::env::var_os("HERDR_APP_BIN_PATH").unwrap_or_else(|| "herdr-app".into()));
-    command.arg(method).env("HERDR_APP_HOME", app);
+fn app_candidates(inherited: &dyn Inherited) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    candidates.extend(
+        inherited
+            .var("HERDR_APP_BIN_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from),
+    );
+    if let Some(path) = inherited.var("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|path| path.join("herdr-app")));
+    }
+    let home = inherited.var("HOME").map(PathBuf::from);
+    if let Some(home) = &home {
+        candidates.push(home.join(".local/bin/herdr-app"));
+    }
+    candidates.push(PathBuf::from(
+        "/Applications/Herdr.app/Contents/MacOS/Herdr",
+    ));
+    if let Some(home) = home {
+        candidates.push(home.join("Applications/Herdr.app/Contents/MacOS/Herdr"));
+    }
+    candidates
+}
+
+fn app_binary(inherited: &dyn Inherited) -> Option<PathBuf> {
+    app_candidates(inherited).into_iter().find(|path| {
+        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+fn app_call(
+    binary: &Path,
+    app: &Path,
+    method: &str,
+    inherited: &dyn Inherited,
+) -> Result<Value, String> {
+    let mut command = Command::new(binary);
+    command.env_clear().arg(method).env("HERDR_APP_HOME", app);
+    for name in [
+        "HOME",
+        "PATH",
+        "XDG_CONFIG_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_STATE_HOME",
+        "TMPDIR",
+        "LANG",
+        "USER",
+    ] {
+        if let Some(value) = inherited.var(name) {
+            command.env(name, value);
+        }
+    }
     let output = crate::runtime::output_bounded(
         command,
         Duration::from_secs(3),
@@ -150,18 +189,23 @@ fn loaded(status: Result<Value, String>, layout: Result<Value, String>) -> Healt
             "Namedrop's Herdr app mod is not confirmed loaded without errors."
         },
         "The mod must be shown to receive its commands. Doctor reads only a running window.",
-        "Dock Namedrop with herdr-app do pane.split --direction right --mod namedrop. Read herdr-app status and repair any file or mod errors.",
+        "Open the command palette and choose Duplicate layout. Run sh scripts/install.sh --host hc, or open Namedrop from the command palette.",
     );
     result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e})),"layout":layout.unwrap_or_else(|e| json!({"error":e}))});
     result
 }
 
-pub(super) fn diagnose(home: Option<&Path>, state: &Path, endpoint: &Endpoint) -> Vec<HealthIssue> {
-    let mut issues = core_checks(endpoint);
+pub(super) fn diagnose(
+    home: Option<&Path>,
+    state: &Path,
+    endpoint: &Endpoint,
+    inherited: &dyn Inherited,
+) -> Vec<HealthIssue> {
+    let mut issues = core_checks(endpoint, inherited);
     let Some(home) = home else {
         return issues;
     };
-    let app = match crate::hc_ui::install::app_home_from(home, |name| std::env::var_os(name)) {
+    let app = match crate::hc_ui::install::app_home(home, inherited) {
         Ok(app) => app,
         Err(error) => {
             issues.push(check(
@@ -175,39 +219,70 @@ pub(super) fn diagnose(home: Option<&Path>, state: &Path, endpoint: &Endpoint) -
         }
     };
     issues.push(installed_mod_issue(state, &app));
-    // Socket connection proves a window is running before any app CLI call.
-    if UnixStream::connect(app.join("herdr-app.sock")).is_ok() {
-        issues.push(loaded(app_call(&app, "status"), app_call(&app, "ls")));
-    } else {
-        issues.push(check(
-            "ND-HC-004",
-            false,
-            "Herdr app's window isn't running.",
-            "The mod's loaded state cannot be checked while its window is closed.",
-            "Open this Herdr app window, dock Namedrop, then run namedrop doctor again.",
-        ));
-    }
+    issues.push(app_issue(&app, app_binary(inherited).as_deref(), inherited));
     issues.push(keys_issue(&app));
     issues
 }
 
-fn core_checks(endpoint: &Endpoint) -> Vec<HealthIssue> {
-    let path = endpoint
-        .key
-        .strip_prefix("hc:")
-        .map(Path::new)
-        .filter(|p| p.is_absolute());
-    let connection = path
-        .ok_or_else(|| "No absolute core socket was selected".to_owned())
-        .and_then(|path| UnixStream::connect(path).map_err(|e| e.to_string()));
-    let reachable = connection.is_ok();
-    let version = connection.and_then(core_version);
-    let mut issues = Vec::new();
-    issues.push(check("ND-HC-001", reachable, if reachable { "Herdr app's core is reachable." } else { "Herdr app's core isn't running." }, &version.clone().unwrap_or_else(|e| e), "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."));
-    if reachable {
-        let good = version.as_ref().is_ok_and(|v| at_floor(v));
-        let detail = version.unwrap_or_else(|error| format!("Version could not be read: {error}"));
-        issues.push(check("ND-HC-002", good, if good { "Herdr app's core meets the version floor." } else { "Herdr app's core needs an update." }, &format!("Core {detail}; Namedrop requires 0.1.23 or newer. Older cores copy the starter's environment into terminals, which can bind agents to the wrong pane."), "Run hc update for this session, then check that the running core is at least 0.1.23."));
+fn app_issue(app: &Path, binary: Option<&Path>, inherited: &dyn Inherited) -> HealthIssue {
+    let Some(binary) = binary else {
+        return check(
+            "ND-HC-004",
+            false,
+            "Herdr app's CLI could not be found.",
+            "Doctor needs the Herdr app executable to read its mod state.",
+            "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again.",
+        );
+    };
+    if inherited.peer(&app.join("herdr-app.sock")).is_err() {
+        return check(
+            "ND-HC-004",
+            false,
+            "Herdr app's window isn't running.",
+            "The mod's loaded state cannot be checked while its window is closed.",
+            "Open this Herdr app window and Namedrop from the command palette, then run namedrop doctor again.",
+        );
+    }
+    loaded(
+        app_call(binary, app, "status", inherited),
+        app_call(binary, app, "ls", inherited),
+    )
+}
+
+fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssue> {
+    let status = core_status(endpoint, inherited);
+    let reachable = status.is_ok();
+    let detail = match &status {
+        Ok(status) => format!("Core {} at version {}.", status.core.id, status.version),
+        Err(error) => error.clone(),
+    };
+    let mut issues = vec![check(
+        "ND-HC-001",
+        reachable,
+        if reachable {
+            "Herdr app's core is reachable."
+        } else {
+            "Herdr app's core could not be reached."
+        },
+        &detail,
+        "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core.",
+    )];
+    if let Ok(status) = status {
+        let version = &status.version;
+        let good = at_floor(version);
+        issues.push(check("ND-HC-002", good, if good { "Herdr app's core meets the version floor." } else { "Herdr app's core needs an update." }, &format!("Core {}; Namedrop requires 0.1.23 or newer. Older cores copy the starter's environment into terminals, which can bind agents to the wrong pane.", version), "Run hc update for this session, then check that the running core is at least 0.1.23."));
+        if endpoint.unix_socket().is_none()
+            && (status.core.id.is_empty()
+                || Some(status.core.id.as_str()) != endpoint.key.strip_prefix("hc:"))
+        {
+            issues.push(check(
+                "ND-HC-006",
+                false,
+                "Namedrop is pointed at another core.",
+                &format!("Expected {}; {}", endpoint.key, detail),
+                "Open the intended Herdr app session and run namedrop doctor again.",
+            ));
+        }
     }
     issues
 }
@@ -260,14 +335,68 @@ fn keys_issue(app: &Path) -> HealthIssue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
-    #[test]
-    fn core_socket_only_and_version_floor() {
-        let root = std::env::temp_dir().join(format!("nd-hc-doctor-{}", std::process::id()));
+    use std::{
+        collections::BTreeMap,
+        ffi::OsString,
+        io::{self, BufRead, BufReader, Read, Write},
+        os::unix::net::UnixListener,
+        time::Instant,
+    };
+
+    #[derive(Default)]
+    struct Environment {
+        vars: BTreeMap<String, OsString>,
+        running: bool,
+    }
+    impl Environment {
+        fn set(&mut self, name: &str, value: impl Into<OsString>) {
+            self.vars.insert(name.into(), value.into());
+        }
+    }
+    impl Inherited for Environment {
+        fn var(&self, name: &str) -> Option<OsString> {
+            self.vars.get(name).cloned()
+        }
+        fn id(&self) -> u32 {
+            1
+        }
+        fn ancestors(&self) -> Vec<u32> {
+            vec![]
+        }
+        fn peer(&self, _: &Path) -> io::Result<u32> {
+            if self.running {
+                Ok(1)
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+        fn claimed(&self, _: &Path, _: &str) -> Result<crate::mux::home::Claimed, String> {
+            unreachable!()
+        }
+        fn incarnation(&self, _: u32) -> Option<String> {
+            None
+        }
+    }
+    fn root(label: &str) -> PathBuf {
+        let root = PathBuf::from(format!("/tmp/nd-doc-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
+        root
+    }
+    fn fixture() -> Value {
+        include_str!("../mux/hc/fixtures/identity.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|entry| entry["dir"] == "recv" && entry["msg"]["id"] == 2)
+            .unwrap()["msg"]
+            .clone()
+    }
+    fn serve(root: &Path, response: Option<Value>) -> (Environment, std::thread::JoinHandle<()>) {
         let path = root.join("core.sock");
-        assert!(UnixStream::connect(&path).is_err());
         let listener = UnixListener::bind(&path).unwrap();
+        let mut env = Environment::default();
+        env.set("HC_TERMINAL_SOCKET", path.into_os_string());
+        env.set("HC_SOCKET", root.join("wrong.sock").into_os_string());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -275,51 +404,216 @@ mod tests {
                 .read_line(&mut line)
                 .unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(request["method"], "hello");
-            assert!(request["params"].get("caller").is_none());
-            stream
-                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"version\":\"0.1.23\"}}\n")
-                .unwrap();
+            assert_eq!(request["method"], "server.status");
+            assert_eq!(request["params"], json!({}));
+            if let Some(mut response) = response {
+                response["id"] = request["id"].clone();
+                response["result"]["pid"] = json!(std::process::id());
+                let _ = writeln!(stream, "{response}");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let _ = stream.read(&mut [0]);
+            } else {
+                std::thread::sleep(Duration::from_millis(2200));
+            }
         });
-        let checks = core_checks(&Endpoint::parse(&format!("hc:{}", path.display())));
-        assert_eq!(checks[0].code, "ND-HC-001");
-        assert_eq!(checks[0].severity, HealthSeverity::Info);
-        assert_eq!(checks[1].code, "ND-HC-002");
+        (env, server)
+    }
+    #[test]
+    fn explicit_socket_wins_over_inherited_socket_without_id_mismatch() {
+        let root = root("explicit");
+        let (mut env, server) = serve(&root, Some(fixture()));
+        env.set(
+            "HC_TERMINAL_SOCKET",
+            root.join("wrong-terminal.sock").into_os_string(),
+        );
+        let endpoint = Endpoint::parse(&format!("hc:{}", root.join("core.sock").display()));
+        let checks = core_checks(&endpoint, &env);
+        assert_eq!(
+            checks[0].severity,
+            HealthSeverity::Info,
+            "{}",
+            checks[0].explanation
+        );
         assert_eq!(checks[1].severity, HealthSeverity::Info);
+        assert!(!checks.iter().any(|issue| issue.code == "ND-HC-006"));
         server.join().unwrap();
-        for (version, good) in [
-            ("0.1.22", false),
-            ("0.1.23", true),
-            ("0.1.24", true),
-            ("0.1.23-beta.1", false),
-            ("bad", false),
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn core_socket_identity_version_and_malformed_status() {
+        for (name, version, id, severity) in [
+            (
+                "current",
+                "0.1.23",
+                "36d750db1824d808f38e43fbee6f45a7",
+                HealthSeverity::Info,
+            ),
+            (
+                "old",
+                "0.1.22",
+                "36d750db1824d808f38e43fbee6f45a7",
+                HealthSeverity::Notice,
+            ),
+            ("other", "0.1.23", "other-core", HealthSeverity::Info),
+            (
+                "bad-version",
+                "bad",
+                "36d750db1824d808f38e43fbee6f45a7",
+                HealthSeverity::Notice,
+            ),
         ] {
-            assert_eq!(at_floor(version), good);
+            let root = root(name);
+            let mut reply = fixture();
+            reply["result"]["version"] = json!(version);
+            reply["result"]["core"]["id"] = json!(id);
+            let (env, server) = serve(&root, Some(reply));
+            let checks = core_checks(
+                &Endpoint::parse("hc:36d750db1824d808f38e43fbee6f45a7"),
+                &env,
+            );
+            assert_eq!(
+                checks[0].severity,
+                HealthSeverity::Info,
+                "{}",
+                checks[0].explanation
+            );
+            assert_eq!(checks[1].severity, severity);
+            assert!(checks[0].explanation.contains(version));
+            assert_eq!(
+                checks.iter().any(|issue| issue.code == "ND-HC-006"),
+                name == "other"
+            );
+            if name == "old" {
+                assert!(checks[1].explanation.contains("environment"));
+            }
+            server.join().unwrap();
+            fs::remove_dir_all(root).unwrap();
         }
+        assert!(!at_floor("0.1.23-beta.1"));
+        assert!(at_floor("0.1.24"));
+        let root = root("malformed");
+        let (env, server) = serve(&root, Some(json!({"jsonrpc":"2.0","result":{}})));
+        let checks = core_checks(&Endpoint::parse("hc:expected"), &env);
+        assert_eq!(checks[0].severity, HealthSeverity::Notice);
+        assert!(checks[0].explanation.contains("Invalid core status"));
+        server.join().unwrap();
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn old_core_has_specific_environment_repair() {
-        let root = std::env::temp_dir().join(format!("nd-hc-old-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("core.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            stream
-                .write_all(b"{\"id\":1,\"result\":{\"version\":\"0.1.22\"}}\n")
-                .unwrap();
-        });
-        let checks = core_checks(&Endpoint::parse(&format!("hc:{}", path.display())));
-        assert_eq!(checks[1].code, "ND-HC-002");
-        assert_eq!(checks[1].severity, HealthSeverity::Notice);
-        assert!(checks[1].explanation.contains("environment"));
-        assert!(checks[1].repair.prompt.contains("hc update"));
+    fn core_unavailable_and_stalled_reply_are_bounded() {
+        let root = root("bounds");
+        let mut env = Environment::default();
+        env.set(
+            "HC_TERMINAL_SOCKET",
+            root.join("absent.sock").into_os_string(),
+        );
+        let endpoint = Endpoint::parse("hc:expected");
+        assert_eq!(
+            core_checks(&endpoint, &env)[0].severity,
+            HealthSeverity::Notice
+        );
+        let (env, server) = serve(&root, None);
+        let start = Instant::now();
+        assert_eq!(
+            core_checks(&endpoint, &env)[0].severity,
+            HealthSeverity::Notice
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
         server.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+    fn executable(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::executable::write_executable(path, "#!/bin/sh\nexit 0\n");
+    }
+    #[test]
+    fn app_lookup_uses_inherited_precedence_and_executables() {
+        let root = root("lookup");
+        let mut env = Environment::default();
+        env.set("HOME", root.clone().into_os_string());
+        let local = root.join(".local/bin/herdr-app");
+        executable(&local);
+        assert_eq!(app_binary(&env), Some(local.clone()));
+        let path = root.join("bin/herdr-app");
+        executable(&path);
+        env.set("PATH", path.parent().unwrap().as_os_str().to_owned());
+        assert_eq!(app_binary(&env), Some(path.clone()));
+        let override_path = root.join("override");
+        executable(&override_path);
+        env.set("HERDR_APP_BIN_PATH", override_path.clone().into_os_string());
+        assert_eq!(app_binary(&env), Some(override_path.clone()));
+        let second = root.join("second/herdr-app");
+        executable(&second);
+        env.set(
+            "PATH",
+            std::env::join_paths([path.parent().unwrap(), second.parent().unwrap()]).unwrap(),
+        );
+        assert_eq!(
+            app_candidates(&env),
+            vec![
+                override_path.clone(),
+                path.clone(),
+                second.clone(),
+                local.clone(),
+                PathBuf::from("/Applications/Herdr.app/Contents/MacOS/Herdr"),
+                root.join("Applications/Herdr.app/Contents/MacOS/Herdr")
+            ]
+        );
+        fs::set_permissions(&override_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(app_binary(&env), Some(path.clone()));
+        fs::remove_file(path).unwrap();
+        assert_eq!(app_binary(&env), Some(second.clone()));
+        fs::remove_file(second).unwrap();
+        assert_eq!(app_binary(&env), Some(local));
+        let app = root.join("custom-app");
+        env.set("HERDR_APP_HOME", app.clone().into_os_string());
+        assert_eq!(crate::hc_ui::install::app_home(&root, &env).unwrap(), app);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn missing_app_cli_is_distinct_and_child_uses_inherited_environment() {
+        let root = root("app-env");
+        let mut env = Environment::default();
+        for running in [false, true] {
+            env.running = running;
+            assert!(
+                app_issue(&root, None, &env)
+                    .summary
+                    .contains("CLI could not be found")
+            );
+        }
+        let binary = root.join("herdr-app");
+        executable(&binary);
+        crate::executable::write_executable(
+            &binary,
+            "#!/bin/sh\n[ \"$HOME\" = \"$HERDR_APP_HOME\" ] || exit 7\n[ \"$PATH\" = '/scratch/bin' ] || exit 8\n[ -z \"${XDG_CONFIG_HOME+x}\" ] || exit 9\nprintf '%s\\n' '{\"errors\":[],\"mod\":\"namedrop\"}'\n",
+        );
+        env.set("HOME", root.clone().into_os_string());
+        env.set("PATH", "/scratch/bin");
+        assert_eq!(
+            app_issue(&root, Some(&binary), &env).severity,
+            HealthSeverity::Info
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn absent_app_socket_never_executes_cli() {
+        let root = root("no-launch");
+        let binary = root.join("herdr-app");
+        executable(&binary);
+        let marker = root.join("invoked");
+        crate::executable::write_executable(
+            &binary,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        );
+        let mut env = Environment::default();
+        env.set("HERDR_APP_BIN_PATH", binary.into_os_string());
+        let issue = app_issue(&root, app_binary(&env).as_deref(), &env);
+        assert!(issue.summary.contains("window isn't running"));
+        assert!(!marker.exists());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -375,16 +669,15 @@ mod tests {
         assert_eq!(keys_issue(&app).severity, HealthSeverity::Notice);
         for endpoint in ["/unused/herdr.sock", "rex:/unused/rex.sock"] {
             assert!(
-                crate::diagnose_hc_installation(Some(&root), &state, &Endpoint::parse(endpoint))
-                    .is_empty()
+                crate::diagnose_hc_installation(
+                    Some(&root),
+                    &state,
+                    &Endpoint::parse(endpoint),
+                    &Environment::default()
+                )
+                .is_empty()
             );
         }
-        let checks = core_checks(&Endpoint::parse(&format!(
-            "hc:{}",
-            root.join("missing.sock").display()
-        )));
-        assert_eq!(checks[0].code, "ND-HC-001");
-        assert_eq!(checks[0].severity, HealthSeverity::Notice);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

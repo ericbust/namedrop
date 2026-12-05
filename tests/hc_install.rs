@@ -1,5 +1,7 @@
 #[path = "support/binary.rs"]
 mod binary;
+#[path = "support/executable.rs"]
+mod executable;
 
 use serde_json::{Value, json};
 use std::{
@@ -31,11 +33,10 @@ impl Fixture {
         }
         let runtime = root.join("state/runtime");
         symlink(binary::namedrop_path(), runtime.join("current/namedrop")).unwrap();
-        fs::write(
+        executable::write_executable(
             runtime.join("namedrop"),
             "#!/bin/sh\nexec \"${0%/*}/current/namedrop\" \"$@\"\n",
-        )
-        .unwrap();
+        );
         fs::set_permissions(runtime.join("namedrop"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(runtime.join("owner"), "standalone\n").unwrap();
         fs::write(runtime.join("host"), "hc\n").unwrap();

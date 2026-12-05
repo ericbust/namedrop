@@ -301,7 +301,7 @@ mod tests {
         fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
         fs::write(state.join("runtime/host"), "rex\n").unwrap();
         let launcher = state.join("runtime/namedrop");
-        fs::write(&launcher, "#!/bin/sh\n").unwrap();
+        crate::executable::write_executable(&launcher, "#!/bin/sh\n");
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(app.join("keys.json"), "{\"global\":{\"alt-shift-i\":\"person.action\",\"ctrl-k\":\"keep\"},\"terminal\":{\"ctrl-c\":\"copy\"}}").unwrap();
         let dirs = InheritedDirectories::default();
