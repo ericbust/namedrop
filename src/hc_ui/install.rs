@@ -354,6 +354,10 @@ fn install_files_inner(
     })?;
     if !same_app
         && let Some(old_module) = previous["module"].as_str()
+        && !Path::new(old_module)
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|old| same_directory(old, app))
         && let Err(error) = remove_app_files(Path::new(old_module), &previous, |path, text| {
             crate::install::replace_if_changed(&lease, path, text, Some(0o600))
         })
@@ -363,6 +367,17 @@ fn install_files_inner(
         );
     }
     Ok(result)
+}
+
+// A recorded home that was deleted could not be resolved before the
+// install, so its spelling is compared again once the new home exists.
+fn same_directory(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    installed_runtime::packages::same(left, right)
+        || fs::metadata(left)
+            .ok()
+            .zip(fs::metadata(right).ok())
+            .is_some_and(|(left, right)| (left.dev(), left.ino()) == (right.dev(), right.ino()))
 }
 
 fn remove_app_files(

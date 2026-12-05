@@ -93,11 +93,14 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     (place / 'via').symlink_to(place, target_is_directory=True)
     env = dict(HOME=str(home), PATH=f'{tools}:/usr/bin:/bin', SHELL='/bin/none',
                NAMEDROP_STATE_DIR=str(place / 'state'), HERDR_APP_HOME=str(real))
-    # Install, reinstall through an alias, then reinstall after the mod folder was deleted.
-    for step, app_home in enumerate((real, place / 'via/app', real)):
+    # Install, reinstall through an alias, reinstall after the mod folder was deleted,
+    # then reinstall through the alias after the whole app home was deleted.
+    for step, app_home in enumerate((real, place / 'via/app', real, place / 'via/app')):
         env['HERDR_APP_HOME'] = str(app_home)
         if step == 2:
             shutil.rmtree(real / 'mods/namedrop')
+        if step == 3:
+            shutil.rmtree(real)
         result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--host', 'hc', '--yes'],
                                 env=env, cwd=release, capture_output=True, timeout=45)
         assert result.returncode == 0, (result.stdout, result.stderr)
