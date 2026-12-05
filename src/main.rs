@@ -250,6 +250,10 @@ fn main() -> ExitCode {
             );
         }
     };
+    if cli.hc_unbuilt() {
+        eprintln!("not built yet");
+        return ExitCode::from(69);
+    }
     let selected_state = cli.explicit_state().map(Path::to_path_buf).or_else(|| {
         let rex =
             || locator::state_directory(None, namedrop::mux::MuxKind::Rex, |n| inherited.var(n));
@@ -313,6 +317,11 @@ fn main() -> ExitCode {
         return rex_action_result(state.ok_or_else(state_required).and_then(|state| {
             namedrop::rex_bridge::ensure(&state, &endpoint).map(|_| serde_json::Value::Null)
         }));
+    }
+    if let Some((name, _)) = cli.hc_action()
+        && let Err(error) = namedrop::ui_action::action(name)
+    {
+        return rex_action_result(Err(error));
     }
     if let Some(name) = cli.rex_action()
         && let Err(error) = namedrop::rex_ui::action(name)
@@ -504,6 +513,9 @@ fn main() -> ExitCode {
     // does.
     if let Some(name) = cli.rex_action() {
         return rex_action_result(run_rex_action(name, &cli.runtime, inherited));
+    }
+    if let Some((name, terminal)) = cli.hc_action() {
+        return rex_action_result(run_hc_action(name, terminal, &cli.runtime, inherited));
     }
     if cli.is_dashboard_server() {
         let Some(state) = selected_state else {
@@ -1214,29 +1226,49 @@ fn run_rex_action(
     with_runtime_options(options, inherited, |runtime| rex_action_in(runtime, action))
 }
 
+fn run_hc_action(
+    name: &str,
+    terminal: Option<&str>,
+    options: &RuntimeOptions,
+    inherited: &dyn Inherited,
+) -> Result<serde_json::Value, String> {
+    let action = namedrop::ui_action::action(name)?;
+    let mut options = options.clone();
+    let mut target_endpoint = None;
+    if let Some(terminal) = terminal {
+        let place = home::hc_action_place(&options.flags(), inherited, terminal)?;
+        target_endpoint = Some(place.endpoint.clone());
+        options.endpoint = options.endpoint.or(Some(place.endpoint.key));
+        options.space = place.space.map(|space| space.as_str().to_owned());
+        options.pane = place.pane.map(|pane| pane.as_str().to_owned());
+    }
+    match home::resolve(&options.flags(), inherited)?.kind() {
+        namedrop::mux::MuxKind::Hc => {}
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {
+            return Err("This action requires an hc: endpoint".into());
+        }
+    }
+    with_runtime_options(&options, inherited, |runtime| {
+        if target_endpoint
+            .as_ref()
+            .is_some_and(|expected| expected != runtime.mux.endpoint())
+        {
+            return Err(namedrop::mux::MuxError::Unavailable(
+                "Herdr app core changed while resolving the action target".into(),
+            )
+            .to_string());
+        }
+        namedrop::ui_action::run(runtime, action, naming_ui::launch_in_runtime, rex_activate)
+    })
+}
+
 /// A palette action, run as its command runs, with the helpers that command
 /// starts: activation starts the deferred-command worker, as `activate` does.
 fn rex_action_in(
     runtime: &Runtime<'_>,
     action: namedrop::rex_ui::Action,
 ) -> Result<serde_json::Value, String> {
-    use namedrop::rex_ui::Action;
-    let empty = serde_json::json!({});
-    match action {
-        Action::Popup(mode) => naming_ui::launch_in_runtime(runtime, mode),
-        Action::Activate => {
-            let report = rex_activate(runtime);
-            let _ = namedrop::deferred_commands::ensure_worker(
-                runtime.state_directory,
-                runtime.session_socket_id,
-            );
-            report
-        }
-        Action::Channels => namedrop::dashboard::open(runtime, true, None, None, None),
-        Action::Pause => execute_control_operation("worktree.pause", empty, runtime),
-        Action::Resume => execute_control_operation("worktree.resume", empty, runtime),
-        Action::Deactivate => execute_lifecycle_operation("deactivate", empty, runtime),
-    }
+    namedrop::ui_action::run(runtime, action, naming_ui::launch_in_runtime, rex_activate)
 }
 
 /// A Rex layer keeps a quick failure open with no way to close it, so a
@@ -1512,7 +1544,7 @@ fn with_runtime_options<T>(
                 .expect("a Herdr home has a location");
             return with_herdr_runtime(options, &location, &state_directory, action);
         }
-        Home::Rex(place) => place,
+        Home::Rex(place) | Home::Hc(place) => place,
         Home::RexDeferred(_) => {
             return Err("a deferred Rex place runs no command of its own".to_owned());
         }
@@ -1520,18 +1552,28 @@ fn with_runtime_options<T>(
     if let Some(marker) = namedrop::retirement(&state_directory)? {
         return Err(marker.message());
     }
-    let _ = namedrop::rex_bridge::ensure(&state_directory, &place.endpoint);
+    match place.endpoint.kind {
+        namedrop::mux::MuxKind::Rex => {
+            let _ = namedrop::rex_bridge::ensure(&state_directory, &place.endpoint);
+        }
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Hc => {}
+    }
     let directories = namedrop::InheritedDirectories::from_environment();
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
-    let mux = namedrop::mux::connect(
+    let mux = namedrop::mux::connect_inherited(
         &state_directory,
         &place.endpoint,
         Budget::ADAPTER_DEFAULT,
         Arc::default(),
+        inherited,
     )
     .map_err(|error| error.to_string())?;
     let clock = SystemClock;
     let ids = ProcessIds::default();
+    let session_endpoint = match place.endpoint.kind {
+        namedrop::mux::MuxKind::Hc => &mux.endpoint().key,
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => &place.endpoint.key,
+    };
     action(&LifecycleRuntime {
         state_directory: &state_directory,
         home_directory: directories.home(),
@@ -1539,7 +1581,7 @@ fn with_runtime_options<T>(
         cwd: &cwd,
         workspace_id: place.space.as_ref().map(namedrop::SpaceId::as_str),
         current_pane_id: place.pane.as_ref().map(namedrop::mux::PaneId::as_str),
-        session_socket_id: &place.endpoint.key,
+        session_socket_id: session_endpoint,
         mux: &mux,
         clock: &clock,
         ids: &ids,
@@ -1778,6 +1820,7 @@ fn run_mailbox_wake_hook(
                     AfterScheduling::Wait { gate },
                 );
             }
+            Home::Hc(_) => return Ok(()),
             Home::Herdr | Home::RexDeferred(_) => {}
         }
         let location = home

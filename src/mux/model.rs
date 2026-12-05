@@ -31,8 +31,7 @@ pub enum MuxKind {
 
 impl PartialEq for Endpoint {
     fn eq(&self, other: &Self) -> bool {
-        std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
-            && self.key == other.key
+        self.kind.same_kind(other.kind) && self.key == other.key
     }
 }
 
@@ -53,6 +52,10 @@ pub const REX_SCHEME: &str = "rex:";
 pub const HC_SCHEME: &str = "hc:";
 
 impl MuxKind {
+    pub(crate) fn same_kind(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+
     pub fn text<'a>(self, herdr: &'a str, rex: &'a str, hc: &'a str) -> &'a str {
         match self {
             Self::Herdr => herdr,
@@ -417,6 +420,24 @@ pub enum Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoint_identity_compares_every_host_and_its_key() {
+        let kinds = [MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc];
+        for (left_index, left) in kinds.iter().enumerate() {
+            for (right_index, right) in kinds.iter().enumerate() {
+                let endpoint = |kind, key: &str| Endpoint {
+                    kind,
+                    key: key.into(),
+                };
+                assert_eq!(
+                    endpoint(*left, "same") == endpoint(*right, "same"),
+                    left_index == right_index
+                );
+                assert_ne!(endpoint(*left, "first"), endpoint(*right, "second"));
+            }
+        }
+    }
 
     #[test]
     fn agent_state_reads_the_multiplexer_status_and_prints_it_back() {

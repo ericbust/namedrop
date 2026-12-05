@@ -673,6 +673,11 @@ fn help(words: &mut Words, mut command: clap::Command, path: &str) {
     );
     words.check(&format!("help {path}"), command.render_help().to_string());
     for child in command.get_subcommands().cloned() {
+        if path == "namedrop" && child.get_name() == "hc" {
+            // The hidden Herdr app commands name that app on every host.
+            assert!(child.is_hide_set());
+            continue;
+        }
         let name = format!("{path} {}", child.get_name());
         help(words, child, &name);
     }
