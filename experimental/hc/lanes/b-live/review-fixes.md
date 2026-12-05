@@ -1,6 +1,6 @@
 # Lane B review fix evidence
 
-The fixes are uncommitted. Only the Herdr app integration, its workflow and Lane B notes changed. No app or core was started during this round.
+Only the Herdr app integration, its workflow and Lane B notes changed. No app or core was started during this round.
 
 `python3 experimental/hc/lanes/b-live/review-regressions.py` copies the integration into a temporary directory, verifies current code, then replaces only `main.js`, `model.js` and the workflow with their versions from `94f50709bce7c435a1751abfb4581b6858a3a834`. The same tests produce 15 expected failures against that baseline. The script then removes individual guards and cancellation calls from copies of current code. It leaves the checkout intact.
 
@@ -33,4 +33,4 @@ Verification:
 - `python3 -m py_compile integrations/herdr-app/test/live.py` → exit 0.
 - `git diff --check` → exit 0.
 
-The updated live runner has not been run during this round. It preserves `nd-live` docking, saves `needs-you-toast.png` after changing a named idle terminal to blocked, and asserts a toast overlay with no mod errors. The integrator's next check is `ND_HC_ROOT=/tmp/ndhc-b ND_HC_SESSION=nd-b python3 -I integrations/herdr-app/test/live.py`, followed by screenshot inspection.
+The integrator then ran the updated live runner, and it passed. It preserves `nd-live` docking, saves `needs-you-toast.png` after changing a named idle terminal to blocked, and asserts a toast overlay with no mod errors. The command is `ND_HC_ROOT=/tmp/ndhc-b ND_HC_SESSION=nd-b python3 -I integrations/herdr-app/test/live.py`.

@@ -6,7 +6,7 @@ The Node harness executes a real stub binary for all ten action names and verifi
 
 The updated runner keeps the scratch `nd-live` dock. After saving `roster.png`, it clears any existing toast, checks that none remains, and changes the named `@idle` terminal's `namedrop.status` from `idle` to `blocked`. It waits one second, saves `needs-you-toast.png` and `needs-you-status.json`, and requires `"toast"` in the status receipt's `overlays` array with no mod errors. The saved app 0.1.20 receipt uses string overlay IDs. The screenshot needs visual inspection to confirm the notification text.
 
-This needs-you check has not been run live yet. The earlier run below predates it and provides no evidence for the new screenshot or assertion.
+The integrator ran this check after the fix round. `needs-you-status.json` records the toast overlay with no mod errors, and the screenshot showed `@idle needs you`.
 
 Known limit: needs-you notifications track transitions only in the shown space while the Namedrop mod is shown. They do not monitor other spaces in the background.
 
