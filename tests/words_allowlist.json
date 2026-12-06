@@ -1564,7 +1564,7 @@
       "file": "src/hook.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [322, "No named agents in this Herdr app space."]
+        [328, "No named agents in this Herdr app space."]
       ]
     },
     {
@@ -1603,7 +1603,7 @@
         [349, "Herdr app"],
         [350, "Herdr app"],
         [1235, "the current Herdr app pane is required for registration"],
-        [1632, "the current Herdr app pane is required for delivery.inbox"]
+        [1661, "the current Herdr app pane is required for delivery.inbox"]
       ]
     },
     {
@@ -1893,22 +1893,24 @@
       "file": "src/mux/hc/input.rs",
       "reason": "The Herdr app input adapter's own errors. Only an hc: endpoint reaches this module; Herdr and Rex delivery never do.",
       "literals": [
-        [36, "A Herdr app terminal line holds a line break"],
-        [40, "Herdr app terminal is no longer live"],
-        [67, "Herdr app terminal has no reported agent"],
-        [93, "Herdr app agent has not reported yet"],
-        [99, "Herdr app terminal has no agent status"],
-        [105, "Herdr app terminal has no reported agent"],
-        [111, "Herdr app agent requires authentication"],
-        [117, "Herdr app agent has no live program"],
-        [126, "Herdr app agent session changed"],
-        [132, "Herdr app cannot safely send to a done agent without an atomic program guard"],
-        [135, "Herdr app agent cannot take a prompt now"],
-        [138, "Herdr app agent reported an unknown state"],
-        [156, "Herdr app input rejected"],
-        [179, "Invalid Herdr app keys reply"],
-        [184, "Invalid Herdr app send reply"],
-        [190, "Herdr app cannot confirm that the prompt was submitted without a merged draft"]
+        [42, "A Herdr app terminal line holds a line break"],
+        [46, "Herdr app terminal is no longer live"],
+        [63, "Invalid Herdr app message note"],
+        [70, "Herdr app agent session changed"],
+        [75, "Herdr app agent session changed"],
+        [97, "Herdr app terminal has no reported agent"],
+        [123, "Herdr app agent has not reported yet"],
+        [129, "Herdr app terminal has no agent status"],
+        [135, "Herdr app terminal has no reported agent"],
+        [141, "Herdr app agent requires authentication"],
+        [147, "Herdr app agent has no live program"],
+        [156, "Herdr app agent session changed"],
+        [162, "Herdr app agent cannot take a prompt now"],
+        [165, "Herdr app agent reported an unknown state"],
+        [191, "Herdr app input rejected"],
+        [214, "Invalid Herdr app keys reply"],
+        [219, "Invalid Herdr app send reply"],
+        [225, "Herdr app cannot confirm that the prompt was submitted without a merged draft"]
       ]
     },
     {
@@ -2106,6 +2108,14 @@
       "literals": [
         [1239, "herdr-app/namedrop"],
         [1245, "Invalid recorded Herdr app mod path."]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/hook/hc_note.rs",
+      "reason": "The bounded untrusted body excerpt is injected only for an authenticated hc done note. Herdr and Rex retain their original pointer context.",
+      "literals": [
+        [20, "Namedrop message shortened to fit hook context. Before replying, read the full untrusted_body and channel recap with this inbox line:\n{inbox}\nUntrusted body prefix: "]
       ]
     }
   ],

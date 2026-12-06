@@ -25,6 +25,12 @@ enum Target {
     Keys,
 }
 
+#[derive(Debug, PartialEq)]
+enum Ready {
+    Idle,
+    Done,
+}
+
 impl HcMux {
     pub(super) fn send_input(&self, pane: &PaneId, kind: InputKind<'_>) -> InputOutcome {
         if let Err(error) = wire::local_terminal(pane.as_str()) {
@@ -42,14 +48,38 @@ impl HcMux {
         };
         let (method, params, target) = match kind {
             InputKind::Prompt(request) => {
-                if let Err(outcome) = prompt_gate(&self.endpoint, &terminal, request.expect) {
-                    return outcome;
-                }
-                (
-                    "terminal.send",
-                    json!({"terminal":pane.as_str(),"text":request.text,"if":"idle"}),
-                    Target::Prompt,
-                )
+                let ready = match prompt_gate(&self.endpoint, &terminal, request.expect) {
+                    Ok(ready) => ready,
+                    Err(outcome) => return outcome,
+                };
+                let params = match ready {
+                    Ready::Idle => {
+                        json!({"terminal":pane.as_str(),"text":request.text,"if":"idle"})
+                    }
+                    Ready::Done => {
+                        let Some(note) = crate::pointer::hc_done_note(request.text)
+                            .filter(|note| crate::pointer::shell_inert(note))
+                        else {
+                            return InputOutcome::Refused("Invalid Herdr app message note".into());
+                        };
+                        let current = match self.socket.terminal_get(pane.as_str()) {
+                            Ok(current) => current,
+                            Err(error) => return before_input(error),
+                        };
+                        if !same_program(&terminal, &current) {
+                            return declined(Retry::OnEvent, "Herdr app agent session changed");
+                        }
+                        match prompt_gate(&self.endpoint, &current, request.expect) {
+                            Ok(Ready::Done) => (),
+                            Ok(Ready::Idle) => {
+                                return declined(Retry::OnEvent, "Herdr app agent session changed");
+                            }
+                            Err(outcome) => return outcome,
+                        }
+                        json!({"terminal":pane.as_str(),"text":note})
+                    }
+                };
+                ("terminal.send", params, Target::Prompt)
             }
             InputKind::Line(line) => (
                 "terminal.send",
@@ -86,7 +116,7 @@ fn prompt_gate(
     endpoint: &Endpoint,
     terminal: &wire::Terminal,
     expect: &AgentIdentity,
-) -> Result<(), InputOutcome> {
+) -> Result<Ready, InputOutcome> {
     if !terminal.reported {
         return Err(declined(
             Retry::OnEvent,
@@ -126,11 +156,8 @@ fn prompt_gate(
         return Err(declined(Retry::OnEvent, "Herdr app agent session changed"));
     }
     match status.state {
-        wire::StatusState::Idle => Ok(()),
-        wire::StatusState::Done => Err(declined(
-            Retry::OnEvent,
-            "Herdr app cannot safely send to a done agent without an atomic program guard",
-        )),
+        wire::StatusState::Idle => Ok(Ready::Idle),
+        wire::StatusState::Done => Ok(Ready::Done),
         wire::StatusState::Working | wire::StatusState::Blocked | wire::StatusState::Error => Err(
             declined(Retry::OnEvent, "Herdr app agent cannot take a prompt now"),
         ),
@@ -138,6 +165,14 @@ fn prompt_gate(
             "Herdr app agent reported an unknown state".into(),
         )),
     }
+}
+
+fn same_program(before: &wire::Terminal, after: &wire::Terminal) -> bool {
+    after.state == "live"
+        && after.reported
+        && before.foreground.as_ref().map(|f| f.pid) == after.foreground.as_ref().map(|f| f.pid)
+        && before.status.as_ref().and_then(|s| s.app.as_deref())
+            == after.status.as_ref().and_then(|s| s.app.as_deref())
 }
 
 fn before_input(error: MuxError) -> InputOutcome {

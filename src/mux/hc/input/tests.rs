@@ -140,11 +140,11 @@ fn idle_prompt_uses_native_gate_through_mux_input() {
     assert!(INPUT_BUDGET.timeout >= Duration::from_secs(60));
 }
 #[test]
-fn done_boot_busy_auth_error_null_and_stale_identity_never_type() {
+fn boot_busy_auth_error_null_and_stale_identity_never_type() {
     let base = terminal();
     let expect = expected(&base);
     let mut cases = Vec::new();
-    for state in ["done", "working", "blocked", "error", "future"] {
+    for state in ["working", "blocked", "error", "future"] {
         let mut t = base.clone();
         t["status"]["state"] = state.into();
         cases.push(t);
@@ -273,6 +273,107 @@ fn own_timeout_is_ambiguous_and_is_not_retried() {
     );
     assert!(matches!(test.prompt(&expect), InputOutcome::Ambiguous(_)));
     assert_eq!(test.finish().len(), 2);
+}
+
+#[test]
+fn done_rereads_same_program_and_sends_only_one_inert_note() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    for status in [json!("done"), Value::Null, json!("idle"), json!("working")] {
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.get", t.clone()),
+                (
+                    "terminal.send",
+                    json!({"status":status,"started":null,"turn":1}),
+                ),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert!(matches!(test.prompt(&expect), InputOutcome::Ambiguous(_)));
+        let requests = test.finish();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2]["params"],
+            json!({"terminal":"t7","text":crate::pointer::hc_done_note("hello").unwrap()})
+        );
+        assert!(crate::pointer::shell_inert(
+            requests[2]["params"]["text"].as_str().unwrap()
+        ));
+    }
+}
+
+#[test]
+fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let mut cases = Vec::new();
+    for state in ["idle", "blocked", "working", "error", "future"] {
+        let mut changed = t.clone();
+        changed["status"]["state"] = state.into();
+        cases.push(changed);
+    }
+    for (path, value) in [
+        ("/foreground/pid", json!(12)),
+        ("/foreground", Value::Null),
+        ("/status/app", json!("other-agent")),
+        ("/status", Value::Null),
+        ("/reported", json!(false)),
+        ("/state", json!("finished")),
+    ] {
+        let mut changed = t.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        cases.push(changed);
+    }
+    let mut auth = t.clone();
+    auth["status"]["kind"] = "auth".into();
+    cases.push(auth);
+    for changed in cases {
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.get", changed.clone()),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert!(
+            matches!(
+                test.prompt(&expect),
+                InputOutcome::Declined(..) | InputOutcome::Refused(_)
+            ),
+            "{changed}"
+        );
+        assert_eq!(test.finish().len(), 2);
+    }
+}
+
+#[test]
+fn done_send_timeout_is_ambiguous_and_never_retried() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t.clone()),
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":null,"started":null,"turn":1}),
+            ),
+        ],
+        Budget {
+            timeout: Duration::from_millis(40),
+            max_output_bytes: 4096,
+        },
+        true,
+    );
+    assert!(matches!(test.prompt(&expect), InputOutcome::Ambiguous(_)));
+    assert_eq!(test.finish().len(), 3);
 }
 #[test]
 fn outcome_mapping_replays_recorded_agent_and_shell_exchanges() {
@@ -436,7 +537,7 @@ fn live_input() {
 }
 
 #[test]
-fn recorded_done_terminals_have_no_safe_prompt_gate() {
+fn recorded_done_terminals_require_a_note() {
     let mut checked = 0;
     for fixture in [
         include_str!("../fixtures/d_done.jsonl"),
@@ -463,9 +564,7 @@ fn recorded_done_terminals_have_no_safe_prompt_gate() {
                 &wire::decode(t).unwrap(),
                 &expect,
             );
-            assert!(
-                matches!(outcome, Err(InputOutcome::Declined(Retry::OnEvent, why)) if why.contains("atomic program guard"))
-            );
+            assert_eq!(outcome, Ok(Ready::Done));
             checked += 1;
         }
     }

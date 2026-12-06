@@ -1481,11 +1481,20 @@ where
 /// What a submitted prompt carries. The hook only selects with it; everything
 /// it then derives comes from the reconstruction it matched.
 pub(crate) enum CarriedDelivery<'a> {
+    HcNote {
+        text: &'a str,
+    },
     /// A whole envelope, typed before pointers existed.
-    Envelope { envelope: Value, leftover: bool },
+    Envelope {
+        envelope: Value,
+        leftover: bool,
+    },
     /// Text holding a pointer header, and whether non-blank text surrounds the
     /// block it arrived in.
-    Pointer { text: &'a str, outside: bool },
+    Pointer {
+        text: &'a str,
+        outside: bool,
+    },
 }
 
 /// What a session whose context was rebuilt must be told: the deliveries it
@@ -1531,6 +1540,7 @@ where
 /// still owes, with the facts the final-reply plan reads. `control` is set
 /// only for a pointer, whose prompt does not hold the details.
 pub(crate) struct AuthenticatedDelivery {
+    pub hc_note: bool,
     pub envelope: Value,
     pub control: Option<DeliveryControl>,
     pub leftover: bool,
@@ -1550,6 +1560,7 @@ pub(crate) struct AuthenticatedDelivery {
 /// prints would attest and arm the dispatch again.
 pub(crate) fn authenticate_delivery_prompt<M, C, I>(
     carried: &CarriedDelivery<'_>,
+    submitted_session: Option<&str>,
     runtime: &LifecycleRuntime<'_, M, C, I>,
 ) -> Option<AuthenticatedDelivery>
 where
@@ -1563,6 +1574,20 @@ where
             let value = serde_json::to_value(&outstanding)
                 .map_err(|error| crate::StoreError::invalid_input(error.to_string()))?;
             let leftover = match carried {
+                CarriedDelivery::HcNote { text } => match runtime.mux.endpoint().kind {
+                    crate::mux::MuxKind::Hc if submitted_session == Some(session.as_str()) => {
+                        transaction
+                            .delivery_pointer(namespace, attempt_id)?
+                            .filter(|pointer| !pointer.presented)
+                            .and_then(|pointer| crate::pointer::prompt(&value, &pointer))
+                            .and_then(|expected| crate::pointer::hc_done_note(&expected))
+                            .filter(|expected| expected == text)
+                            .map(|_| false)
+                    }
+                    crate::mux::MuxKind::Hc
+                    | crate::mux::MuxKind::Herdr
+                    | crate::mux::MuxKind::Rex => None,
+                },
                 CarriedDelivery::Envelope { envelope, leftover } => (value == *envelope
                     && transaction
                         .delivery_pointer(namespace, attempt_id)?
@@ -1580,7 +1605,10 @@ where
             let Some(leftover) = leftover else {
                 continue;
             };
-            let pointer = matches!(carried, CarriedDelivery::Pointer { .. });
+            let pointer = matches!(
+                carried,
+                CarriedDelivery::Pointer { .. } | CarriedDelivery::HcNote { .. }
+            );
             if pointer {
                 transaction.mark_pointer_presented(
                     namespace,
@@ -1589,6 +1617,7 @@ where
                 )?;
             }
             return Ok(Some(AuthenticatedDelivery {
+                hc_note: matches!(carried, CarriedDelivery::HcNote { .. }),
                 kind: DeliveryKind::of(&outstanding.control),
                 answers: transaction.own_message_answered(namespace, attempt_id)?,
                 relayed: transaction.relays_to_person(namespace, attempt_id)?,
