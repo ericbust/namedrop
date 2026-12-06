@@ -528,14 +528,23 @@ mod tests {
         let module = root.join("mods/namedrop");
         fs::create_dir_all(&module).unwrap();
         fs::create_dir_all(root.join("layouts")).unwrap();
-        fs::write(root.join("layouts/broken.json"), "{broken").unwrap();
-        assert!(
-            remove_app_files(&module, &json!({}), |_, _| panic!(
-                "must clean layouts first"
-            ))
-            .is_err()
-        );
+        fs::write(root.join("layouts/stray.json"), "{\"id\":\"wip\",}").unwrap();
+        fs::write(
+            root.join("layouts/broken.json"),
+            "{\"content\":{\"props\":{\"namedropOwner\":\"namedrop-dock-v1\"}},",
+        )
+        .unwrap();
+        let error = remove_app_files(&module, &json!({}), |_, _| {
+            panic!("must clean layouts first")
+        })
+        .unwrap_err();
+        assert!(error.contains("broken.json"), "{error}");
         assert!(module.is_dir());
+        fs::remove_file(root.join("layouts/broken.json")).unwrap();
+        assert!(
+            super::super::dock::undock_all(&root).is_ok(),
+            "an unreadable layout without our block is skipped"
+        );
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -250,7 +250,13 @@ fn has_owned(tree: &Value) -> bool {
 fn undock_layout(app: &Path, name: &str, state: &mut DockState) -> Result<bool, String> {
     let path = layout_path(app, name)?;
     let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let mut tree: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut tree: Value = match serde_json::from_str(&text) {
+        Ok(tree) => tree,
+        Err(error) if state.layouts.contains_key(name) || text.contains(OWNER) => {
+            return Err(format!("{} can't be read: {error}", path.display()));
+        }
+        Err(_) => return Ok(false),
+    };
     let saved = state.layouts.get(name);
     if let Some(saved) = saved
         && text == saved.after
@@ -270,6 +276,7 @@ fn undock_layout(app: &Path, name: &str, state: &mut DockState) -> Result<bool, 
         }
         let mut unwrapped = None;
         if let Some(saved) = saved
+            && saved.wrapper.is_some()
             && saved.wrapper.as_deref() == tree["id"].as_str()
             && tree["children"]
                 .as_array()
@@ -414,7 +421,9 @@ pub fn apply(app: &Path, request: DockRequest) -> Result<Value, String> {
             {
                 continue;
             }
-            let (_, existing) = current_layout(app, &json!({"layout":candidate}))?;
+            let Ok((_, existing)) = current_layout(app, &json!({"layout":candidate})) else {
+                continue;
+            };
             if has_owned(&existing) && shown_namedrop(app, candidate, &existing)? {
                 app_call(app, json!({"do":"layout.switch","args":{"name":candidate}}))?;
                 return Ok(
@@ -431,7 +440,9 @@ pub fn apply(app: &Path, request: DockRequest) -> Result<Value, String> {
             let Some(candidate) = path.file_stem().and_then(|name| name.to_str()) else {
                 continue;
             };
-            let (_, existing) = current_layout(app, &json!({"layout":candidate}))?;
+            let Ok((_, existing)) = current_layout(app, &json!({"layout":candidate})) else {
+                continue;
+            };
             if existing["cloned_from"]["name"] == original
                 && has_owned(&existing)
                 && shown_namedrop(app, candidate, &existing)?

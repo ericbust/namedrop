@@ -2098,9 +2098,9 @@
         [100, "Invalid Herdr app layout name"],
         [222, "Herdr app did not report its current layout"],
         [232, "The current Herdr app layout was not applied. Fix layouts/{name}.json before docking."],
-        [336, "Install Namedrop in this Herdr app home before docking. Run sh scripts/install.sh --host hc."],
-        [376, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu, then run namedrop hc dock again."],
-        [538, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu."]
+        [343, "Install Namedrop in this Herdr app home before docking. Run sh scripts/install.sh --host hc."],
+        [383, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu, then run namedrop hc dock again."],
+        [549, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu."]
       ]
     }
   ],
