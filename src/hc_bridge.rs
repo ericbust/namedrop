@@ -75,7 +75,10 @@ fn heartbeat(state: &Path, endpoint: &Endpoint, connected: bool) -> io::Result<(
         pid: std::process::id(),
         connected,
     };
-    fs::write(heartbeat_path(state, endpoint), serde_json::to_vec(&value)?)
+    let path = heartbeat_path(state, endpoint);
+    let staged = path.with_extension(format!("{}.tmp", value.pid));
+    fs::write(&staged, serde_json::to_vec(&value)?)?;
+    fs::rename(&staged, &path)
 }
 pub fn alive(state: &Path, endpoint: &Endpoint) -> bool {
     let path = heartbeat_path(state, endpoint);

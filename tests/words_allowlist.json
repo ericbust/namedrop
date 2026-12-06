@@ -2077,10 +2077,10 @@
       "file": "src/hc_bridge.rs",
       "reason": "Herdr app bridge, effect and Doctor messages and protocol names, reachable only through hc dispatch. Existing Herdr and Rex paths do not use these literals.",
       "literals": [
-        [120, "Herdr app core identity changed"],
-        [135, "Herdr app core socket is missing"],
-        [132, "Herdr app connection has no socket"],
-        [167, "Herdr app bridge did not become ready"]
+        [123, "Herdr app core identity changed"],
+        [138, "Herdr app core socket is missing"],
+        [135, "Herdr app connection has no socket"],
+        [170, "Herdr app bridge did not become ready"]
       ]
     },
     {
