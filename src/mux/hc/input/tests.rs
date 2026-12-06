@@ -478,7 +478,7 @@ fn outcome_mapping_replays_recorded_agent_and_shell_exchanges() {
             } else {
                 let outcome = accepted(Target::Prompt, msg["result"].clone());
                 let result = &msg["result"];
-                if result["status"].is_string() && result["started"].is_boolean() {
+                if result["status"].is_string() && result["started"] == true {
                     assert_eq!(outcome, InputOutcome::Delivered);
                 } else {
                     assert!(matches!(outcome, InputOutcome::Ambiguous(_)));
@@ -527,15 +527,21 @@ fn every_server_outcome_uses_kind_even_when_code_and_prose_disagree() {
         rejected(&json!({"message":"not found"})),
         InputOutcome::Ambiguous(_)
     ));
-    for started in [json!(true), json!(false)] {
-        assert_eq!(
-            accepted(
-                Target::Prompt,
-                json!({"status":"idle","started":started,"turn":1})
-            ),
-            InputOutcome::Delivered
-        );
-    }
+    assert_eq!(
+        accepted(
+            Target::Prompt,
+            json!({"status":"idle","started":true,"turn":1})
+        ),
+        InputOutcome::Delivered
+    );
+    // A swallowed prompt (a dialog or /help on screen) leaves the agent idle or done.
+    assert!(matches!(
+        accepted(
+            Target::Prompt,
+            json!({"status":"done","started":false,"turn":1})
+        ),
+        InputOutcome::Ambiguous(_)
+    ));
     for reply in [
         json!({"status":null,"started":null,"turn":1}),
         json!({"status":"done","started":null,"turn":1}),

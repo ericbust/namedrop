@@ -1895,6 +1895,7 @@
       "literals": [
         [45, "A Herdr app terminal line holds a line break"],
         [49, "Herdr app terminal is no longer live"],
+        [66, "Herdr app agent is done and can only take a delivery note now"],
         [72, "Invalid Herdr app message note"],
         [79, "Herdr app agent session changed"],
         [84, "Herdr app agent session changed"],
@@ -1910,8 +1911,8 @@
         [200, "Herdr app input rejected"],
         [223, "Invalid Herdr app keys reply"],
         [229, "Invalid Herdr app send reply"],
-        [236, "Herdr app program changed during the send"],
-        [66, "Herdr app agent is done and can only take a delivery note now"]
+        [237, "Herdr app agent did not start working after the prompt"],
+        [241, "Herdr app program changed during the send"]
       ]
     },
     {

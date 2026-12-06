@@ -229,8 +229,13 @@ fn accepted(target: Target, value: Value) -> InputOutcome {
                 Err(_) => return InputOutcome::Ambiguous("Invalid Herdr app send reply".into()),
             };
             match target {
-                Target::Prompt if sent.status.is_some() && sent.started.is_some() => {
+                Target::Prompt if sent.status.is_some() && sent.started == Some(true) => {
                     InputOutcome::Delivered
+                }
+                Target::Prompt if sent.status.is_some() && sent.started == Some(false) => {
+                    InputOutcome::Ambiguous(
+                        "Herdr app agent did not start working after the prompt".into(),
+                    )
                 }
                 Target::Prompt => {
                     InputOutcome::Ambiguous("Herdr app program changed during the send".into())
