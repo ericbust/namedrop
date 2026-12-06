@@ -142,6 +142,12 @@ pub fn render_command_result_to_text_for(
                     text(&shortcuts["repair"])
                 ));
             }
+            if shortcuts["status"] == "hc_no_module" {
+                lines.push(format!(
+                    "  Shortcuts: Namedrop's Herdr app mod is not installed. {}",
+                    text(&shortcuts["repair"])
+                ));
+            }
             if shortcuts["status"] == "stale_module" {
                 lines.push(format!(
                     "  Shortcuts: Rex still runs an older namedrop.lua. {}",

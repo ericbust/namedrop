@@ -9,8 +9,6 @@ use namedrop::{
     },
     *,
 };
-use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::PathBuf,
@@ -34,7 +32,7 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn doctor_button_context_reaches_only_its_pane_and_session_once_and_expires() {
+fn idle_doctor_sends_full_guidance_without_saving_a_note_request() {
     let scratch =
         Scratch(std::env::temp_dir().join(format!("ndhc-assistance-{}", std::process::id())));
     let state = scratch.0.join("state");
@@ -76,65 +74,13 @@ fn doctor_button_context_reaches_only_its_pane_and_session_once_and_expires() {
     assert!(accepted.contains("accepted the prompt"));
     assert!(accepted.contains("no issue is fixed yet"));
     let prompt = prompts.lock().unwrap()[0].clone();
-    let digest: String = Sha256::digest(prompt.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let note = format!(
-        ": Namedrop Doctor request {digest} waiting. Read Namedrop hook context. If absent, run namedrop doctor."
-    );
-    let input = |session: &str, prompt: &str| {
-        json!({"hook_event_name":"UserPromptSubmit", "session_id":session, "prompt":prompt})
-            .to_string()
-    };
-    let guidance = |value: Option<serde_json::Value>| {
-        value
-            .and_then(|v| {
-                v["hookSpecificOutput"]["additionalContext"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default()
-    };
-    assert!(
-        !guidance(execute_user_prompt_submit_hook(
-            &input("other", &note),
-            &runtime
-        ))
-        .contains(&prompt)
-    );
-    let other_pane = LifecycleRuntime {
-        current_pane_id: Some("t8"),
-        ..runtime
-    };
-    assert!(
-        !guidance(execute_user_prompt_submit_hook(
-            &input("session", &note),
-            &other_pane
-        ))
-        .contains(&prompt)
-    );
-    let context = guidance(execute_user_prompt_submit_hook(
-        &input("session", &note),
-        &runtime,
-    ));
-    assert!(context.contains(&prompt), "{context}");
-    assert!(context.contains("Never cancel a held delivery"));
-    assert!(
-        !guidance(execute_user_prompt_submit_hook(
-            &input("session", &note),
-            &runtime
-        ))
-        .contains(&prompt)
-    );
-    mux.answer("t7", InputOutcome::Delivered);
-    request_doctor_assistance(&runtime, "session").unwrap();
-    clock.0.store(600_100, Ordering::Relaxed);
-    assert!(
-        !guidance(execute_user_prompt_submit_hook(
-            &input("session", &note),
-            &runtime
-        ))
-        .contains(&prompt)
-    );
+    assert!(prompt.starts_with("Namedrop Doctor assistance request for this exact pane"));
+    assert!(prompt.contains("Never cancel a held delivery"));
+    assert!(!fs::read_dir(&state).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("hc-doctor-")
+    }));
 }

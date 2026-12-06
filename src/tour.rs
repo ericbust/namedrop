@@ -514,9 +514,9 @@ where
 /// It runs inside activation and agent events, so it reports instead of
 /// failing: a tour must never block naming or delivery. The marker is claimed
 /// before the popup opens, which makes concurrent callers race on one file
-/// instead of each opening a popup, and a failed open keeps the marker because
-/// retrying a popup on every later event would be worse than missing it once;
-/// the shortcut reopens it any time.
+/// instead of each opening a popup. Herdr and Rex keep the marker on an open
+/// error; the shortcut reopens it any time. The app clears it on failure so
+/// a temporarily unavailable app or mod can show the tour on a later event.
 pub fn show_for_first_agent<M, C, I>(
     runtime: &LifecycleRuntime<'_, M, C, I>,
     discovered: &DiscoveredWorktree,
@@ -572,6 +572,15 @@ where
         Err(error) => return failed("marker_error", error),
     }
     let opened = crate::lifecycle::apply_popup(runtime, PopupScreen::Tour, target.facts());
+    if opened.is_err()
+        && match runtime.mux.endpoint().kind {
+            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => false,
+            crate::mux::MuxKind::Hc => true,
+        }
+        && let Err(error) = reset(runtime.state_directory, CURRENT_ID)
+    {
+        return failed("marker_error", error);
+    }
     if matches!(opened, Ok(crate::mux::Applied::Unsupported))
         && match runtime.mux.endpoint().kind {
             crate::mux::MuxKind::Herdr => false,

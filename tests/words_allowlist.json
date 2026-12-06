@@ -992,8 +992,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1743, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1745, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1738, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1740, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1001,7 +1001,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1749, "plugin_root"]
+        [1744, "plugin_root"]
       ]
     },
     {
@@ -1238,7 +1238,7 @@
       "file": "src/output.rs",
       "reason": "The activation report's Herdr hook lines; a Rex report says Namedrop's.",
       "literals": [
-        [182, "  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude"]
+        [188, "  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude"]
       ]
     },
     {
@@ -1335,7 +1335,7 @@
       "file": "src/tour.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [609, "popup"]
+        [618, "popup"]
       ]
     },
     {
@@ -1554,9 +1554,9 @@
         [866, "Start Codex or Claude Code in a Herdr app pane, then check again."],
         [872, "Start an agent in this Herdr app space?"],
         [1078, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
-        [1151, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
-        [1214, "No Namedrop session identity for this Herdr app pane now."],
-        [1465, "Namedrop could not inspect this Herdr app space safely."]
+        [1146, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
+        [1209, "No Namedrop session identity for this Herdr app pane now."],
+        [1460, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -1564,7 +1564,7 @@
       "file": "src/hook.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [346, "No named agents in this Herdr app space."]
+        [355, "No named agents in this Herdr app space."]
       ]
     },
     {
@@ -1655,13 +1655,14 @@
       "literals": [
         [84, "Herdr app space"],
         [127, "Herdr app space"],
-        [197, "Namedrop deactivated in this Herdr app space. Names and message history are preserved."],
-        [209, "No names in this Herdr app space. Use namedrop name @name to name this pane."],
-        [259, "No saved groups in this Herdr app space."],
-        [281, "Allowed commands from other Herdr app spaces for"],
-        [282, "Turned off commands from other Herdr app spaces for"],
-        [318, "Namedrop paused in this Herdr app space. Messages will wait until you resume."],
-        [320, "Namedrop resumed in this Herdr app space."]
+        [147, "  Shortcuts: Namedrop's Herdr app mod is not installed. {}"],
+        [203, "Namedrop deactivated in this Herdr app space. Names and message history are preserved."],
+        [215, "No names in this Herdr app space. Use namedrop name @name to name this pane."],
+        [265, "No saved groups in this Herdr app space."],
+        [287, "Allowed commands from other Herdr app spaces for"],
+        [288, "Turned off commands from other Herdr app spaces for"],
+        [324, "Namedrop paused in this Herdr app space. Messages will wait until you resume."],
+        [326, "Namedrop resumed in this Herdr app space."]
       ]
     },
     {
@@ -1709,7 +1710,7 @@
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
         [504, "Herdr app returned an unreadable screen result"],
-        [599, "Herdr app returned an unreadable screen result"]
+        [608, "Herdr app returned an unreadable screen result"]
       ]
     },
     {
@@ -1785,7 +1786,7 @@
       "file": "src/output.rs",
       "reason": "New Herdr app installation or Doctor text and technical paths. These checks and writes are selected only for hc; Herdr and Rex retain their existing paths.",
       "literals": [
-        [181, "  Check Namedrop hooks with namedrop doctor. If setup is needed, run namedrop hc install again, then start fresh agents in Herdr app panes."]
+        [187, "  Check Namedrop hooks with namedrop doctor. If setup is needed, run namedrop hc install again, then start fresh agents in Herdr app panes."]
       ]
     },
     {
@@ -1852,24 +1853,24 @@
       "literals": [
         [45, "A Herdr app terminal line holds a line break"],
         [49, "Herdr app terminal is no longer live"],
-        [66, "Herdr app agent is done and can only take an owned note now"],
-        [79, "Invalid Herdr app message note"],
-        [86, "Herdr app agent session changed"],
-        [91, "Herdr app agent session changed"],
-        [113, "Herdr app terminal has no reported agent"],
-        [139, "Herdr app agent has not reported yet"],
-        [145, "Herdr app terminal has no agent status"],
-        [151, "Herdr app terminal has no reported agent"],
-        [157, "Herdr app agent requires authentication"],
-        [163, "Herdr app agent has no live program"],
-        [172, "Herdr app agent session changed"],
-        [178, "Herdr app agent cannot take a prompt now"],
-        [181, "Herdr app agent reported an unknown state"],
-        [207, "Herdr app input rejected"],
-        [230, "Invalid Herdr app keys reply"],
-        [236, "Invalid Herdr app send reply"],
-        [244, "Herdr app agent did not start working after the prompt"],
-        [248, "Herdr app program changed during the send"]
+        [67, "Herdr app agent is done and can only take an owned note now"],
+        [80, "Invalid Herdr app message note"],
+        [87, "Herdr app agent session changed"],
+        [92, "Herdr app agent session changed"],
+        [134, "Herdr app terminal has no reported agent"],
+        [176, "Herdr app agent has not reported yet"],
+        [182, "Herdr app terminal has no agent status"],
+        [188, "Herdr app terminal has no reported agent"],
+        [194, "Herdr app agent requires authentication"],
+        [200, "Herdr app agent has no live program"],
+        [209, "Herdr app agent session changed"],
+        [215, "Herdr app agent cannot take a prompt now"],
+        [218, "Herdr app agent reported an unknown state"],
+        [244, "Herdr app input rejected"],
+        [267, "Invalid Herdr app keys reply"],
+        [273, "Invalid Herdr app send reply"],
+        [281, "Herdr app agent did not start working after the prompt"],
+        [285, "Herdr app program changed during the send"]
       ]
     },
     {
@@ -2223,7 +2224,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1464,
+      "line": 1459,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2235,7 +2236,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1942,
+      "line": 1937,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },

@@ -54,7 +54,7 @@ pub(crate) fn shortcuts(home: Option<&std::path::Path>) -> serde_json::Value {
 fn shortcut_report(app: &std::path::Path) -> Result<serde_json::Value, String> {
     let module = app.join("mods/namedrop");
     if !module.join("main.js").is_file() || !module.join("mod.json").is_file() {
-        return Ok(serde_json::json!({"status":"no_module", "repair":SHORTCUT_REPAIR}));
+        return Ok(serde_json::json!({"status":"hc_no_module", "repair":SHORTCUT_REPAIR}));
     }
     let keys = install::read_json(&app.join("keys.json"))?;
     let object = keys.as_object().ok_or("keys.json must be an object")?;
@@ -90,6 +90,26 @@ mod shortcut_tests {
     use super::*;
 
     #[test]
+    fn missing_app_mod_activation_names_the_app_and_its_repair() {
+        let app = std::env::temp_dir().join(format!("nd-hc-missing-mod-{}", std::process::id()));
+        assert!(!app.exists());
+        let shortcuts = shortcut_report(&app).unwrap();
+        let rendered =
+            crate::output::render_command_result_to_text(&crate::CommandResult::success(
+                "activate",
+                serde_json::json!({"host":"hc", "shortcuts":shortcuts}),
+            ));
+        assert!(
+            rendered.contains(&format!(
+                "  Shortcuts: Namedrop's Herdr app mod is not installed. {SHORTCUT_REPAIR}"
+            )),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("Rex"), "{rendered}");
+        assert_eq!(shortcuts["status"], "hc_no_module");
+    }
+
+    #[test]
     fn inspection_preserves_missing_conflicting_and_personal_keys() {
         let root =
             std::env::temp_dir().join(format!("nd-hc-shortcut-report-{}", std::process::id()));
@@ -115,7 +135,7 @@ mod shortcut_tests {
         );
         assert!(!app.join("keys.json").exists());
         fs::remove_file(app.join("mods/namedrop/main.js")).unwrap();
-        assert_eq!(shortcut_report(&app).unwrap()["status"], "no_module");
+        assert_eq!(shortcut_report(&app).unwrap()["status"], "hc_no_module");
         fs::remove_dir_all(root).unwrap();
     }
 }

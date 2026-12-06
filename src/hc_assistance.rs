@@ -9,11 +9,19 @@ use std::{
         fd::AsRawFd,
         unix::fs::{MetadataExt, OpenOptionsExt},
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const TTL_MS: u64 = 10 * 60 * 1000;
 const LIMIT: u64 = 1024 * 1024;
+
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Destination {
+    pub state_directory: PathBuf,
+    pub endpoint: String,
+    pub now_ms: u64,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -51,7 +59,15 @@ fn open(state: &Path, endpoint: &str, pane: &str, create: bool) -> io::Result<Fi
         ));
     }
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(if error.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Doctor is already asking this agent; try again",
+            )
+        } else {
+            error
+        });
     }
     Ok(file)
 }
@@ -82,6 +98,16 @@ pub(crate) fn save(
     let mut file = open(state, endpoint, pane, true)?;
     file.set_len(0)?;
     file.write_all(&bytes)?;
+    file.sync_all()
+}
+
+pub(crate) fn clear(state: &Path, endpoint: &str, pane: &str) -> io::Result<()> {
+    let file = match open(state, endpoint, pane, false) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.set_len(0)?;
     file.sync_all()
 }
 
@@ -124,6 +150,41 @@ pub(crate) fn take(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn clearing_keeps_the_locked_inode_and_removes_guidance() {
+        let state = std::env::temp_dir().join(format!("ndhc-doctor-clear-{}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
+        save(&state, "hc:one", "t7", "session", "guidance", 100).unwrap();
+        let held = open(&state, "hc:one", "t7", false).unwrap();
+        let inode = held.metadata().unwrap().ino();
+        assert_eq!(
+            clear(&state, "hc:one", "t7").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        clear(&state, "hc:one", "t7").unwrap();
+        let cleared = open(&state, "hc:one", "t7", false).unwrap();
+        assert_eq!(cleared.metadata().unwrap().ino(), inode);
+        assert_eq!(cleared.metadata().unwrap().len(), 0);
+        drop(cleared);
+        assert!(take(&state, "hc:one", "t7", "session", &note("guidance"), 101).is_none());
+        std::fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn contended_request_explains_that_doctor_is_already_asking() {
+        let state = std::env::temp_dir().join(format!("ndhc-doctor-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
+        let held = open(&state, "hc:one", "t7", true).unwrap();
+        let error = save(&state, "hc:one", "t7", "session", "guidance", 100).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Doctor is already asking this agent; try again"
+        );
+        drop(held);
+        std::fs::remove_dir_all(state).unwrap();
+    }
 
     #[test]
     fn guidance_is_bound_expires_and_is_consumed_once() {

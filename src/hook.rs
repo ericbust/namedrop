@@ -150,12 +150,13 @@ where
             session,
             pane: runtime.current_pane_id,
         });
-    match runtime.mux.endpoint().kind {
-        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => (),
-        crate::mux::MuxKind::Hc => {
-            if let (Some(pane), Some(session)) =
-                (runtime.current_pane_id, input.session_id.as_deref())
-                && let Some(prompt) = crate::hc_assistance::take(
+    let assistance = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => None,
+        crate::mux::MuxKind::Hc => runtime
+            .current_pane_id
+            .zip(input.session_id.as_deref())
+            .and_then(|(pane, session)| {
+                crate::hc_assistance::take(
                     runtime.state_directory,
                     runtime.session_socket_id,
                     pane,
@@ -163,11 +164,8 @@ where
                     &input.prompt,
                     runtime.clock.now_unix_ms(),
                 )
-            {
-                return Some(under_roster(&prompt, reader, runtime));
-            }
-        }
-    }
+            }),
+    };
     let carried = carried_delivery(&input.prompt);
     let delivery = carried.as_ref().and_then(|carried| {
         crate::integration::authenticate_delivery_prompt(
@@ -212,6 +210,17 @@ where
         }
     };
     let Some(outcome) = outcome else {
+        if let Some(prompt) = assistance {
+            let guidance = with_way_back(&prompt);
+            let guidance = if context_size(&guidance) > CONTEXT_BUDGET - 1024 {
+                format!(
+                    "{prompt}\n\nNamedrop deliveries from earlier turns remain open. Run namedrop delivery inbox for the bound commands to settle them."
+                )
+            } else {
+                guidance
+            };
+            return Some(under_roster(&guidance, reader, runtime));
+        }
         if !held.is_empty() {
             return Some(under_roster(&held, reader, runtime));
         }

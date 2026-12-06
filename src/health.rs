@@ -1124,16 +1124,11 @@ where
             crate::pane_effects::InputOwner::Other
         }
         crate::mux::MuxKind::Hc => {
-            crate::hc_assistance::save(
-                runtime.state_directory,
-                runtime.session_socket_id,
-                pane_id,
-                live.as_str(),
-                &prompt,
-                runtime.clock.now_unix_ms(),
-            )
-            .map_err(|error| format!("Nothing was sent: {error}"))?;
-            crate::pane_effects::InputOwner::DoctorAssistance
+            crate::pane_effects::InputOwner::DoctorAssistance(crate::hc_assistance::Destination {
+                state_directory: runtime.state_directory.to_owned(),
+                endpoint: runtime.session_socket_id.to_owned(),
+                now_ms: runtime.clock.now_unix_ms(),
+            })
         }
     };
     match effects.prompt(runtime.mux, &owner, request) {

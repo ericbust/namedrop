@@ -74,14 +74,14 @@ pub(crate) enum InputOwner {
     },
     /// A person typing a line into the dashboard's live peek.
     Dashboard,
-    DoctorAssistance,
+    DoctorAssistance(crate::hc_assistance::Destination),
     Other,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum HcNoteOwner {
+pub(crate) enum HcNoteOwner<'a> {
     Delivery,
-    DoctorAssistance,
+    DoctorAssistance(&'a crate::hc_assistance::Destination),
 }
 
 impl InputOwner {
@@ -210,13 +210,15 @@ impl<'lock> PaneInput<'lock> {
         self.kind
     }
 
-    pub(crate) fn hc_note_owner(&self) -> Option<HcNoteOwner> {
+    pub(crate) fn hc_note_owner(&self) -> Option<HcNoteOwner<'_>> {
         if !matches!(self.kind, InputKind::Prompt(_)) {
             return None;
         }
         match self.owner {
             Some(InputOwner::Delivery { .. }) => Some(HcNoteOwner::Delivery),
-            Some(InputOwner::DoctorAssistance) => Some(HcNoteOwner::DoctorAssistance),
+            Some(InputOwner::DoctorAssistance(destination)) => {
+                Some(HcNoteOwner::DoctorAssistance(destination))
+            }
             Some(InputOwner::Dashboard | InputOwner::Other) | None => None,
         }
     }

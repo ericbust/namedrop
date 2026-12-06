@@ -505,6 +505,36 @@ fn first_agent_show_opens_the_tour_popup_once() {
     assert_marker_error_is_reported();
 }
 
+#[test]
+fn hc_failed_popup_can_retry_and_success_is_shown_only_once() {
+    let directory = TestDirectory::new();
+    let ids = SequentialIds(AtomicU64::new(1));
+    let mux = FakeMux::world().endpoint("hc:test-tour-core").build();
+    let attempts = AtomicU64::new(0);
+    mux.on_apply(move |_, _| {
+        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+            Err(MuxError::Unavailable("namedrop.ping unreachable".into()))
+        } else {
+            Ok(())
+        }
+    });
+    let runtime = runtime(directory.path(), &mux, &ids);
+    let space = worktree(vec![pane("t7", Some(AgentRuntime::Codex))]);
+
+    let failed = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(failed["shown"], false);
+    assert_eq!(failed["reason"], "open_failed");
+    assert_eq!(failed["error"], "namedrop.ping unreachable");
+    assert!(!tour::is_shown(directory.path(), tour::CURRENT_ID).unwrap());
+
+    let retried = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(retried["shown"], true);
+    assert!(tour::is_shown(directory.path(), tour::CURRENT_ID).unwrap());
+    let again = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(again["reason"], "already_shown");
+    assert_eq!(mux.attempted_effects().len(), 2);
+}
+
 /// Part of the first-agent gate: a marker failure is reported, never raised.
 fn assert_marker_error_is_reported() {
     let directory = TestDirectory::new();
