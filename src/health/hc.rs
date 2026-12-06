@@ -150,36 +150,49 @@ fn app_call(
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
 
-fn loaded(status: Result<Value, String>, layout: Result<Value, String>) -> HealthIssue {
+fn loaded_state(
+    status: Result<Value, String>,
+    layout: Result<Value, String>,
+    shown: Result<bool, String>,
+    ping: Result<Value, String>,
+) -> HealthIssue {
     let errors = status
         .as_ref()
         .ok()
         .and_then(|status| status["errors"].as_array());
     let mod_errors = errors.is_some_and(|errors| {
-        errors
-            .iter()
-            .any(|error| error.to_string().to_ascii_lowercase().contains("namedrop"))
+        errors.iter().any(|error| {
+            error
+                .as_str()
+                .is_some_and(|message| message.starts_with("mod namedrop:"))
+                || ["mod", "id", "folder"]
+                    .iter()
+                    .any(|key| error[*key] == "namedrop")
+        })
     });
-    let docked = layout
+    let visible = shown.as_ref().is_ok_and(|shown| *shown);
+    let dispatched = ping
         .as_ref()
-        .is_ok_and(crate::hc_ui::dock::contains_namedrop);
-    let good = errors.is_some() && !mod_errors && docked;
+        .is_ok_and(|reply| reply["ok"] == true && reply.get("error").is_none());
+    let good = errors.is_some() && !mod_errors && visible && dispatched;
     let mut result = check(
         "ND-HC-004",
         good,
         if good {
-            "Namedrop's Herdr app panel is docked without errors."
+            "Namedrop's Herdr app panel is shown without errors."
         } else if mod_errors {
             "Namedrop's Herdr app mod has errors."
-        } else if errors.is_none() || layout.is_err() {
+        } else if errors.is_none() || layout.is_err() || shown.is_err() {
             "Herdr app's current layout could not be checked."
+        } else if !visible {
+            "Namedrop's Herdr app panel isn't shown."
         } else {
-            "Namedrop's Herdr app panel isn't docked."
+            "Namedrop's Herdr app ping dispatch failed."
         },
-        "Doctor checks the current saved layout for a Namedrop panel. An open overlay is not a docked panel.",
+        "Doctor checks the current layout and saved visibility state, mod errors, and namedrop.ping dispatch. A successful ping alone does not prove a panel is shown; an overlay does not count.",
         "Open Namedrop: Open panel from the command palette and click Dock on the right, or run namedrop hc dock.",
     );
-    result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e})),"layout":layout.unwrap_or_else(|e| json!({"error":e}))});
+    result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e})),"layout":layout.unwrap_or_else(|e| json!({"error":e})),"shown":shown.map(|shown| json!(shown)).unwrap_or_else(|e| json!({"error":e})),"ping":ping.unwrap_or_else(|e| json!({"error":e}))});
     result
 }
 
@@ -235,8 +248,17 @@ fn app_issue(app: &Path, binary: Option<&Path>, inherited: &dyn Inherited) -> He
     let layout = status
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|status| crate::hc_ui::dock::current_layout(app, status).map(|(_, tree)| tree));
-    loaded(status, layout)
+        .and_then(|status| crate::hc_ui::dock::current_layout(app, status));
+    let shown = layout
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|(name, tree)| crate::hc_ui::dock::shown_namedrop(app, name, tree));
+    let ping = if status.is_ok() {
+        app_call(binary, app, &["do", "namedrop.ping"], inherited)
+    } else {
+        Err("Skipped because app status failed".into())
+    };
+    loaded_state(status, layout.map(|(_, tree)| tree), shown, ping)
 }
 
 fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssue> {
@@ -372,6 +394,17 @@ mod tests {
         os::unix::net::UnixListener,
         time::Instant,
     };
+
+    fn loaded(status: Result<Value, String>, layout: Result<Value, String>) -> HealthIssue {
+        let shown = layout.as_ref().map_err(Clone::clone).and_then(|tree| {
+            crate::hc_ui::dock::shown_namedrop(
+                Path::new("/nonexistent-namedrop-health-test"),
+                "personal",
+                tree,
+            )
+        });
+        loaded_state(status, layout, shown, Ok(json!({"ok":true})))
+    }
 
     #[derive(Default)]
     struct Environment {
@@ -775,27 +808,31 @@ mod tests {
                 "current layout could not be checked",
             ),
             (
-                Ok(json!({"errors":[{"mod":"NAMEDROP","error":"broken"}]})),
+                Ok(json!({"errors":[{"mod":"namedrop","error":"broken"}]})),
                 Ok(panel.clone()),
                 "mod has errors",
             ),
             (
                 Ok(json!({"errors":["other mod failed"]})),
                 Ok(panel),
-                "panel is docked without errors",
+                "panel is shown without errors",
             ),
         ] {
             let issue = loaded(status.clone(), layout.clone());
             assert!(issue.summary.contains(expected));
             assert_eq!(
-                issue.diagnostic,
-                json!({"status":status.unwrap_or_else(|error|json!({"error":error})),"layout":layout.unwrap_or_else(|error|json!({"error":error}))})
+                issue.diagnostic["status"],
+                status.unwrap_or_else(|error| json!({"error":error}))
+            );
+            assert_eq!(
+                issue.diagnostic["layout"],
+                layout.unwrap_or_else(|error| json!({"error":error}))
             );
             assert!(issue.repair.prompt.contains("namedrop hc dock"));
         }
     }
     #[test]
-    fn running_app_reads_status_and_layout_without_ping_or_mutations() {
+    fn running_app_checks_status_layout_and_ping_dispatch() {
         let root = root("layout-status");
         let binary = root.join("herdr-app");
         fs::create_dir(root.join("layouts")).unwrap();
@@ -812,6 +849,7 @@ mod tests {
 printf '%s\n' "$#" "$@" >> "$HERDR_APP_HOME/argv"
 case "$*" in
 status) printf '%s\n' '{"layout":"personal","errors":[],"overlays":["namedrop"]}' ;;
+"do namedrop.ping") printf '%s\n' '{"ok":true}' ;;
 *) exit 9 ;;
 esac
 "#,
@@ -827,7 +865,7 @@ esac
         );
         assert_eq!(
             fs::read_to_string(root.join("argv")).unwrap(),
-            "1\nstatus\n"
+            "1\nstatus\n2\ndo\nnamedrop.ping\n"
         );
         fs::write(root.join("layouts/personal.json"), "{}").unwrap();
         assert_eq!(
@@ -859,20 +897,175 @@ esac
         }
     }
     #[test]
+    fn mod_errors_are_attributed_by_exact_identity() {
+        for (error, broken) in [
+            (json!("mod namedrop: main.js failed"), true),
+            (json!("mod namedrop: link.js: failed"), true),
+            (json!({"folder":"namedrop","error":"failed"}), true),
+            (json!({"id":"namedrop","error":"failed"}), true),
+            (json!("mod other: namedrop was mentioned"), false),
+            (json!("mod namedrop-extra: failed"), false),
+            (json!("layout namedrop: failed"), false),
+            (json!({"mod":"other","error":"namedrop failed"}), false),
+        ] {
+            let issue = loaded(
+                Ok(json!({"errors":[error]})),
+                Ok(json!({"type":"block","content":{"mod":"namedrop"}})),
+            );
+            assert_eq!(
+                issue.severity == HealthSeverity::Notice,
+                broken,
+                "{error}: {}",
+                issue.summary
+            );
+        }
+    }
+
+    #[test]
+    fn ping_failure_does_not_pass_for_a_visible_panel() {
+        let root = root("ping-failure");
+        fs::create_dir(root.join("layouts")).unwrap();
+        fs::write(
+            root.join("layouts/personal.json"),
+            r#"{"type":"block","content":{"mod":"namedrop"}}"#,
+        )
+        .unwrap();
+        let binary = root.join("herdr-app");
+        for reply in [
+            r#"{"error":"unknown command namedrop.ping"}"#,
+            r#"{"ok":false}"#,
+            r#"{}"#,
+        ] {
+            crate::executable::write_executable(
+                &binary,
+                format!(
+                    r#"#!/bin/sh
+case "$*" in
+status) printf '%s\n' '{{"layout":"personal","errors":[]}}' ;;
+"do namedrop.ping") printf '%s\n' '{reply}' ;;
+*) exit 9 ;;
+esac
+"#
+                ),
+            );
+            let env = Environment {
+                running: true,
+                ..Environment::default()
+            };
+            let issue = app_issue(&root, Some(&binary), &env);
+            assert_eq!(issue.severity, HealthSeverity::Notice);
+            assert!(issue.summary.contains("ping dispatch failed"));
+            assert_eq!(
+                issue.diagnostic["ping"],
+                serde_json::from_str::<Value>(reply).unwrap()
+            );
+        }
+        for command in [
+            "printf 'dispatch failed' >&2; exit 1",
+            "printf 'invalid json'",
+        ] {
+            crate::executable::write_executable(
+                &binary,
+                format!(
+                    r#"#!/bin/sh
+case "$*" in
+status) printf '%s\n' '{{"layout":"personal","errors":[]}}' ;;
+"do namedrop.ping") {command} ;;
+*) exit 9 ;;
+esac
+"#
+                ),
+            );
+            let env = Environment {
+                running: true,
+                ..Environment::default()
+            };
+            let issue = app_issue(&root, Some(&binary), &env);
+            assert_eq!(issue.severity, HealthSeverity::Notice);
+            assert!(issue.summary.contains("ping dispatch failed"));
+            assert!(issue.diagnostic["ping"].get("error").is_some());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn app_visibility_uses_hidden_stack_and_float_state_even_when_ping_succeeds() {
+        let root = root("visibility");
+        fs::create_dir_all(root.join("layouts/.state")).unwrap();
+        let binary = root.join("herdr-app");
+        crate::executable::write_executable(
+            &binary,
+            r#"#!/bin/sh
+case "$*" in
+status) printf '%s\n' '{"layout":"personal","errors":[],"overlays":["namedrop"]}' ;;
+"do namedrop.ping") printf '%s\n' '{"ok":true}' ;;
+*) exit 9 ;;
+esac
+"#,
+        );
+        let panel = json!({"id":"nd","type":"block","content":{"mod":"namedrop"}});
+        let stack = json!({"id":"stack","type":"stack","active":"nd","children":[panel,{"id":"other","type":"block","content":"terminal"}]});
+        for (tree, state, visible) in [
+            (
+                panel.clone(),
+                json!({"nodes":{"nd":{"hidden":true}}}),
+                false,
+            ),
+            (
+                json!({"type":"block","hidden":true,"content":{"mod":"namedrop"}}),
+                json!({}),
+                false,
+            ),
+            (
+                stack.clone(),
+                json!({"nodes":{"stack":{"active":"other"}}}),
+                false,
+            ),
+            (stack, json!({}), true),
+            (
+                json!({"id":"root","type":"row","children":[],"floating":[{"id":"float","content":{"mod":"namedrop"}}]}),
+                json!({}),
+                true,
+            ),
+            (
+                json!({"id":"root","type":"row","children":[],"floating":[{"id":"float","content":{"mod":"namedrop"}}]}),
+                json!({"floats":{"float":{"hidden":true}}}),
+                false,
+            ),
+        ] {
+            fs::write(root.join("layouts/personal.json"), tree.to_string()).unwrap();
+            fs::write(root.join("layouts/.state/personal.json"), state.to_string()).unwrap();
+            let env = Environment {
+                running: true,
+                ..Environment::default()
+            };
+            let issue = app_issue(&root, Some(&binary), &env);
+            assert_eq!(
+                issue.severity == HealthSeverity::Info,
+                visible,
+                "{tree} / {state}: {} {:?}",
+                issue.summary,
+                issue.diagnostic
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn overlay_is_not_a_docked_panel() {
         let status = || Ok(json!({"errors":[],"overlays":["namedrop"]}));
         let missing = loaded(status(), Ok(json!({"type":"row","children":[]})));
         assert_eq!(missing.severity, HealthSeverity::Notice);
-        assert!(missing.summary.contains("isn't docked"));
+        assert!(missing.summary.contains("isn't shown"));
         assert!(missing.repair.prompt.contains("namedrop hc dock"));
         let present = loaded(
             status(),
-            Ok(json!({"type":"row","children":[{"content":{"mod":"namedrop"}}]})),
+            Ok(json!({"type":"row","children":[{"type":"block","content":{"mod":"namedrop"}}]})),
         );
         assert_eq!(present.severity, HealthSeverity::Info);
         let broken = loaded(
-            Ok(json!({"errors":["Namedrop failed"]})),
-            Ok(json!({"content":{"mod":"namedrop"}})),
+            Ok(json!({"errors":["mod namedrop: failed"]})),
+            Ok(json!({"type":"block","content":{"mod":"namedrop"}})),
         );
         assert_eq!(broken.severity, HealthSeverity::Notice);
     }

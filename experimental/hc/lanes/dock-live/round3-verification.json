@@ -1,0 +1,1803 @@
+{
+  "branch": "exp/hc-dock",
+  "base_head": "1239072bec307a227e9e36ba64260f5356e9ed1f",
+  "uncommitted": true,
+  "environment": {
+    "unset": [
+      "CODEX_HOME",
+      "CLAUDE_CONFIG_DIR"
+    ],
+    "PATH_prefix": "/tmp/nd-test-platform-copy-bin"
+  },
+  "checks": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0,
+      "output_tail": ""
+    },
+    {
+      "command": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+      "exit_code": 0,
+      "output_tail": "    Checking namedrop v1.13.0 ($REPO)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 17.86s"
+    },
+    {
+      "command": "cargo test --locked --all-targets --no-fail-fast",
+      "exit_code": 0,
+      "output_tail": "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 61.61s\n\n     Running tests/worker_cleanup.rs (target/debug/deps/worker_cleanup-0fcd2933eecc755b)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    },
+    {
+      "command": "python3 tests/words_literals.py",
+      "exit_code": 0,
+      "output_tail": " },\n {\n  \"line\": 89,\n  \"text\": \"real floating popup/TTY acceptance\",\n  \"role\": \"plain\",\n  \"file\": \"scripts/verify-agent-status.py\"\n }\n]"
+    },
+    {
+      "command": "python3 tests/words_literals_regression.py",
+      "exit_code": 0,
+      "output_tail": "rejected unclassified mutation: Lua long string\nrejected unclassified mutation: brace in a test string\nthree-arm literal, constant, mixed and forward-constant tables preserve strict Rex classification\naliased constants preserve both host roles; Hc replacements keep strict Rex replacements\nunstaged Rex pin relocates independently of identical Hc text\nHc technical allowance survives dump and relocates its documentation source pin\nshared printed source pins relocate together\n23 mutations rejected; declared test modules, docstrings and Lua comments excluded"
+    },
+    {
+      "command": "python3 tests/mux_kind_guard.py",
+      "exit_code": 0,
+      "output_tail": ""
+    },
+    {
+      "command": "cargo build",
+      "exit_code": 0,
+      "output_tail": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s"
+    },
+    {
+      "command": "python3 -B tests/hc_coexist.py target/debug/namedrop",
+      "exit_code": 0,
+      "output_tail": "same-state binary installs, both removal orders, Rex shell repair, and final-host retirement passed"
+    },
+    {
+      "command": "node --test integrations/herdr-app/test/",
+      "exit_code": 0,
+      "output_tail": "# tests 62\n# suites 0\n# pass 62\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 123.716041"
+    },
+    {
+      "command": "python3 -B tests/hc_install.py",
+      "exit_code": 0,
+      "output_tail": "Keys: /var/folders/bx/z0tqtscj5q9fgcrf6ynw7rn80000gn/T/tmp33hepf4p/.config/herdr-app/keys.json\nInstalls shared Claude Code and Codex hooks. Existing personal key bindings are preserved.\nInstall Namedrop for Herdr app? [y/N] ........\n----------------------------------------------------------------------\nRan 9 tests in 0.016s\n\nOK\nInstallation cancelled; no files changed."
+    },
+    {
+      "command": "python3 -B tests/install_script.py",
+      "exit_code": 0,
+      "output_tail": "test_secondary_failure_keeps_requested_install_and_new_runtime (__main__.Installer.test_secondary_failure_keeps_requested_install_and_new_runtime) ... ok\ntest_stale_host_metadata_is_ignored (__main__.Installer.test_stale_host_metadata_is_ignored) ... ok\ntest_system_python_writes_nothing_before_confirmation (__main__.Installer.test_system_python_writes_nothing_before_confirmation) ... ok\n\n----------------------------------------------------------------------\nRan 32 tests in 50.093s\n\nOK"
+    }
+  ],
+  "full_suite": {
+    "target_count": 80,
+    "passed": 2996,
+    "failed": 0,
+    "ignored": 30,
+    "targets": [
+      {
+        "target": "unittests src/lib.rs",
+        "status": "ok",
+        "passed": 1298,
+        "failed": 0,
+        "ignored": 13
+      },
+      {
+        "target": "unittests src/main.rs",
+        "status": "ok",
+        "passed": 92,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/activation_report.rs",
+        "status": "ok",
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status.rs",
+        "status": "ok",
+        "passed": 19,
+        "failed": 0,
+        "ignored": 3
+      },
+      {
+        "target": "tests/agent_status_model.rs",
+        "status": "ok",
+        "passed": 45,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status_snapshot.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status_ui.rs",
+        "status": "ok",
+        "passed": 62,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/between_turns.rs",
+        "status": "ok",
+        "passed": 23,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/binary_door.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_chat.rs",
+        "status": "ok",
+        "passed": 148,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_context.rs",
+        "status": "ok",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_create.rs",
+        "status": "ok",
+        "passed": 19,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/claude_command.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/claude_permissions.rs",
+        "status": "ok",
+        "passed": 30,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/codex_home_sandbox.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/codex_install.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/context.rs",
+        "status": "ok",
+        "passed": 33,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/controls.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_acceptance.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_runtime.rs",
+        "status": "ok",
+        "passed": 57,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_state.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/cross_workspace.rs",
+        "status": "ok",
+        "passed": 93,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/cross_workspace_tracking.rs",
+        "status": "ok",
+        "passed": 20,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/daemon_timeouts.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_all_spaces.rs",
+        "status": "ok",
+        "passed": 39,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_assets.rs",
+        "status": "ok",
+        "passed": 47,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/dashboard_history.rs",
+        "status": "ok",
+        "passed": 13,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/dashboard_live_peek.rs",
+        "status": "ok",
+        "passed": 51,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_peek.rs",
+        "status": "ok",
+        "passed": 18,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_send.rs",
+        "status": "ok",
+        "passed": 50,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/dashboard_server.rs",
+        "status": "ok",
+        "passed": 21,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_snapshot.rs",
+        "status": "ok",
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/deferred_commands.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/delivery.rs",
+        "status": "ok",
+        "passed": 12,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/executable_writes.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/final_reply.rs",
+        "status": "ok",
+        "passed": 133,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/handoffs.rs",
+        "status": "ok",
+        "passed": 39,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_cli.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_install.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_room.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/health.rs",
+        "status": "ok",
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/herdr_socket.rs",
+        "status": "ok",
+        "passed": 14,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/inherited_pane.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/install_script.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/integrations.rs",
+        "status": "ok",
+        "passed": 66,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/lifecycle.rs",
+        "status": "ok",
+        "passed": 35,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/linux_sandbox.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/messaging.rs",
+        "status": "ok",
+        "passed": 26,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/mux_kind_dispatch.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/naming_popup.rs",
+        "status": "ok",
+        "passed": 47,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/package_lease.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/pane_effects_diagnostics.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/persona_context.rs",
+        "status": "ok",
+        "passed": 33,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/personas.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/relay_cli.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/release.rs",
+        "status": "ok",
+        "passed": 16,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_install.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_popup.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_ui.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/runtime_activation.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/runtime_reliability.rs",
+        "status": "ok",
+        "passed": 37,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/schema6_migration.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/schema7_upgrade.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/seamless_updates.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/session_binding.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/shell_command.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/shortcut_config.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/source_install.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/standalone_runtime.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 4
+      },
+      {
+        "target": "tests/store_locking.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/subagents.rs",
+        "status": "ok",
+        "passed": 32,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/subagents_codex.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/tailnet_code.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/terminal_relay_hook.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/terminals.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/tour.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/update.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/update_notice.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/words.rs",
+        "status": "ok",
+        "passed": 26,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/worker_cleanup.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      }
+    ]
+  },
+  "earlier_broad_suite": {
+    "target_count": 80,
+    "passed": 2991,
+    "failed": 1,
+    "ignored": 30,
+    "targets": [
+      {
+        "target": "unittests src/lib.rs",
+        "status": "ok",
+        "passed": 1294,
+        "failed": 0,
+        "ignored": 13
+      },
+      {
+        "target": "unittests src/main.rs",
+        "status": "ok",
+        "passed": 92,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/activation_report.rs",
+        "status": "ok",
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status.rs",
+        "status": "ok",
+        "passed": 19,
+        "failed": 0,
+        "ignored": 3
+      },
+      {
+        "target": "tests/agent_status_model.rs",
+        "status": "ok",
+        "passed": 45,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status_snapshot.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status_ui.rs",
+        "status": "ok",
+        "passed": 62,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/between_turns.rs",
+        "status": "ok",
+        "passed": 23,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/binary_door.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_chat.rs",
+        "status": "ok",
+        "passed": 148,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_context.rs",
+        "status": "ok",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_create.rs",
+        "status": "ok",
+        "passed": 19,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/claude_command.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/claude_permissions.rs",
+        "status": "ok",
+        "passed": 30,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/codex_home_sandbox.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/codex_install.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/context.rs",
+        "status": "ok",
+        "passed": 33,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/controls.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_acceptance.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_runtime.rs",
+        "status": "ok",
+        "passed": 57,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_state.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/cross_workspace.rs",
+        "status": "ok",
+        "passed": 93,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/cross_workspace_tracking.rs",
+        "status": "ok",
+        "passed": 20,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/daemon_timeouts.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_all_spaces.rs",
+        "status": "ok",
+        "passed": 39,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_assets.rs",
+        "status": "ok",
+        "passed": 47,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/dashboard_history.rs",
+        "status": "ok",
+        "passed": 13,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/dashboard_live_peek.rs",
+        "status": "ok",
+        "passed": 51,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_peek.rs",
+        "status": "ok",
+        "passed": 18,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_send.rs",
+        "status": "ok",
+        "passed": 50,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/dashboard_server.rs",
+        "status": "ok",
+        "passed": 21,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_snapshot.rs",
+        "status": "ok",
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/deferred_commands.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/delivery.rs",
+        "status": "ok",
+        "passed": 12,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/executable_writes.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/final_reply.rs",
+        "status": "ok",
+        "passed": 133,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/handoffs.rs",
+        "status": "ok",
+        "passed": 39,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_cli.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_install.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_room.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/health.rs",
+        "status": "ok",
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/herdr_socket.rs",
+        "status": "ok",
+        "passed": 14,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/inherited_pane.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/install_script.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/integrations.rs",
+        "status": "ok",
+        "passed": 66,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/lifecycle.rs",
+        "status": "ok",
+        "passed": 35,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/linux_sandbox.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/messaging.rs",
+        "status": "ok",
+        "passed": 26,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/mux_kind_dispatch.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/naming_popup.rs",
+        "status": "ok",
+        "passed": 47,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/package_lease.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/pane_effects_diagnostics.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/persona_context.rs",
+        "status": "ok",
+        "passed": 33,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/personas.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/relay_cli.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/release.rs",
+        "status": "ok",
+        "passed": 16,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_install.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_popup.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_ui.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/runtime_activation.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/runtime_reliability.rs",
+        "status": "ok",
+        "passed": 37,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/schema6_migration.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/schema7_upgrade.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/seamless_updates.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/session_binding.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/shell_command.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/shortcut_config.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/source_install.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/standalone_runtime.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 4
+      },
+      {
+        "target": "tests/store_locking.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/subagents.rs",
+        "status": "ok",
+        "passed": 32,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/subagents_codex.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/tailnet_code.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/terminal_relay_hook.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/terminals.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/tour.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/update.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/update_notice.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/words.rs",
+        "status": "FAILED",
+        "passed": 25,
+        "failed": 1,
+        "ignored": 0
+      },
+      {
+        "target": "tests/worker_cleanup.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      }
+    ]
+  },
+  "prefinal_broad_suite": {
+    "target_count": 80,
+    "passed": 2995,
+    "failed": 0,
+    "ignored": 30,
+    "targets": [
+      {
+        "target": "unittests src/lib.rs",
+        "status": "ok",
+        "passed": 1297,
+        "failed": 0,
+        "ignored": 13
+      },
+      {
+        "target": "unittests src/main.rs",
+        "status": "ok",
+        "passed": 92,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/activation_report.rs",
+        "status": "ok",
+        "passed": 8,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status.rs",
+        "status": "ok",
+        "passed": 19,
+        "failed": 0,
+        "ignored": 3
+      },
+      {
+        "target": "tests/agent_status_model.rs",
+        "status": "ok",
+        "passed": 45,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status_snapshot.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/agent_status_ui.rs",
+        "status": "ok",
+        "passed": 62,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/between_turns.rs",
+        "status": "ok",
+        "passed": 23,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/binary_door.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_chat.rs",
+        "status": "ok",
+        "passed": 148,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_context.rs",
+        "status": "ok",
+        "passed": 9,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/channel_create.rs",
+        "status": "ok",
+        "passed": 19,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/claude_command.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/claude_permissions.rs",
+        "status": "ok",
+        "passed": 30,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/codex_home_sandbox.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/codex_install.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/context.rs",
+        "status": "ok",
+        "passed": 33,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/controls.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_acceptance.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_runtime.rs",
+        "status": "ok",
+        "passed": 57,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/coordination_state.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/cross_workspace.rs",
+        "status": "ok",
+        "passed": 93,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/cross_workspace_tracking.rs",
+        "status": "ok",
+        "passed": 20,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/daemon_timeouts.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_all_spaces.rs",
+        "status": "ok",
+        "passed": 39,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_assets.rs",
+        "status": "ok",
+        "passed": 47,
+        "failed": 0,
+        "ignored": 2
+      },
+      {
+        "target": "tests/dashboard_history.rs",
+        "status": "ok",
+        "passed": 13,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/dashboard_live_peek.rs",
+        "status": "ok",
+        "passed": 51,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_peek.rs",
+        "status": "ok",
+        "passed": 18,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_send.rs",
+        "status": "ok",
+        "passed": 50,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/dashboard_server.rs",
+        "status": "ok",
+        "passed": 21,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/dashboard_snapshot.rs",
+        "status": "ok",
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/deferred_commands.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/delivery.rs",
+        "status": "ok",
+        "passed": 12,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/executable_writes.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/final_reply.rs",
+        "status": "ok",
+        "passed": 133,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/handoffs.rs",
+        "status": "ok",
+        "passed": 39,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_cli.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_install.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/hc_room.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/health.rs",
+        "status": "ok",
+        "passed": 43,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/herdr_socket.rs",
+        "status": "ok",
+        "passed": 14,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/inherited_pane.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/install_script.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/integrations.rs",
+        "status": "ok",
+        "passed": 66,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/lifecycle.rs",
+        "status": "ok",
+        "passed": 35,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/linux_sandbox.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/messaging.rs",
+        "status": "ok",
+        "passed": 26,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/mux_kind_dispatch.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/naming_popup.rs",
+        "status": "ok",
+        "passed": 47,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/package_lease.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/pane_effects_diagnostics.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 1
+      },
+      {
+        "target": "tests/persona_context.rs",
+        "status": "ok",
+        "passed": 33,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/personas.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/relay_cli.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/release.rs",
+        "status": "ok",
+        "passed": 16,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_install.rs",
+        "status": "ok",
+        "passed": 7,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_popup.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/rex_ui.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/runtime_activation.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/runtime_reliability.rs",
+        "status": "ok",
+        "passed": 37,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/schema6_migration.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/schema7_upgrade.rs",
+        "status": "ok",
+        "passed": 4,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/seamless_updates.rs",
+        "status": "ok",
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/session_binding.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/shell_command.rs",
+        "status": "ok",
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/shortcut_config.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/source_install.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/standalone_runtime.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 4
+      },
+      {
+        "target": "tests/store_locking.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/subagents.rs",
+        "status": "ok",
+        "passed": 32,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/subagents_codex.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/tailnet_code.rs",
+        "status": "ok",
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/terminal_relay_hook.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/terminals.rs",
+        "status": "ok",
+        "passed": 3,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/tour.rs",
+        "status": "ok",
+        "passed": 6,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/update.rs",
+        "status": "ok",
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/update_notice.rs",
+        "status": "ok",
+        "passed": 15,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/words.rs",
+        "status": "ok",
+        "passed": 26,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "target": "tests/worker_cleanup.rs",
+        "status": "ok",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      }
+    ]
+  },
+  "source_sha256": {
+    "src/hc_ui/dock.rs": "ac73e2b06a6f8c19435bf5372f8f4313fb52b4361b0f915c1b37fce95f480faa",
+    "src/hc_ui/dock/layout.rs": "0a0f80f3ef8118713daf3b281ba79ac7b52dfc30bde27665106c497d4655a680",
+    "src/hc_ui/install.rs": "83f5e083e0e260354c3a94a3cc2ff663341a0b727a6fc77eb0e138e006c2036f",
+    "src/health/hc.rs": "83223e503f25f71cb85e47afa8354307b2fad3b6a39d3852e92bb4223a143466",
+    "scripts/hc_install.py": "afaf6e084819e2a50f25f2cbfde177333155be80654286495e60b210a835dcf2",
+    "integrations/herdr-app/mods/namedrop/main.js": "acc36f8c869479dc72516461118486b4a43493a2cc77d5526e0febb5ec97c543",
+    "integrations/herdr-app/test/dock.test.js": "340c3992adc664ccc7d6d161eea3563b44a04faf9f37cbe5417757fb6c1f7d87",
+    "integrations/herdr-app/test/harness.js": "829980f704fc25a31a59292c8ded980b44dbf247f63940b7307f227175da85be",
+    "tests/hc_install.py": "0571c2cb419ea673ffe3abef1768bc93a4a36a233204faf2294690b68fd177bf",
+    "tests/words_allowlist.json": "8e4ee8c7a5f2b54f3f271d547b9fe07e8b84a6d59155f2bd835c7bd5bf123af2"
+  },
+  "source_unchanged_during_frozen_run": true,
+  "binary_sha256": "01557d8943f5d9fa2990132d758881a0c4f914f8004dacc8b218fe6a4fd7a8d9",
+  "focused_groups": {
+    "hc_ui::dock::tests": 20,
+    "hc_ui::install::tests": 8,
+    "health::hc::tests": 14
+  },
+  "known_regressions": {
+    "retirement_timeout_passed": true,
+    "dashboard_peek": {
+      "target": "tests/dashboard_peek.rs",
+      "status": "ok",
+      "passed": 18,
+      "failed": 0,
+      "ignored": 0
+    }
+  },
+  "live_binary_matches_final_build": true
+}

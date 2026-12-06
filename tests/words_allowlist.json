@@ -541,7 +541,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/hc_install.py", "line": 62, "source": "Namedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md."}
+        {"file": "scripts/hc_install.py", "line": 64, "source": "Namedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md."}
       ],
       "reason": "The installer corpus now exercises explicit hc installation on a machine that also installs Rex. This preview and completion correctly name the requested app."
     },
@@ -1782,7 +1782,7 @@
         [366, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
         [389, "Invalid recorded Herdr app mod path"],
         [394, "Invalid recorded Herdr app mod path"],
-        [440, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."]
+        [441, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."]
       ]
     },
     {
@@ -1800,26 +1800,27 @@
         [105, "/Applications/Herdr.app/Contents/MacOS/Herdr"],
         [108, "Applications/Herdr.app/Contents/MacOS/Herdr"],
         [126, "HERDR_APP_HOME"],
-        [171, "Namedrop's Herdr app panel is docked without errors."],
-        [173, "Namedrop's Herdr app mod has errors."],
-        [175, "Herdr app's current layout could not be checked."],
-        [177, "Namedrop's Herdr app panel isn't docked."],
-        [202, "Herdr app's mod location is invalid."],
-        [220, "Herdr app's CLI could not be found."],
-        [221, "Doctor needs the Herdr app executable to read its mod state."],
-        [222, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
-        [225, "herdr-app.sock"],
-        [229, "Herdr app's window isn't running."],
-        [231, "Open this Herdr app window and Namedrop from the command palette, then run namedrop doctor again."],
-        [253, "Herdr app's core is reachable."],
-        [255, "Herdr app's core could not be reached."],
-        [258, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
-        [263, "Herdr app's core meets the version floor."],
-        [263, "Herdr app's core needs an update."],
-        [273, "Open the intended Herdr app session and run namedrop doctor again."],
-        [289, "Herdr app's Namedrop mod and launcher are current."],
-        [291, "Herdr app's Namedrop mod or launcher needs repair."],
-        [359, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."]
+        [182, "Namedrop's Herdr app panel is shown without errors."],
+        [184, "Namedrop's Herdr app mod has errors."],
+        [186, "Herdr app's current layout could not be checked."],
+        [188, "Namedrop's Herdr app panel isn't shown."],
+        [190, "Namedrop's Herdr app ping dispatch failed."],
+        [215, "Herdr app's mod location is invalid."],
+        [233, "Herdr app's CLI could not be found."],
+        [234, "Doctor needs the Herdr app executable to read its mod state."],
+        [235, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
+        [238, "herdr-app.sock"],
+        [242, "Herdr app's window isn't running."],
+        [244, "Open this Herdr app window and Namedrop from the command palette, then run namedrop doctor again."],
+        [275, "Herdr app's core is reachable."],
+        [277, "Herdr app's core could not be reached."],
+        [280, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
+        [285, "Herdr app's core meets the version floor."],
+        [285, "Herdr app's core needs an update."],
+        [295, "Open the intended Herdr app session and run namedrop doctor again."],
+        [311, "Herdr app's Namedrop mod and launcher are current."],
+        [313, "Herdr app's Namedrop mod or launcher needs repair."],
+        [381, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."]
       ]
     },
     {
@@ -1840,7 +1841,7 @@
         [14, "HERDR_APP_HOME must be absolute."],
         [26, "integrations/herdr-app/mods/namedrop/main.js"],
         [32, "Install Namedrop for Herdr app? [y/N] "],
-        [71, "Herdr app installation stopped: {error}"]
+        [73, "Herdr app installation stopped: {error}"]
       ]
     },
     {
@@ -2035,8 +2036,8 @@
       "file": "src/health/hc.rs",
       "reason": "Doctor checks effective app keys, including preserved personal actions; only hc diagnostics use these messages.",
       "literals": [
-        [354, "Herdr app keys retain their effective bindings."],
-        [356, "Some Herdr app keys are unmapped."]
+        [376, "Herdr app keys retain their effective bindings."],
+        [378, "Some Herdr app keys are unmapped."]
       ]
     },
     {
@@ -2089,14 +2090,17 @@
       "file": "src/hc_ui/dock.rs",
       "reason": "Herdr app docking-only messages and socket paths; selected only by explicit hc docking commands.",
       "literals": [
-        [20, "herdr-app.sock"],
-        [21, "Open the Herdr app window first: {e}"],
-        [33, "Herdr app response timed out"],
-        [40, "Herdr app closed the socket before replying"],
-        [45, "Herdr app response is too large"],
-        [59, "Invalid Herdr app layout name"],
-        [92, "Herdr app did not report its current layout"],
-        [102, "The current Herdr app layout was not applied. Fix layouts/{name}.json before docking."]
+        [61, "herdr-app.sock"],
+        [62, "Open the Herdr app window first: {e}"],
+        [74, "Herdr app response timed out"],
+        [81, "Herdr app closed the socket before replying"],
+        [86, "Herdr app response is too large"],
+        [100, "Invalid Herdr app layout name"],
+        [222, "Herdr app did not report its current layout"],
+        [232, "The current Herdr app layout was not applied. Fix layouts/{name}.json before docking."],
+        [336, "Install Namedrop in this Herdr app home before docking. Run sh scripts/install.sh --host hc."],
+        [376, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu, then run namedrop hc dock again."],
+        [538, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu."]
       ]
     }
   ],

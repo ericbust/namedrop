@@ -191,13 +191,15 @@ class AppInstall(unittest.TestCase):
                     self.assertEqual(args, [str(state / 'runtime/namedrop'), '--json', 'hc', 'dock', '--personal-only'])
                     if missing:
                         raise FileNotFoundError('window closed')
-                    return SimpleNamespace(returncode=exit_code, stdout=json.dumps({'data': {'docked': docked}}))
+                    return SimpleNamespace(returncode=exit_code, stdout=json.dumps({'data': {'docked': docked, 'layout': 'my-layout'}}))
                 output = io.StringIO()
                 with mock.patch.dict(os.environ, dict(HOME=tmp, NAMEDROP_STATE_DIR=str(state)), clear=True), \
                         mock.patch('hc_install.subprocess.run', side_effect=invoke), contextlib.redirect_stdout(output):
                     self.assertEqual(hc_install.main(ROOT, True), 0)
                 self.assertEqual(output.getvalue().count('click Dock on the right'), int(not docked or exit_code != 0 or missing))
                 self.assertIn('Namedrop is installed', output.getvalue())
+                if docked and exit_code == 0 and not missing:
+                    self.assertEqual(output.getvalue().count('Namedrop is docked in layout my-layout. To undock, run namedrop hc dock --undock.'), 1)
 
     def test_explicit_state_overrides_recorded_herdr_state(self):
         import hc_install

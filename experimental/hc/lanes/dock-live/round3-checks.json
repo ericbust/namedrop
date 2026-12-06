@@ -1,0 +1,213 @@
+{
+  "foreign_floating_intent": {
+    "undock": {
+      "changed": false,
+      "docked": true,
+      "layout": "floating-proof",
+      "message": "Nothing to undock"
+    },
+    "installer_check": {
+      "changed": false,
+      "docked": true,
+      "hint": "Automatic docking remains disabled by your choice. Run namedrop hc dock to enable it again.",
+      "layout": "floating-proof"
+    },
+    "intent_preserved": true,
+    "bytes_unchanged": true
+  },
+  "shipped_clone_reuse_byte_restore": {
+    "first": {
+      "changed": true,
+      "cloned_from": "main",
+      "docked": true,
+      "layout": "main-namedrop"
+    },
+    "repeat": {
+      "changed": false,
+      "docked": true,
+      "layout": "main-namedrop"
+    },
+    "reuse": {
+      "changed": false,
+      "cloned_from": "main",
+      "docked": true,
+      "layout": "main-namedrop"
+    },
+    "undock": {
+      "changed": true,
+      "docked": false,
+      "layout": "main-namedrop",
+      "message": "Namedrop panel undocked."
+    },
+    "original_sha256": "ed32869db40440ad5c9f9df785310ab8d3cba8d0e45ade3a347f172fd0dc509e",
+    "restored_sha256": "ed32869db40440ad5c9f9df785310ab8d3cba8d0e45ade3a347f172fd0dc509e",
+    "mode": "0o644",
+    "shipped_unchanged": true
+  },
+  "installer_intent": {
+    "kept_undocked": true,
+    "explicit_redock": {
+      "changed": true,
+      "cloned_from": null,
+      "docked": true,
+      "layout": "main-namedrop"
+    },
+    "visible_announcement": true
+  },
+  "hidden_stack": {
+    "doctor": {
+      "code": "ND-HC-004",
+      "diagnostic": {
+        "layout": {
+          "children": [
+            {
+              "active": "nd-hidden",
+              "children": [
+                {
+                  "content": {
+                    "tab": "active"
+                  },
+                  "id": "other",
+                  "type": "block"
+                },
+                {
+                  "content": {
+                    "mod": "namedrop"
+                  },
+                  "id": "nd-hidden",
+                  "type": "block"
+                }
+              ],
+              "id": "hidden-stack",
+              "type": "stack"
+            }
+          ],
+          "id": "root",
+          "type": "row"
+        },
+        "ping": {
+          "error": ""
+        },
+        "shown": false,
+        "status": {
+          "agent": null,
+          "errors": [],
+          "floats": {},
+          "focused_pane": "pbee034c2597a2081fd601d21c45af6e4",
+          "font_size": 14.0,
+          "layout": "hidden-proof",
+          "overlays": [
+            "frame-welcome"
+          ],
+          "space": "sp0755b381ec1ceaec39e23ce0074dbcbf",
+          "tab": "tbff34f1eeca71e46553031ca6f5e567e9",
+          "ui_font_size": 13.0,
+          "zoom": 1.0
+        }
+      },
+      "explanation": "Doctor checks the current layout and saved visibility state, mod errors, and namedrop.ping dispatch. A successful ping alone does not prove a panel is shown; an overlay does not count.",
+      "repair": {
+        "kind": "human_decision",
+        "prompt": "Open Namedrop: Open panel from the command palette and click Dock on the right, or run namedrop hc dock."
+      },
+      "severity": "notice",
+      "summary": "Namedrop's Herdr app panel isn't shown."
+    },
+    "dock": {
+      "changed": true,
+      "cloned_from": null,
+      "docked": true,
+      "layout": "hidden-proof"
+    },
+    "doctor_after": {
+      "code": "ND-HC-004",
+      "diagnostic": {
+        "layout": {
+          "children": [
+            {
+              "active": "nd-hidden",
+              "children": [
+                {
+                  "content": {
+                    "tab": "active"
+                  },
+                  "id": "other",
+                  "type": "block"
+                },
+                {
+                  "content": {
+                    "mod": "namedrop"
+                  },
+                  "id": "nd-hidden",
+                  "type": "block"
+                }
+              ],
+              "id": "hidden-stack",
+              "type": "stack"
+            },
+            {
+              "content": {
+                "mod": "namedrop",
+                "props": {
+                  "namedropOwner": "namedrop-dock-v1"
+                }
+              },
+              "id": "namedrop-owned-dock",
+              "size": {
+                "px": 240
+              },
+              "type": "block"
+            }
+          ],
+          "id": "root",
+          "type": "row"
+        },
+        "ping": {
+          "ok": true
+        },
+        "shown": true,
+        "status": {
+          "agent": null,
+          "errors": [],
+          "floats": {},
+          "focused_pane": "pbee034c2597a2081fd601d21c45af6e4",
+          "font_size": 14.0,
+          "layout": "hidden-proof",
+          "overlays": [
+            "frame-welcome"
+          ],
+          "space": "sp0755b381ec1ceaec39e23ce0074dbcbf",
+          "tab": "tbff34f1eeca71e46553031ca6f5e567e9",
+          "ui_font_size": 13.0,
+          "zoom": 1.0
+        }
+      },
+      "explanation": "Doctor checks the current layout and saved visibility state, mod errors, and namedrop.ping dispatch. A successful ping alone does not prove a panel is shown; an overlay does not count.",
+      "repair": {
+        "kind": "human_decision",
+        "prompt": "Open Namedrop: Open panel from the command palette and click Dock on the right, or run namedrop hc dock."
+      },
+      "severity": "info",
+      "summary": "Namedrop's Herdr app panel is shown without errors."
+    }
+  },
+  "uninstall": {
+    "removed": {
+      "packages_removed": true,
+      "removed": true,
+      "state_preserved": true
+    },
+    "all_owned_removed": true,
+    "inactive_layout_exact_restore": true,
+    "layout_retained_after_restart": true,
+    "missing_mod_refused": true
+  },
+  "cleanup": {
+    "app_exited": true,
+    "core_socket_absent": true,
+    "claude_launcher": "$HOME/.local/share/claude/versions/2.1.337",
+    "app_socket_unreachable": true,
+    "stale_app_socket_removed": true
+  },
+  "binary_sha256": "01557d8943f5d9fa2990132d758881a0c4f914f8004dacc8b218fe6a4fd7a8d9"
+}

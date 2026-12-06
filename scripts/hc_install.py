@@ -53,7 +53,9 @@ def main(root, yes):
         if dock.returncode == 0:
             result = json.loads(dock.stdout)
             result = result.get('data', result)
-            if not result.get('docked'):
+            if result.get('docked'):
+                print(f"Namedrop is docked in layout {result['layout']}. To undock, run namedrop hc dock --undock.")
+            else:
                 print(result.get('hint', hint))
         else:
             print(hint)
