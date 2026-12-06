@@ -1214,7 +1214,7 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr's default socket path.",
       "literals": [
-        [534, "herdr/herdr.sock"]
+        [549, "herdr/herdr.sock"]
       ]
     },
     {
@@ -1890,12 +1890,35 @@
     },
     {
       "kind": "hc-home-only",
+      "file": "src/mux/hc/input.rs",
+      "reason": "The Herdr app input adapter's own errors. Only an hc: endpoint reaches this module; Herdr and Rex delivery never do.",
+      "literals": [
+        [36, "A Herdr app terminal line holds a line break"],
+        [40, "Herdr app terminal is no longer live"],
+        [67, "Herdr app terminal has no reported agent"],
+        [93, "Herdr app agent has not reported yet"],
+        [99, "Herdr app terminal has no agent status"],
+        [105, "Herdr app terminal has no reported agent"],
+        [111, "Herdr app agent requires authentication"],
+        [117, "Herdr app agent has no live program"],
+        [126, "Herdr app agent session changed"],
+        [132, "Herdr app cannot safely send to a done agent without an atomic program guard"],
+        [135, "Herdr app agent cannot take a prompt now"],
+        [138, "Herdr app agent reported an unknown state"],
+        [156, "Herdr app input rejected"],
+        [179, "Invalid Herdr app keys reply"],
+        [184, "Invalid Herdr app send reply"],
+        [190, "Herdr app cannot confirm that the prompt was submitted without a merged draft"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
       "file": "src/mux/hc.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [32, "Herdr app core has no id"],
-        [37, "Herdr app core identity changed"],
-        [46, "Herdr app input and actions are not built yet"]
+        [34, "Herdr app core has no id"],
+        [39, "Herdr app core identity changed"],
+        [48, "Herdr app input and actions are not built yet"]
       ]
     },
     {
@@ -1922,13 +1945,13 @@
         [42, "herdr-app"],
         [50, "herdr.space"],
         [65, "herdr.space"],
-        [85, "herdr.space"],
-        [99, "Herdr app space {} is no longer live"],
-        [111, "Expected exactly one Herdr app space for this checkout"],
-        [168, "herdr.space"],
-        [169, "Herdr app terminal has no space"],
-        [170, "herdr.tab"],
-        [279, "herdr.tab"]
+        [87, "herdr.space"],
+        [101, "Herdr app space {} is no longer live"],
+        [113, "Expected exactly one Herdr app space for this checkout"],
+        [195, "herdr.space"],
+        [196, "Herdr app terminal has no space"],
+        [197, "herdr.tab"],
+        [304, "herdr.tab"]
       ]
     },
     {
@@ -1936,15 +1959,15 @@
       "file": "src/mux/hc/rpc.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [27, "Herdr app RPC cancelled"],
-        [30, "Herdr app RPC timed out"],
-        [67, "Invalid Herdr app RPC socket path"],
-        [140, "Herdr app RPC request exceeded frame limit"],
-        [149, "Herdr app RPC connection closed while writing"],
-        [166, "Herdr app RPC cancelled"],
-        [181, "Herdr app RPC exceeded frame limit"],
-        [193, "Herdr app RPC exceeded frame limit"],
-        [200, "Herdr app RPC connection closed"],
+        [28, "Herdr app RPC cancelled"],
+        [31, "Herdr app RPC timed out"],
+        [68, "Invalid Herdr app RPC socket path"],
+        [141, "Herdr app RPC request exceeded frame limit"],
+        [150, "Herdr app RPC connection closed while writing"],
+        [167, "Herdr app RPC cancelled"],
+        [182, "Herdr app RPC exceeded frame limit"],
+        [194, "Herdr app RPC exceeded frame limit"],
+        [201, "Herdr app RPC connection closed"],
         [301, "Herdr app RPC timed out"],
         [309, "Herdr app RPC exceeded total response limit"],
         [318, "Herdr app RPC exceeded notification limit"],
@@ -1969,13 +1992,13 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr app home resolution. It runs only when HC_TERMINAL_* or an hc: endpoint names a Herdr app core.",
       "literals": [
-        [254, "Herdr app identity is unavailable"],
-        [376, "the Herdr app server returned an empty core id"],
-        [382, "herdr.space"],
-        [389, "the Herdr app terminal has no process"],
-        [677, "Herdr app core identity changed"],
-        [682, "Herdr app terminal is outside the requested space"],
-        [755, "the Herdr app server changed during identity verification"]
+        [269, "Herdr app identity is unavailable"],
+        [391, "the Herdr app server returned an empty core id"],
+        [397, "herdr.space"],
+        [404, "the Herdr app terminal has no process"],
+        [692, "Herdr app core identity changed"],
+        [697, "Herdr app terminal is outside the requested space"],
+        [770, "the Herdr app server changed during identity verification"]
       ]
     },
     {

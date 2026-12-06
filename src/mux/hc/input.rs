@@ -1,0 +1,216 @@
+use super::{HcMux, wire};
+use crate::mux::*;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const INPUT_BUDGET: Budget = Budget {
+    timeout: Duration::from_secs(65),
+    max_output_bytes: 1024 * 1024,
+};
+
+#[derive(Deserialize)]
+struct Sent {
+    #[serde(rename = "status")]
+    _status: Option<String>,
+    #[serde(rename = "started")]
+    _started: Option<bool>,
+    #[serde(rename = "turn")]
+    _turn: u64,
+}
+
+enum Target {
+    Prompt,
+    Line,
+    Keys,
+}
+
+impl HcMux {
+    pub(super) fn send_input(&self, pane: &PaneId, kind: InputKind<'_>) -> InputOutcome {
+        if let Err(error) = wire::local_terminal(pane.as_str()) {
+            return InputOutcome::Refused(error.to_string());
+        }
+        if let InputKind::Line(line) = kind
+            && line.contains(['\n', '\r'])
+        {
+            return InputOutcome::Refused("A Herdr app terminal line holds a line break".into());
+        }
+        let terminal = match self.socket.terminal_get(pane.as_str()) {
+            Ok(terminal) if terminal.state == "live" => terminal,
+            Ok(_) => return declined(Retry::OnEvent, "Herdr app terminal is no longer live"),
+            Err(error) => return before_input(error),
+        };
+        let (method, params, target) = match kind {
+            InputKind::Prompt(request) => {
+                if let Err(outcome) = prompt_gate(&self.endpoint, &terminal, request.expect) {
+                    return outcome;
+                }
+                (
+                    "terminal.send",
+                    json!({"terminal":pane.as_str(),"text":request.text,"if":"idle"}),
+                    Target::Prompt,
+                )
+            }
+            InputKind::Line(line) => (
+                "terminal.send",
+                json!({"terminal":pane.as_str(),"text":one_line(line)}),
+                Target::Line,
+            ),
+            InputKind::Keys { recipient, keys } => {
+                if recipient == Recipient::Agent
+                    && (!terminal.reported
+                        || super::read::pane_facts_bound(terminal.clone(), &self.endpoint)
+                            .ok()
+                            .and_then(|facts| facts.agent)
+                            .is_none_or(|agent| agent.kind == AgentKind::Unreported))
+                {
+                    return declined(Retry::OnEvent, "Herdr app terminal has no reported agent");
+                }
+                let keys: Vec<_> = keys.iter().map(key_name).collect();
+                (
+                    "terminal.keys",
+                    json!({"terminal":pane.as_str(),"keys":keys}),
+                    Target::Keys,
+                )
+            }
+        };
+        match self.socket.call_raw(method, params, INPUT_BUDGET, None) {
+            Err(error) => InputOutcome::Ambiguous(error.to_string()),
+            Ok(Err(error)) => rejected(&error),
+            Ok(Ok(result)) => accepted(target, result),
+        }
+    }
+}
+
+fn prompt_gate(
+    endpoint: &Endpoint,
+    terminal: &wire::Terminal,
+    expect: &AgentIdentity,
+) -> Result<(), InputOutcome> {
+    if !terminal.reported {
+        return Err(declined(
+            Retry::OnEvent,
+            "Herdr app agent has not reported yet",
+        ));
+    }
+    let Some(status) = &terminal.status else {
+        return Err(declined(
+            Retry::OnEvent,
+            "Herdr app terminal has no agent status",
+        ));
+    };
+    if status.app.as_deref().is_none_or(str::is_empty) {
+        return Err(declined(
+            Retry::OnEvent,
+            "Herdr app terminal has no reported agent",
+        ));
+    }
+    if matches!(status.kind, Some(wire::StatusKind::Auth)) {
+        return Err(declined(
+            Retry::OnEvent,
+            "Herdr app agent requires authentication",
+        ));
+    }
+    if terminal.foreground.is_none() {
+        return Err(declined(
+            Retry::OnEvent,
+            "Herdr app agent has no live program",
+        ));
+    }
+    let facts = super::read::pane_facts_bound(terminal.clone(), endpoint).map_err(before_input)?;
+    if facts
+        .agent
+        .as_ref()
+        .is_none_or(|actual| actual.kind != expect.kind || actual.session != expect.session)
+    {
+        return Err(declined(Retry::OnEvent, "Herdr app agent session changed"));
+    }
+    match status.state {
+        wire::StatusState::Idle => Ok(()),
+        wire::StatusState::Done => Err(declined(
+            Retry::OnEvent,
+            "Herdr app cannot safely send to a done agent without an atomic program guard",
+        )),
+        wire::StatusState::Working | wire::StatusState::Blocked | wire::StatusState::Error => Err(
+            declined(Retry::OnEvent, "Herdr app agent cannot take a prompt now"),
+        ),
+        wire::StatusState::Unknown(_) => Err(InputOutcome::Refused(
+            "Herdr app agent reported an unknown state".into(),
+        )),
+    }
+}
+
+fn before_input(error: MuxError) -> InputOutcome {
+    match error {
+        MuxError::Gone(_, why) => declined(Retry::OnEvent, &why),
+        MuxError::Timeout(why) | MuxError::Unavailable(why) => declined(Retry::AfterDelay, &why),
+        MuxError::Protocol(why) | MuxError::TooLarge(why) => InputOutcome::Refused(why),
+    }
+}
+fn declined(retry: Retry, why: &str) -> InputOutcome {
+    InputOutcome::Declined(retry, why.into())
+}
+fn rejected(error: &Value) -> InputOutcome {
+    let why = error["message"]
+        .as_str()
+        .unwrap_or("Herdr app input rejected");
+    match error["data"]["kind"].as_str() {
+        Some("status_mismatch" | "blocked" | "not_found" | "finished") => {
+            declined(Retry::OnEvent, why)
+        }
+        Some("unavailable") => declined(Retry::AfterDelay, why),
+        Some("cancelled" | "timeout" | "internal") | None => InputOutcome::Ambiguous(why.into()),
+        Some("invalid_params" | "config" | "machine_unknown" | "needs_update") => {
+            InputOutcome::Refused(why.into())
+        }
+        Some(_) => InputOutcome::Ambiguous(why.into()),
+    }
+}
+fn accepted(target: Target, value: Value) -> InputOutcome {
+    match target {
+        Target::Keys => {
+            if value.get("turn").and_then(Value::as_u64).is_some()
+                && value
+                    .get("status")
+                    .is_some_and(|v| v.is_null() || v.is_string())
+            {
+                InputOutcome::Delivered
+            } else {
+                InputOutcome::Ambiguous("Invalid Herdr app keys reply".into())
+            }
+        }
+        Target::Prompt | Target::Line => {
+            if serde_json::from_value::<Sent>(value).is_err() {
+                return InputOutcome::Ambiguous("Invalid Herdr app send reply".into());
+            }
+            match target {
+                // hc reports neither draft holds nor merges. Even started:true
+                // cannot distinguish a clean prompt from a merged human draft.
+                Target::Prompt => InputOutcome::Ambiguous(
+                    "Herdr app cannot confirm that the prompt was submitted without a merged draft"
+                        .into(),
+                ),
+                Target::Line => InputOutcome::Delivered,
+                Target::Keys => unreachable!(),
+            }
+        }
+    }
+}
+fn key_name(key: &Key) -> &'static str {
+    match key {
+        Key::Enter => "enter",
+        Key::Escape => "esc",
+        Key::CtrlC => "ctrl+c",
+        Key::CtrlU => "ctrl+u",
+        Key::Up => "up",
+        Key::Down => "down",
+    }
+}
+fn one_line(line: &str) -> String {
+    line.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

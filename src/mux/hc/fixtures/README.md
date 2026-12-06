@@ -26,3 +26,14 @@ Scrubbed: the real home is `$HOME`, the scratch root `$ND_HC_ROOT`, the core's h
 | `missed.jsonl` | A subscriber that stops reading during a title flood gets one `missed {seq, terminals}` snapshot (first one recorded in full). |
 | `app.jsonl` | Scratch Herdr app: `space.new`/`tab.new` replies, `herdr.space`/`herdr.tab`/`herdr.seen`/`where` labels, `doc.get herdr-app` layout doc, tab rename (`where` only), park (`herdr.space`/`herdr.tab` removed, keep false) and keep-as-tab (new `herdr.tab`), peek, mod command while hidden (error) and shown (toast), `space.close` → `finished`/`killed`. |
 | `app_close.jsonl` | Unfiltered subscriber while the app makes a space, two tabs and a split, then `tab.close` (doc event, then `finished` per terminal) and `space.close`. |
+
+## Lane D investigation
+
+Recorded 2026-12-06 with the same core/app versions, using `claude-personal`.
+- `d_done.jsonl` records idle submission, persistent done across get/read/timer, and seen-label acknowledgement. Its early app keep/focus attempts failed because that first scratch window had exited; successful app operations are in `d_ack.jsonl`.
+- `d_ack.jsonl` records successful app keep/focus, Esc/Ctrl+U/interrupt, and rejected idle sends while still done.
+- `d_viewed.jsonl` records the core after Welcome was dismissed and the real agent pane was visibly open. The app displays Idle and the seen label advances; the core still reports done and refuses if:idle.
+- `d_schema.jsonl` records invalid_params for if:done and if:idle|done.
+
+The decision and final acceptance results are in `experimental/hc/lanes/d-live.md`.
+- `d_delivery.jsonl` records the final real-adapter acceptance run. Idle input arrived once with an ambiguous acknowledgement, done input was not typed, and an agent prompt after `/exit` was never typed into the shell. The harness exits 1 for the unresolved done-delivery requirement.

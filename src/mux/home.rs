@@ -166,6 +166,21 @@ pub(crate) fn context_hook_on(
             now_ms,
         );
     }
+    if let (Ok(Home::Hc(place)), Some(session), Some(runtime)) = (&home, &session, runtime)
+        && let Some((terminal, socket)) = set(inherited, "HC_TERMINAL_ID").zip(
+            inherited
+                .var("HC_TERMINAL_SOCKET")
+                .filter(|socket| !socket.is_empty()),
+        )
+    {
+        let caller = super::hc::binding::Caller {
+            terminal,
+            socket: socket.into(),
+            ancestors: inherited.ancestors(),
+            entrypoint: inherited.var("CLAUDE_CODE_ENTRYPOINT"),
+        };
+        let _ = super::hc::binding::bind(state, place, session, runtime, caller, local);
+    }
     HookHome {
         kind: home.as_ref().map_or(MuxKind::Rex, Home::kind),
         location: home.ok().and_then(|home| home.location(inherited)),

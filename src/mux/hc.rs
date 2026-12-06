@@ -1,4 +1,6 @@
 //! Direct, read-only JSON-RPC adapter for the Herdr app's core.
+pub(crate) mod binding;
+mod input;
 pub(crate) mod local;
 mod read;
 pub(crate) mod rpc;
@@ -60,7 +62,7 @@ impl MuxAct for HcMux {
     }
 }
 impl MuxInput for HcMux {
-    fn deliver(&self, _: PaneInput<'_>) -> InputOutcome {
-        InputOutcome::Refused(unavailable().to_string())
+    fn deliver(&self, input: PaneInput<'_>) -> InputOutcome {
+        self.send_input(input.pane(), input.kind())
     }
 }
