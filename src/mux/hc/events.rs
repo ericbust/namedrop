@@ -144,11 +144,7 @@ impl Model {
                 }
             }
             "title" | "size" | "keep" | "turn" | "name" => return Ok(events),
-            _ => {
-                return Err(MuxError::Protocol(format!(
-                    "Unknown Herdr app event {kind}"
-                )));
-            }
+            _ => return Ok(events),
         }
         let after = self.terminals.get(address).and_then(slot);
         match (before, after) {
@@ -182,6 +178,7 @@ pub(crate) struct HcEvents {
     subscriber: rpc::Subscriber,
     model: Model,
     seq: u64,
+    snapshot_seq: u64,
     initial: Option<Vec<MuxEvent>>,
 }
 impl HcEvents {
@@ -213,6 +210,7 @@ impl HcEvents {
             subscriber,
             model,
             seq: snapshot.seq,
+            snapshot_seq: snapshot.seq,
             initial: Some(initial),
         })
     }
@@ -243,6 +241,9 @@ impl HcEvents {
         let seq = params["seq"]
             .as_u64()
             .ok_or_else(|| MuxError::Protocol("Herdr app notification has no sequence".into()))?;
+        if method == "event" && seq <= self.snapshot_seq {
+            return Ok(Some(Vec::new()));
+        }
         if seq < self.seq {
             return Err(MuxError::Unavailable("Herdr app sequence restarted".into()));
         }
@@ -250,6 +251,7 @@ impl HcEvents {
         let events = match method {
             "heartbeat" => Vec::new(),
             "missed" => {
+                self.snapshot_seq = seq;
                 let mut events = self
                     .model
                     .replace(wire::decode(params["terminals"].clone())?);
@@ -621,6 +623,47 @@ mod stream_tests {
                 .iter()
                 .any(|e| matches!(e, MuxEvent::Resync(_)))
         );
+        assert_eq!(
+            core.join().unwrap(),
+            ["server.status", "events.subscribe", "doc.get", "doc.get"]
+        );
+    }
+    #[test]
+    fn missed_snapshot_discards_lower_and_equal_queued_events() {
+        let path = std::path::PathBuf::from(format!("/tmp/nd-e-stale-{}.sock", std::process::id()));
+        let terminal = fixture_terminal();
+        let address = terminal["address"].as_str().unwrap();
+        let core = fake_core(
+            &path,
+            0,
+            vec![
+                json!({"method":"missed","params":{"seq":10,"terminals":[terminal]}}),
+                json!({"method":"event","params":{"seq":9,"type":"removed","terminal":address}}),
+                json!({"method":"event","params":{"seq":10,"type":"removed","terminal":address}}),
+                json!({"method":"event","params":{"seq":11,"type":"future-kind","terminal":address}}),
+                json!({"method":"event","params":{"seq":12,"type":"removed","terminal":address}}),
+            ],
+            2,
+        );
+        let mut stream = HcEvents::open(socket(&path), &Endpoint::parse("hc:same-core")).unwrap();
+        let stop = AtomicBool::new(false);
+        stream.next(Duration::from_secs(1), &stop).unwrap();
+        stream.next(Duration::from_secs(1), &stop).unwrap();
+        for _ in 0..3 {
+            assert_eq!(
+                stream.next(Duration::from_secs(1), &stop).unwrap(),
+                Some(Vec::new())
+            );
+            assert!(stream.model.terminals.contains_key(address));
+        }
+        assert!(matches!(
+            stream
+                .next(Duration::from_secs(1), &stop)
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            [MuxEvent::PaneClosed(_)]
+        ));
         assert_eq!(
             core.join().unwrap(),
             ["server.status", "events.subscribe", "doc.get", "doc.get"]

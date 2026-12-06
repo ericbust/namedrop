@@ -275,8 +275,16 @@ fn main() -> ExitCode {
             {
                 if ensure {
                     rex_action_result(
-                        namedrop::hc_bridge::ensure(&state, &endpoint)
-                            .map(|_| serde_json::Value::Null),
+                        namedrop::mux::connect_inherited(
+                            &state,
+                            &endpoint,
+                            Budget::ADAPTER_DEFAULT,
+                            Arc::default(),
+                            inherited,
+                        )
+                        .map_err(|error| error.to_string())
+                        .and_then(|mux| namedrop::hc_bridge::ensure(&state, mux.as_ref()))
+                        .map(|_| serde_json::Value::Null),
                     )
                 } else {
                     namedrop::hc_bridge::run(&state, &endpoint)
@@ -1705,7 +1713,7 @@ fn with_runtime_options<T>(
     match place.endpoint.kind {
         namedrop::mux::MuxKind::Hc => {
             if state_directory.join("runtime/namedrop").is_file() {
-                let _ = namedrop::hc_bridge::ensure(&state_directory, mux.endpoint());
+                let _ = namedrop::hc_bridge::ensure(&state_directory, mux.as_ref());
             }
         }
         namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {}

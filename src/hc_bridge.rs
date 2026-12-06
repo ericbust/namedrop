@@ -62,22 +62,47 @@ impl Lock {
     }
 }
 
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(35);
+const STARTUP_GRACE: Duration = Duration::from_secs(5);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Heartbeat {
+    pid: u32,
+    connected: bool,
+}
+fn heartbeat(state: &Path, endpoint: &Endpoint, connected: bool) -> io::Result<()> {
+    let value = Heartbeat {
+        pid: std::process::id(),
+        connected,
+    };
+    fs::write(heartbeat_path(state, endpoint), serde_json::to_vec(&value)?)
+}
 pub fn alive(state: &Path, endpoint: &Endpoint) -> bool {
-    let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(lock_path(state, endpoint))
-    else {
+    let path = heartbeat_path(state, endpoint);
+    let Ok(contents) = fs::read(&path) else {
         return false;
     };
-    if file.try_lock().is_ok() {
+    let Ok(heartbeat) = serde_json::from_slice::<Heartbeat>(&contents) else {
+        return false;
+    };
+    if heartbeat.pid == 0 || heartbeat.pid > i32::MAX as u32 {
         return false;
     }
-    fs::metadata(heartbeat_path(state, endpoint))
+    // SAFETY: signal zero only checks whether the recorded process exists.
+    if unsafe { libc::kill(heartbeat.pid as i32, 0) } != 0 {
+        return false;
+    }
+    fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|at| at.elapsed().ok())
-        .is_some_and(|age| age < Duration::from_secs(5))
+        .is_some_and(|age| {
+            age < if heartbeat.connected {
+                HEARTBEAT_TIMEOUT
+            } else {
+                STARTUP_GRACE
+            }
+        })
 }
 
 fn selected_socket(endpoint: &Endpoint) -> Result<PathBuf, String> {
@@ -97,11 +122,15 @@ fn canonical(socket: &rpc::Socket, endpoint: &Endpoint) -> Result<Endpoint, Stri
     Ok(actual)
 }
 
-pub fn ensure(state: &Path, endpoint: &Endpoint) -> Result<bool, String> {
+pub fn ensure(state: &Path, mux: &dyn crate::mux::Mux) -> Result<bool, String> {
+    let endpoint = mux.endpoint();
     if crate::installed_runtime::retirement::check(state, false).is_err() {
         return Ok(false);
     }
-    let path = selected_socket(endpoint)?;
+    let path = mux
+        .resolved_socket()
+        .ok_or("Herdr app connection has no socket")?
+        .to_owned();
     if !path.exists() {
         return Err("Herdr app core socket is missing".into());
     }
@@ -124,7 +153,21 @@ pub fn ensure(state: &Path, endpoint: &Endpoint) -> Result<bool, String> {
         .args(["hc", "bridge", "--endpoint", &endpoint.key]);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     std::thread::spawn(move || child.wait());
+    wait_for_startup(state, endpoint)?;
     Ok(true)
+}
+
+fn wait_for_startup(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        if alive(state, endpoint) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("Herdr app bridge did not become ready".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn activated(state: &Path, endpoint: &Endpoint) -> Option<Vec<SpaceId>> {
@@ -217,6 +260,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
     let Some(lock) = Lock::take(state, endpoint).map_err(|e| e.to_string())? else {
         return Ok(());
     };
+    heartbeat(state, endpoint, false).map_err(|e| e.to_string())?;
     let mut stream = HcEvents::open(socket.clone(), endpoint).map_err(|e| e.to_string())?;
     extern "C" fn stop(_: libc::c_int) {
         STOP.store(true, Ordering::Relaxed);
@@ -237,7 +281,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
     let mut connected = true;
     let mut opened = Instant::now();
     let mut update_due = Instant::now();
-    let mut heartbeat_due = Instant::now();
+    let mut last_received = Instant::now();
     while !STOP.load(Ordering::Relaxed)
         && lock.held()
         && crate::installed_runtime::retirement::check(state, false).is_ok()
@@ -248,6 +292,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
                     stream = next;
                     connected = true;
                     opened = Instant::now();
+                    last_received = Instant::now();
                     pending.resync_every_space(Instant::now());
                 }
                 Err(_) => {
@@ -261,16 +306,19 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
                 }
             }
         }
-        match stream.next(Duration::from_millis(100), &STOP) {
+        let deadline = pending
+            .due()
+            .unwrap_or(last_received + HEARTBEAT_TIMEOUT)
+            .min(last_received + HEARTBEAT_TIMEOUT);
+        let wait = deadline.saturating_duration_since(Instant::now());
+        match stream.next(wait, &STOP) {
             Ok(events) => {
-                if opened.elapsed() >= Duration::from_secs(5) {
-                    failing = None;
-                }
-                if heartbeat_due <= Instant::now() {
-                    let _ = fs::write(heartbeat_path(state, endpoint), b"connected\n");
-                    heartbeat_due = Instant::now() + Duration::from_secs(1);
-                }
                 if let Some(events) = events {
+                    if opened.elapsed() >= Duration::from_secs(5) {
+                        failing = None;
+                    }
+                    last_received = Instant::now();
+                    let _ = heartbeat(state, endpoint, true);
                     for event in events {
                         // Foreground bridge runs expose the same events queued below.
                         println!(
@@ -290,6 +338,11 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
+        }
+        if connected && last_received.elapsed() >= HEARTBEAT_TIMEOUT {
+            connected = false;
+            failing.get_or_insert_with(Instant::now);
+            let _ = fs::remove_file(heartbeat_path(state, endpoint));
         }
         if pending.due().is_some_and(|due| due <= Instant::now()) || !connected {
             flush(state, endpoint, &mut pending, &lock, &workers);
@@ -315,22 +368,104 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
 mod tests {
     use super::*;
     #[test]
-    fn doctor_requires_a_held_lock_and_a_connected_heartbeat_for_the_same_endpoint() {
-        let state = PathBuf::from(format!("/tmp/nd-e-alive-{}", std::process::id()));
+    fn ensure_uses_the_connected_socket_after_endpoint_canonicalization() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        let state = PathBuf::from(format!("/tmp/nd-e-ensure-{}", std::process::id()));
         fs::create_dir_all(&state).unwrap();
+        let path = state.join("core.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (done, receive) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut peers = Vec::new();
+            for _ in 0..2 {
+                let (mut peer, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(peer.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], "server.status");
+                writeln!(
+                    peer,
+                    "{}",
+                    serde_json::json!({
+                        "jsonrpc":"2.0", "id":request["id"],
+                        "result":{"core":{"id":"resolved-core"},"pid":std::process::id()}
+                    })
+                )
+                .unwrap();
+                peers.push(peer);
+            }
+            receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let endpoint = Endpoint::parse("hc:resolved-core");
+        let mux = crate::mux::connect(
+            &state,
+            &Endpoint::parse(&format!("hc:{}", path.display())),
+            Budget::ADAPTER_DEFAULT,
+            Arc::default(),
+        )
+        .unwrap();
+        assert!(mux.endpoint().unix_socket().is_none());
+        assert_eq!(mux.resolved_socket(), Some(path.as_path()));
+        let _lock = Lock::take(&state, &endpoint).unwrap().unwrap();
+        assert!(!ensure(&state, mux.as_ref()).unwrap());
+        done.send(()).unwrap();
+        server.join().unwrap();
+        fs::remove_dir_all(state).unwrap();
+    }
+    #[test]
+    fn startup_wait_allows_doctor_to_observe_the_childs_first_heartbeat() {
+        let state = PathBuf::from(format!("/tmp/nd-e-ready-{}", std::process::id()));
+        let endpoint = Endpoint::parse("hc:ready");
+        fs::create_dir_all(state.join("hc-bridge")).unwrap();
+        let child_state = state.clone();
+        let child_endpoint = endpoint.clone();
+        let child = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            heartbeat(&child_state, &child_endpoint, false).unwrap();
+        });
+        wait_for_startup(&state, &endpoint).unwrap();
+        assert!(alive(&state, &endpoint));
+        assert!(!lock_path(&state, &endpoint).exists());
+        child.join().unwrap();
+        fs::remove_dir_all(state).unwrap();
+    }
+    #[test]
+    fn doctor_reads_fresh_live_pid_without_contending_for_startup_lock() {
+        let state = PathBuf::from(format!("/tmp/nd-e-alive-{}", std::process::id()));
         let endpoint = Endpoint::parse("hc:one");
         let other = Endpoint::parse("hc:two");
+        fs::create_dir_all(state.join("hc-bridge")).unwrap();
         assert!(!alive(&state, &endpoint));
+        heartbeat(&state, &endpoint, false).unwrap();
+        assert!(alive(&state, &endpoint));
+        assert!(!lock_path(&state, &endpoint).exists());
         let lock = Lock::take(&state, &endpoint).unwrap().unwrap();
-        assert!(!alive(&state, &endpoint));
-        fs::write(heartbeat_path(&state, &endpoint), b"connected\n").unwrap();
+        heartbeat(&state, &endpoint, true).unwrap();
         assert!(alive(&state, &endpoint));
         assert!(!alive(&state, &other));
-        fs::remove_file(heartbeat_path(&state, &endpoint)).unwrap();
+        let path = heartbeat_path(&state, &endpoint);
+        let age = |seconds| {
+            fs::File::open(&path)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds)),
+                )
+                .unwrap();
+        };
+        age(20);
+        assert!(alive(&state, &endpoint));
+        age(36);
         assert!(!alive(&state, &endpoint));
-        fs::write(heartbeat_path(&state, &endpoint), b"connected\n").unwrap();
+        heartbeat(&state, &endpoint, false).unwrap();
+        age(6);
+        assert!(!alive(&state, &endpoint));
+        fs::write(&path, br#"{"pid":0,"connected":true}"#).unwrap();
+        assert!(!alive(&state, &endpoint));
         drop(lock);
-        assert!(!alive(&state, &endpoint));
         fs::remove_dir_all(state).unwrap();
     }
 }

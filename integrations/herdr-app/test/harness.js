@@ -27,7 +27,7 @@ export const response = (rows = []) => ({ code: 0, stdout: JSON.stringify({ stat
 
 export function harness(options = {}) {
   const h = { now: 0, terminals: [terminal("t1b", "writer")], focus: { terminal: "t1b", space: "sp1" },
-    calls: [], notifications: [], runs: [], timers: [], errors: [], commands: [], cancelled: [], redraws: 0, spawned: 0, contextUses: [] };
+    views: new Set(), calls: [], notifications: [], runs: [], timers: [], errors: [], commands: [], cancelled: [], redraws: 0, spawned: 0, contextUses: [] };
   const context = (kind) => ({
     notify() { h.redraws++; }, stop_propagation() {},
     spawn(body) {
@@ -46,6 +46,7 @@ export function harness(options = {}) {
   const cx = context("event");
   const api = {
     View: class {}, div: element, v_flex: element, h_flex: element, Button: { new: element },
+    terminalRows: (terminal) => h.views.has(terminal) ? { total: 0, rows: [] } : null,
     terminals: () => h.terminals, focused: () => h.focus, spaces: () => [{ id: h.focus?.space ?? "sp1", active: true }],
     theme: () => Object.fromEntries(["foreground", "muted", "hover", "working", "blocked", "done", "idle", "unknown", "ansi4"].map((key) => [key, key])),
     run: (name, args) => h.runs.push({ name, args }),
