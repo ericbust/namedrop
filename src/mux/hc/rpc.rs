@@ -18,6 +18,7 @@ const FRAME_LIMIT: usize = 8 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 struct Limits<'a> {
     deadline: Instant,
+    poll_interval: Duration,
     stop: &'a AtomicBool,
     cancelled: &'a AtomicBool,
 }
@@ -36,13 +37,21 @@ impl Limits<'_> {
         let duration = self
             .deadline
             .saturating_duration_since(Instant::now())
-            .min(POLL_INTERVAL);
+            .min(self.poll_interval);
         let mut fd = libc::pollfd {
             fd: stream.as_raw_fd(),
             events,
             revents: 0,
         };
-        let result = unsafe { libc::poll(&mut fd, 1, duration.as_millis().max(1) as i32) };
+        #[cfg(test)]
+        tests::POLL_CALLS.with(|count| count.set(count.get() + 1));
+        let result = unsafe {
+            libc::poll(
+                &mut fd,
+                1,
+                duration.as_millis().clamp(1, i32::MAX as u128) as i32,
+            )
+        };
         if result < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
             return Err(transport_error(std::io::Error::last_os_error()));
         }
@@ -256,6 +265,7 @@ impl Socket {
     ) -> Result<Value, MuxError> {
         let budget = self.budget.tighter(budget);
         let limits = Limits {
+            poll_interval: POLL_INTERVAL,
             deadline: Instant::now() + timeout_duration(budget.timeout),
             stop: &self.stop,
             cancelled: cancelled.unwrap_or(&self.stop),
@@ -359,6 +369,7 @@ impl Socket {
     ) -> Result<(Subscriber, wire::SubscribeResult), MuxError> {
         let budget = self.budget.tighter(budget);
         let limits = Limits {
+            poll_interval: POLL_INTERVAL,
             deadline: Instant::now() + timeout_duration(budget.timeout),
             stop: &self.stop,
             cancelled: cancelled.unwrap_or(&self.stop),
@@ -394,6 +405,7 @@ impl Subscriber {
             return Ok(Some(value));
         }
         let limits = Limits {
+            poll_interval: timeout_duration(within),
             deadline: Instant::now() + timeout_duration(within),
             stop: &self.stop,
             cancelled,
@@ -409,6 +421,7 @@ impl Subscriber {
 mod tests {
     use super::*;
     std::thread_local! {
+        pub(super) static POLL_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         pub(super) static SCANNED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     use std::{
@@ -484,6 +497,33 @@ mod tests {
         );
     }
     #[test]
+    fn idle_subscription_blocks_until_deadline_without_rpc_polling() {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let mut subscriber = Subscriber {
+            connection: Connection {
+                socket,
+                buffer: Vec::new(),
+                scanned: 0,
+                next_id: 0,
+                received_bytes: 0,
+                notifications: Default::default(),
+            },
+            stop: Arc::default(),
+            max_output_bytes: FRAME_LIMIT,
+        };
+        POLL_CALLS.set(0);
+        let start = Instant::now();
+        assert_eq!(
+            subscriber
+                .next(Duration::from_millis(200), &AtomicBool::new(false))
+                .unwrap(),
+            None
+        );
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert!(POLL_CALLS.get() <= 2, "{} poll calls", POLL_CALLS.get());
+    }
+    #[test]
     fn fragmented_frame_scans_each_byte_once_across_poll_timeouts() {
         SCANNED_BYTES.set(0);
         let (socket, mut writer) = UnixStream::pair().unwrap();
@@ -498,6 +538,7 @@ mod tests {
         };
         let stop = AtomicBool::new(false);
         let limits = Limits {
+            poll_interval: POLL_INTERVAL,
             deadline: Instant::now(),
             stop: &stop,
             cancelled: &stop,

@@ -429,6 +429,13 @@ pub(crate) mod tests {
     /// or `daemon::scrub`; the exceptions keep their identity on purpose.
     const SPAWNS: &[(&str, &str, Spawn)] = &[
         (
+            "mux/hc/act.rs",
+            "Command::new(binary)",
+            Spawn::Other(
+                "Herdr app action on an existing window, pinned to the adapter's core socket",
+            ),
+        ),
+        (
             "health/hc.rs",
             "Command::new(binary)",
             Spawn::Other("Herdr app status and layout inspection"),
