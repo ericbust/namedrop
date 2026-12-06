@@ -1,0 +1,7 @@
+{
+  "app_process_exited": true,
+  "stale_app_socket_removed_after_connection_refused": true,
+  "app_socket_exists": false,
+  "core_socket_exists": false,
+  "claude_launcher": "$HOME/.local/share/claude/versions/2.1.337"
+}

@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
-import { terminals, terminalRows, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify } from "herdr";
-import { actions, addressRows, roster, Notices, rosterFailure } from "./model.js";
+import { terminals, terminalRows, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify, props, shared } from "herdr";
+import { actionLabels, actions, addressRows, roster, Notices, rosterFailure } from "./model.js";
 
 function shownSpace() {
   return focused()?.space ?? spaces().find((space) => space.active)?.id;
@@ -10,6 +10,8 @@ function shownSpace() {
 export default class Namedrop extends View {
   init(_props, cx) {
     this.closed = false;
+    this.overlay = props()?.overlay;
+    this.docked = !this.overlay;
     this.popups = new Map();
     this.records = [];
     this.notices = new Notices();
@@ -51,6 +53,52 @@ export default class Namedrop extends View {
         }
         if (actions.includes(command)) this.command(command, cx);
       }
+    });
+  }
+
+  dock(cx) {
+    if (checking() || this.closed || this.docked || this.docking || this.dockPreparing) return;
+    const layout = shared("layout");
+    if (!this.dockConfirmed || this.dockConfirmed.layout !== layout) {
+      this.dockConfirmed = null;
+      this.dockPreparing = true;
+      cx.spawn(async (cx) => {
+        try {
+          if (typeof layout !== "string" || !layout) throw new Error("Cannot determine the current layout.");
+          const text = await readTextFile(appHome() + "/installed.json");
+          if (this.closed) return;
+          if (text === null) throw new Error("Cannot determine which layouts Herdr ships.");
+          const installed = JSON.parse(text);
+          if (!installed || typeof installed !== "object" || Array.isArray(installed)) throw new Error("Invalid Herdr installed layout registry.");
+          if (shared("layout") === layout) this.dockConfirmed = { layout, shipped: Object.prototype.hasOwnProperty.call(installed, `layout:${layout}`) };
+        } catch (error) {
+          if (!this.closed) this.error = String(error.message ?? error);
+        } finally { this.dockPreparing = false; if (!this.closed) cx.notify(); }
+      });
+      return;
+    }
+    this.docking = true;
+    cx.spawn(async (cx) => {
+      try {
+        const config = await this.config;
+        if (this.closed) return;
+        const result = await exec(config.namedrop ?? "namedrop", ["hc", "dock"]);
+        if (this.closed) return;
+        if (result.code !== 0) {
+          let message;
+          try { message = JSON.parse(result.stdout ?? "")?.error?.message; } catch {}
+          throw new Error(typeof message === "string" && message.trim() ? message.trim()
+            : result.stderr?.trim() || `Namedrop docking exited with status ${result.code}.`);
+        }
+        let report;
+        try { report = JSON.parse(result.stdout ?? "")?.data; } catch {}
+        if (report?.docked === false) throw new Error(report.hint || "Show Namedrop's panel in the Herdr app and try again.");
+        this.dockConfirmed = false;
+        run("overlay.close", { id: this.overlay });
+        cx.notify();
+      } catch (error) {
+        if (!this.closed) { this.error = String(error.message ?? error); cx.notify(); }
+      } finally { this.docking = false; }
     });
   }
 
@@ -182,11 +230,22 @@ export default class Namedrop extends View {
   }
 
   render(cx) {
+    if (this.dockConfirmed && this.dockConfirmed.layout !== shared("layout")) this.dockConfirmed = null;
     this.changed(cx);
     const t = theme();
     const rows = roster(terminals(), this.records, this.context?.space);
     return v_flex().id("namedrop").w_full().p(8).gap(4).text_color(t.foreground)
       .child(div().px(8).py(4).text_size(13).font_semibold().child("Namedrop"))
+      .when(!this.docked, (element) => element.child(Button.new("namedrop-dock").px(8).py(5).rounded(6).text_size(12)
+        .cursor_pointer().hover((style) => style.bg(t.hover))
+        .on_click((_event, cx) => this.dock(cx)).child(this.dockConfirmed ? "Confirm docking" : "Dock on the right")))
+      .when(Boolean(this.dockConfirmed), (element) => element.child(div().px(8).text_size(12).text_color(t.muted)
+        .child(this.dockConfirmed.shipped
+          ? "Docking makes a personal copy of the current layout that stops receiving Herdr layout updates."
+          : "Docking edits the current personal layout in place.")))
+      .when(!this.docked, (element) => element.children(actions.map((name) => Button.new(`namedrop-action-${name}`).px(8).py(5).rounded(6).text_size(12)
+        .cursor_pointer().hover((style) => style.bg(t.hover))
+        .on_click((_event, cx) => this.command(name, cx)).child(actionLabels[name]))))
       .child(v_flex().id("namedrop-roster").max_h(420).overflow_y_scrollbar().children(rows.map((row) =>
         Button.new(`namedrop-${row.terminal}`).w_full().px(8).py(5).rounded(6).text_size(12)
           .text_color(t.foreground).cursor_pointer().hover((style) => style.bg(t.hover))

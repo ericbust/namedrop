@@ -1,0 +1,15 @@
+[
+  [
+    "hc",
+    "roster",
+    "--terminal",
+    "t1"
+  ],
+  [
+    "hc",
+    "action",
+    "status",
+    "--terminal",
+    "t1"
+  ]
+]

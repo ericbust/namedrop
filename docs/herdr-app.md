@@ -13,9 +13,9 @@
 
 	Use `--yes --host hc` for an unattended install. Without `--host`, the installer repairs the recorded integrations. On a first install it detects available hosts, preferring Rex when both are available.
 3. Read the report and follow the Claude Code and Codex hook setup steps. Start fresh agent sessions after installing or updating hooks.
-4. Open the command palette and choose **Duplicate layout**, then rerun `sh scripts/install.sh --host hc`. The shipped Herdr layout cannot host the Namedrop panel. Herdr app docks a mod folder only the first time it sees it. Duplicate the layout before reinstalling so the app can recognize the Namedrop mod folder in a layout that supports it.
+4. On a personal layout, the installer docks Namedrop on the right automatically when the app is running. On a shipped layout, open **Namedrop: Open panel** from the command palette and click **Dock on the right**, then confirm the note. This makes a personal copy of the current layout; the copy stops receiving Herdr layout updates. Existing personal layouts are edited in place.
 
-	Keep Namedrop docked in your layout. The mod must be shown for its palette actions, keys, and notices to work. A copied mod that is hidden cannot receive commands. Herdr app reloads saved mod files automatically.
+	You can also run `namedrop hc dock`. Repeating it preserves an existing Namedrop panel. `namedrop hc dock --undock` removes only the panel added by Namedrop docking. The open panel includes buttons for every Namedrop action, so you can use them before docking. Keep a panel docked for keys and notices to work after the overlay closes.
 5. Run **Namedrop: Activate**, then **Namedrop: Name this pane**. Give peers names such as `@build` and `@review`. Agents in Herdr app terminals use the same `@name` addresses as other Namedrop hosts.
 6. Run `namedrop doctor` in a Herdr app terminal. ND-HC diagnostics cover the existing core socket, version, installed mod, running mod, and keys. Doctor never starts a core or opens an app window.
 
