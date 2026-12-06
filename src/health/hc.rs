@@ -1,13 +1,15 @@
 use super::{HealthIssue, HealthRepairKind, HealthSeverity, issue};
 use crate::{
-    hc_ui::install::{DEFAULT_KEYS, read_json},
+    hc_ui::{
+        app_binary,
+        install::{DEFAULT_KEYS, read_json},
+    },
     mux::{Budget, Endpoint, home::Inherited},
 };
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::Command,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -84,36 +86,6 @@ fn mod_current(target: &Path) -> bool {
             fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
                 && fs::read(path).is_ok_and(|bytes| bytes == *shipped)
         })
-}
-
-fn app_candidates(inherited: &dyn Inherited) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    candidates.extend(
-        inherited
-            .var("HERDR_APP_BIN_PATH")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from),
-    );
-    if let Some(path) = inherited.var("PATH") {
-        candidates.extend(std::env::split_paths(&path).map(|path| path.join("herdr-app")));
-    }
-    let home = inherited.var("HOME").map(PathBuf::from);
-    if let Some(home) = &home {
-        candidates.push(home.join(".local/bin/herdr-app"));
-    }
-    candidates.push(PathBuf::from(
-        "/Applications/Herdr.app/Contents/MacOS/Herdr",
-    ));
-    if let Some(home) = home {
-        candidates.push(home.join("Applications/Herdr.app/Contents/MacOS/Herdr"));
-    }
-    candidates
-}
-
-fn app_binary(inherited: &dyn Inherited) -> Option<PathBuf> {
-    app_candidates(inherited).into_iter().find(|path| {
-        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
 }
 
 fn app_call(
@@ -194,6 +166,18 @@ pub(super) fn diagnose(
     inherited: &dyn Inherited,
 ) -> Vec<HealthIssue> {
     let mut issues = core_checks(endpoint, inherited);
+    let bridge_alive = crate::hc_bridge::alive(state, endpoint);
+    issues.push(check(
+        "ND-HC-007",
+        bridge_alive,
+        if bridge_alive {
+            "Namedrop's Herdr app bridge is alive."
+        } else {
+            "Namedrop's Herdr app bridge is not connected."
+        },
+        "A recent core heartbeat or event confirms the subscription is running; startup has a short grace period.",
+        "Run namedrop hc ensure with this endpoint and state directory, then run Doctor again.",
+    ));
     let Some(home) = home else {
         return issues;
     };
@@ -211,7 +195,11 @@ pub(super) fn diagnose(
         }
     };
     issues.push(installed_mod_issue(state, &app));
-    issues.push(app_issue(&app, app_binary(inherited).as_deref(), inherited));
+    issues.push(app_issue(
+        &app,
+        app_binary(|name| inherited.var(name)).as_deref(),
+        inherited,
+    ));
     issues.push(keys_issue(&app));
     issues
 }
@@ -367,6 +355,9 @@ fn keys_issue(app: &Path) -> HealthIssue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hc_ui::app_candidates;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use std::{
         collections::BTreeMap,
         ffi::OsString,
@@ -568,15 +559,18 @@ mod tests {
         env.set("HOME", root.clone().into_os_string());
         let local = root.join(".local/bin/herdr-app");
         executable(&local);
-        assert_eq!(app_binary(&env), Some(local.clone()));
+        assert_eq!(app_binary(|name| env.var(name)), Some(local.clone()));
         let path = root.join("bin/herdr-app");
         executable(&path);
         env.set("PATH", path.parent().unwrap().as_os_str().to_owned());
-        assert_eq!(app_binary(&env), Some(path.clone()));
+        assert_eq!(app_binary(|name| env.var(name)), Some(path.clone()));
         let override_path = root.join("override");
         executable(&override_path);
         env.set("HERDR_APP_BIN_PATH", override_path.clone().into_os_string());
-        assert_eq!(app_binary(&env), Some(override_path.clone()));
+        assert_eq!(
+            app_binary(|name| env.var(name)),
+            Some(override_path.clone())
+        );
         let second = root.join("second/herdr-app");
         executable(&second);
         env.set(
@@ -584,7 +578,7 @@ mod tests {
             std::env::join_paths([path.parent().unwrap(), second.parent().unwrap()]).unwrap(),
         );
         assert_eq!(
-            app_candidates(&env),
+            app_candidates(|name| env.var(name)),
             vec![
                 override_path.clone(),
                 path.clone(),
@@ -595,11 +589,11 @@ mod tests {
             ]
         );
         fs::set_permissions(&override_path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(app_binary(&env), Some(path.clone()));
+        assert_eq!(app_binary(|name| env.var(name)), Some(path.clone()));
         fs::remove_file(path).unwrap();
-        assert_eq!(app_binary(&env), Some(second.clone()));
+        assert_eq!(app_binary(|name| env.var(name)), Some(second.clone()));
         fs::remove_file(second).unwrap();
-        assert_eq!(app_binary(&env), Some(local));
+        assert_eq!(app_binary(|name| env.var(name)), Some(local));
         let app = root.join("custom-app");
         env.set("HERDR_APP_HOME", app.clone().into_os_string());
         assert_eq!(crate::hc_ui::install::app_home(&root, &env).unwrap(), app);
@@ -643,7 +637,7 @@ mod tests {
         );
         let mut env = Environment::default();
         env.set("HERDR_APP_BIN_PATH", binary.into_os_string());
-        let issue = app_issue(&root, app_binary(&env).as_deref(), &env);
+        let issue = app_issue(&root, app_binary(|name| env.var(name)).as_deref(), &env);
         assert!(issue.summary.contains("window isn't running"));
         assert!(!marker.exists());
         fs::remove_dir_all(root).unwrap();

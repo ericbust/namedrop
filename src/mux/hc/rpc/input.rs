@@ -12,6 +12,7 @@ impl Socket {
     ) -> Result<Result<Value, Value>, MuxError> {
         let budget = self.budget.tighter(budget);
         let limits = Limits {
+            poll_interval: POLL_INTERVAL,
             deadline: Instant::now() + timeout_duration(budget.timeout),
             stop: &self.stop,
             cancelled: cancelled.unwrap_or(&self.stop),

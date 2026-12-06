@@ -107,11 +107,9 @@ where
     let empty = serde_json::json!({});
     match action {
         Action::Popup(mode) => match runtime.mux.endpoint().kind {
-            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => popup(runtime, mode),
-            crate::mux::MuxKind::Hc => Err(crate::mux::MuxError::Unavailable(
-                "Herdr app popups are not built yet".into(),
-            )
-            .to_string()),
+            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex | crate::mux::MuxKind::Hc => {
+                popup(runtime, mode)
+            }
         },
         Action::Activate => {
             let report = activate(runtime);

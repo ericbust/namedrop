@@ -254,6 +254,9 @@ impl MuxRead for Reader<'_> {
     fn endpoint(&self) -> &Endpoint {
         &self.mux.endpoint
     }
+    fn resolved_socket(&self) -> Option<&std::path::Path> {
+        Some(&self.mux.socket.path)
+    }
     fn survey(&self, scope: Scope<'_>, depth: Depth) -> Result<Survey, MuxError> {
         self.survey_inner(scope, depth)
     }
@@ -349,6 +352,9 @@ fn plain(text: &str) -> String {
 impl MuxRead for HcMux {
     fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+    fn resolved_socket(&self) -> Option<&std::path::Path> {
+        Some(&self.socket.path)
     }
     fn survey(&self, s: Scope<'_>, d: Depth) -> Result<Survey, MuxError> {
         Reader {
