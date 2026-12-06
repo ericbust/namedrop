@@ -176,6 +176,29 @@ class AppInstall(unittest.TestCase):
                         self.assertFalse(check_update.standalone(state))
                         self.assertFalse(runtime.standalone_owner(runtime_dir))
 
+    def test_auto_docking_uses_shared_operation_and_reports_shipped_or_closed_hint_once(self):
+        import contextlib
+        import io
+        import hc_install
+        from types import SimpleNamespace
+        for docked, exit_code, missing in [(True, 0, False), (False, 0, False), (False, 1, False), (False, 0, True)]:
+            with self.subTest(docked=docked, exit_code=exit_code, missing=missing), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp) / 'state'
+                report = SimpleNamespace(returncode=0, stdout=json.dumps({'data': {}}))
+                def invoke(args, **kwargs):
+                    if args[0] == sys.executable:
+                        return report
+                    self.assertEqual(args, [str(state / 'runtime/namedrop'), '--json', 'hc', 'dock', '--personal-only'])
+                    if missing:
+                        raise FileNotFoundError('window closed')
+                    return SimpleNamespace(returncode=exit_code, stdout=json.dumps({'data': {'docked': docked}}))
+                output = io.StringIO()
+                with mock.patch.dict(os.environ, dict(HOME=tmp, NAMEDROP_STATE_DIR=str(state)), clear=True), \
+                        mock.patch('hc_install.subprocess.run', side_effect=invoke), contextlib.redirect_stdout(output):
+                    self.assertEqual(hc_install.main(ROOT, True), 0)
+                self.assertEqual(output.getvalue().count('click Dock on the right'), int(not docked or exit_code != 0 or missing))
+                self.assertIn('Namedrop is installed', output.getvalue())
+
     def test_explicit_state_overrides_recorded_herdr_state(self):
         import hc_install
         with tempfile.TemporaryDirectory() as tmp:

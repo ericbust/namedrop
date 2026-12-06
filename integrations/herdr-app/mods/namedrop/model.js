@@ -1,3 +1,4 @@
+export const actionLabels = {"activate": "Activate", "name": "Name this pane", "manage": "Manage", "doctor": "Doctor", "status": "Agent status", "tour": "Tour", "channels": "Channels", "pause": "Pause", "resume": "Resume", "deactivate": "Deactivate"};
 export const actions = ["activate", "name", "manage", "doctor", "status", "tour", "channels", "pause", "resume", "deactivate"];
 
 const statusWords = new Map(Object.entries({

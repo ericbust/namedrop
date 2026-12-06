@@ -1,0 +1,126 @@
+{
+  "environment": {
+    "unset": [
+      "CODEX_HOME",
+      "CLAUDE_CONFIG_DIR"
+    ],
+    "path_prefix": "/tmp/nd-test-platform-copy-bin"
+  },
+  "checks": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo build",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo test --locked --all-targets --no-fail-fast",
+      "exit_code": 0,
+      "target_count": 80,
+      "passed": 2978,
+      "failed": 0,
+      "ignored": 30,
+      "receipt": "full-suite.json"
+    },
+    {
+      "command": "node --test integrations/herdr-app/test/",
+      "exit_code": 0,
+      "passed": 50,
+      "failed": 0
+    },
+    {
+      "command": "node --test integrations/herdr-app/test/*.test.js",
+      "exit_code": 0,
+      "passed": 50,
+      "failed": 0,
+      "purpose": "existing workflow needs no change"
+    },
+    {
+      "command": "python3 -B tests/hc_install.py tests/install_script.py",
+      "exit_code": 1,
+      "error": "AttributeError: module '__main__' has no attribute 'tests'",
+      "resolution": "run the standalone scripts separately"
+    },
+    {
+      "command": "python3 -B tests/hc_install.py",
+      "exit_code": 0,
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "command": "python3 -B tests/install_script.py",
+      "exit_code": 0,
+      "passed": 32,
+      "failed": 0
+    },
+    {
+      "command": "python3 -B tests/hc_coexist.py target/debug/namedrop",
+      "exit_code": 0,
+      "result": "same-state binary installs, both removal orders, Rex shell repair, and final-host retirement passed"
+    },
+    {
+      "command": "python3 tests/words_literals.py",
+      "exit_code": 0,
+      "inventory_entries": 891
+    },
+    {
+      "command": "python3 tests/words_literals_regression.py",
+      "exit_code": 0,
+      "rejected_mutations": 23
+    },
+    {
+      "command": "python3 tests/mux_kind_guard.py",
+      "exit_code": 0
+    },
+    {
+      "command": "git diff --check",
+      "exit_code": 0
+    },
+    {
+      "command": "git diff --exit-code -- src/mux src/hc_ui/install.rs tests/hc_install.rs scripts/runtime_install.py scripts/package-release.sh",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo test --locked --test words",
+      "exit_code": 0,
+      "passed": 26,
+      "failed": 0
+    }
+  ],
+  "review": {
+    "reviewer": "gpt-6.1-sol",
+    "findings_resolved": 1,
+    "remaining_findings": 0,
+    "comment_deletions": 0
+  },
+  "principles": {
+    "Model the Domain": "Retained the existing DockRequest enum for dock and undock.",
+    "Prove It Works": "Verified actual CLI dispatch and native app confirmation, including readback."
+  },
+  "prior_flakes": {
+    "retirement_timeout": "passed in both full runs",
+    "dashboard_peek": "18 passed in both full runs",
+    "three_isolated_reruns_required": false
+  },
+  "head": "5ff4f1a5b58d298e30ec0ac3c8749df2fe1c5f7c",
+  "source_fingerprints_unchanged": true,
+  "intermediate_failures": [
+    {
+      "command": "cargo test --locked --all-targets --no-fail-fast",
+      "exit_code": 101,
+      "reason": "words source pins moved; all other 79 targets passed",
+      "receipt": "first-full-run.json"
+    },
+    {
+      "command": "cargo test --locked --test words",
+      "exit_code": 101,
+      "reason": "two duplicate Doctor pins prevented relocation; duplicate rows removed and dedicated rows relocated"
+    }
+  ]
+}

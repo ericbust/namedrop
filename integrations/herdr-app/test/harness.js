@@ -51,7 +51,7 @@ export function harness(options = {}) {
     run: (name, args) => h.runs.push({ name, args }),
     exec: async (binary, args) => { h.calls.push({ binary, args, at: h.now }); return options.exec ? options.exec(binary, args) : response(); },
     appHome: () => "/scratch/app-home", readTextFile: async () => options.config === undefined ? null : options.config,
-    checking: () => options.checking ?? false,
+    checking: () => options.checking ?? false, props: () => options.props ?? {},
     nextCommand: () => new Promise((resolve) => h.commands.push(resolve)),
     notify: (notice) => {
       if (h.rendering) throw new Error("notify during render");

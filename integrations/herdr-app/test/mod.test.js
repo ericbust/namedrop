@@ -252,9 +252,9 @@ test("app check performs no process calls and invalid config cannot execute", as
 
 test("all actions have palette entries and default keys avoid shipped app 0.1.20 collisions", () => {
   const mod = JSON.parse(readFileSync(new URL("../mods/namedrop/mod.json", import.meta.url)));
-  assert.equal(mod.place, "right");
+  assert.equal(mod.place, "none");
   assert.equal(mod.size, 240);
-  assert.deepEqual(mod.palette.map((entry) => entry.command).sort(), actions.map((name) => `namedrop.${name}`).sort());
+  assert.deepEqual(mod.palette.filter((entry) => entry.command !== "mod.open").map((entry) => entry.command).sort(), actions.map((name) => `namedrop.${name}`).sort());
   const keys = JSON.parse(readFileSync(new URL("../mods/namedrop/keys.json", import.meta.url)));
   const defaults = JSON.parse(readFileSync(new URL("./fixtures/herdr-app-0.1.20-keys.json", import.meta.url)));
   const occupied = new Set(Object.values(defaults).flatMap((section) => Object.keys(section)));

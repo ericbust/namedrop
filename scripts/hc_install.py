@@ -46,7 +46,20 @@ def main(root, yes):
         if key['status'] == 'shadowed':
             print(f"Key refused: {key['key']} already runs {key['effective_action']}; {key['action']} was not bound.")
     print(json.dumps(data.get('agent_integration_hook_activation', {}), indent=2))
-    print('Namedrop is installed for Herdr app. Dock the Namedrop mod, run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.')
+    hint = 'Open Namedrop from the command palette and click Dock on the right, or run namedrop hc dock.'
+    try:
+        dock = subprocess.run([str(state / 'runtime/namedrop'), '--json', 'hc', 'dock', '--personal-only'],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if dock.returncode == 0:
+            result = json.loads(dock.stdout)
+            result = result.get('data', result)
+            if not result.get('docked'):
+                print(result.get('hint', hint))
+        else:
+            print(hint)
+    except (OSError, ValueError, TypeError):
+        print(hint)
+    print('Namedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.')
     return 0
 
 

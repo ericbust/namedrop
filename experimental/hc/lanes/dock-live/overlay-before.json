@@ -1,0 +1,23 @@
+{
+  "status": {
+    "zoom": 1.0,
+    "font_size": 14.0,
+    "ui_font_size": 13.0,
+    "space": "sp4feb42117dbc73f673191cb976f95592",
+    "tab": "tb90db442f8c4f1ae4e6e38a6b4dc59111",
+    "focused_pane": "pf188586e26c4a24e90cf9d6b80a41548",
+    "layout": "main",
+    "agent": null,
+    "floats": {},
+    "overlays": [
+      "frame-welcome"
+    ],
+    "errors": []
+  },
+  "layouts": [
+    "main-namedrop.json",
+    "main.json",
+    "terminals.json",
+    "win98.json"
+  ]
+}
