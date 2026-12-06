@@ -33,3 +33,89 @@ pub(crate) fn app_binary(get: impl Fn(&str) -> Option<OsString>) -> Option<PathB
         fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
 }
+
+const SHORTCUT_REPAIR: &str = "Run namedrop hc install --input-json '{\"confirmed\":true}'.";
+
+pub(crate) fn shortcuts(home: Option<&std::path::Path>) -> serde_json::Value {
+    let inspected = home
+        .ok_or_else(|| "No HOME is available".to_owned())
+        .and_then(|home| {
+            let app = install::app_home_from(home, |name| std::env::var_os(name))?;
+            shortcut_report(&app)
+        });
+    match inspected {
+        Ok(report) => report,
+        Err(error) => {
+            serde_json::json!({"status":"unavailable", "error":error, "repair":SHORTCUT_REPAIR})
+        }
+    }
+}
+
+fn shortcut_report(app: &std::path::Path) -> Result<serde_json::Value, String> {
+    let module = app.join("mods/namedrop");
+    if !module.join("main.js").is_file() || !module.join("mod.json").is_file() {
+        return Ok(serde_json::json!({"status":"no_module", "repair":SHORTCUT_REPAIR}));
+    }
+    let keys = install::read_json(&app.join("keys.json"))?;
+    let object = keys.as_object().ok_or("keys.json must be an object")?;
+    let global = object
+        .get("global")
+        .map(|value| {
+            value
+                .as_object()
+                .ok_or("keys.json global must be an object")
+        })
+        .transpose()?;
+    let keys = install::DEFAULT_KEYS
+        .iter()
+        .map(|(key, action)| {
+            let effective = global.and_then(|keys| keys.get(*key));
+            let status = match effective {
+                Some(value) if value.as_str() == Some(*action) => "in_effect",
+                Some(_) => "shadowed",
+                None => "unmapped",
+            };
+            serde_json::json!({"key":key, "action":action, "status":status,
+            "effective_action":effective, "source":"keys.json"})
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        serde_json::json!({"status":"hc_module", "path":module, "keys":keys,
+        "scope":"saved_configuration", "repair":SHORTCUT_REPAIR}),
+    )
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn inspection_preserves_missing_conflicting_and_personal_keys() {
+        let root =
+            std::env::temp_dir().join(format!("nd-hc-shortcut-report-{}", std::process::id()));
+        let app = root.join("app");
+        fs::create_dir_all(app.join("mods/namedrop")).unwrap();
+        fs::write(app.join("mods/namedrop/main.js"), "module").unwrap();
+        fs::write(app.join("mods/namedrop/mod.json"), "{}").unwrap();
+        let original = r#"{"global":{"alt-shift-i":"personal.action","alt-shift-m":"namedrop.manage","personal":"keep"}}"#;
+        fs::write(app.join("keys.json"), original).unwrap();
+        let report = shortcut_report(&app).unwrap();
+        assert_eq!(report["status"], "hc_module");
+        assert_eq!(report["keys"][0]["status"], "shadowed");
+        assert_eq!(report["keys"][1]["status"], "in_effect");
+        assert_eq!(report["keys"][2]["status"], "unmapped");
+        assert_eq!(fs::read_to_string(app.join("keys.json")).unwrap(), original);
+        fs::remove_file(app.join("keys.json")).unwrap();
+        assert!(
+            shortcut_report(&app).unwrap()["keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|key| key["status"] == "unmapped")
+        );
+        assert!(!app.join("keys.json").exists());
+        fs::remove_file(app.join("mods/namedrop/main.js")).unwrap();
+        assert_eq!(shortcut_report(&app).unwrap()["status"], "no_module");
+        fs::remove_dir_all(root).unwrap();
+    }
+}

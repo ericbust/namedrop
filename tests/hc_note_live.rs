@@ -142,7 +142,7 @@ fn live_note() {
         )
         .unwrap(),
         prompt_path: PathBuf::from(std::env::var("ND_HC_LIVE_PROMPT").unwrap()),
-        dispatch: mode == "dispatch",
+        dispatch: matches!(mode.as_str(), "dispatch" | "doctor"),
     });
     if let Some(actual) = &actual {
         run_fixture(
@@ -229,11 +229,40 @@ fn run_fixture(
                 !transitions.is_empty(),
                 "registration never reached onboarding"
             );
-            assert_eq!(transitions.last().unwrap(), "challenged", "{transitions:?}");
+            assert_eq!(transitions.last().unwrap(), "registered", "{transitions:?}");
+            let counts = || {
+                (
+                    db.query_row("SELECT count(*) FROM integration_registrations", [], |row| row.get::<_, i64>(0)).unwrap(),
+                    db.query_row("SELECT count(*) FROM transition_facts WHERE entity_kind='integration_registration'", [], |row| row.get::<_, i64>(0)).unwrap(),
+                )
+            };
+            let before = counts();
+            assert_eq!(before.0, 1);
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM integration_registrations WHERE active=1",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+                1
+            );
+            for _ in 0..3 {
+                execute_lifecycle_operation("event.agent-status-changed", json!({
+                    "type":"pane_agent_status_changed", "pane_id":pane, "workspace_id":space,
+                    "agent_status":"done", "agent":"claude-code", "display_agent":"claude-code", "state_labels":{}
+                }), &runtime).unwrap();
+                assert_eq!(counts(), before);
+            }
+            assert!(
+                !transitions
+                    .iter()
+                    .any(|state| matches!(state.as_str(), "dispatching" | "submitted" | "invoked"))
+            );
             assert!(!transitions.iter().any(|state| state == "failed"));
             println!(
                 "ND_HC_REGISTRATION {}",
-                json!({"transitions":transitions,"event":result})
+                json!({"transitions":transitions,"event":result,"registration_rows":before.0,"registration_facts":before.1,"repeated_passes":3})
             );
             return;
         }
@@ -264,12 +293,13 @@ fn run_fixture(
             fs::write(std::env::var("ND_HC_LIVE_PROMPT").unwrap(), &prompts[0]).unwrap();
         }
     } else if mode == "doctor" {
-        let error = request_doctor_assistance(&runtime, session).unwrap_err();
-        assert!(
-            error.starts_with("Not sent, the agent did not accept it:"),
-            "{error}"
-        );
-        println!("ND_HC_DOCTOR {error}");
+        let accepted = request_doctor_assistance(&runtime, session).unwrap();
+        println!("ND_HC_DOCTOR {accepted}");
+    } else if matches!(mode, "doctor-hook" | "doctor-replay") {
+        let mut input = String::new();
+        io::stdin().read_to_string(&mut input).unwrap();
+        let output = execute_user_prompt_submit_hook(&input, &runtime).unwrap_or_else(|| json!({}));
+        println!("ND_HC_HOOK_RESULT {output}");
     } else if mode == "stop" {
         use namedrop::final_reply::{
             FinalText, HostTurn, StopFacts, mark_stopped, settle_at_stop, turn_tasks,

@@ -34,7 +34,7 @@ impl HcMux {
         &self,
         pane: &PaneId,
         kind: InputKind<'_>,
-        delivery_pointer: bool,
+        note_owner: Option<crate::pane_effects::HcNoteOwner>,
     ) -> InputOutcome {
         if let Err(error) = wire::local_terminal(pane.as_str()) {
             return InputOutcome::Refused(error.to_string());
@@ -60,14 +60,21 @@ impl HcMux {
                         json!({"terminal":pane.as_str(),"text":request.text,"if":"idle"})
                     }
                     Ready::Done => {
-                        if !delivery_pointer {
+                        let Some(owner) = note_owner else {
                             return declined(
                                 Retry::OnEvent,
-                                "Herdr app agent is done and can only take a delivery note now",
+                                "Herdr app agent is done and can only take an owned note now",
                             );
-                        }
-                        let Some(note) = crate::pointer::hc_done_note(request.text)
-                            .filter(|note| crate::pointer::shell_inert(note))
+                        };
+                        let note = match owner {
+                            crate::pane_effects::HcNoteOwner::Delivery => {
+                                crate::pointer::hc_done_note(request.text)
+                            }
+                            crate::pane_effects::HcNoteOwner::DoctorAssistance => {
+                                Some(crate::hc_assistance::note(request.text))
+                            }
+                        };
+                        let Some(note) = note.filter(|note| crate::pointer::shell_inert(note))
                         else {
                             return InputOutcome::Refused("Invalid Herdr app message note".into());
                         };

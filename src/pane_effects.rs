@@ -74,7 +74,14 @@ pub(crate) enum InputOwner {
     },
     /// A person typing a line into the dashboard's live peek.
     Dashboard,
+    DoctorAssistance,
     Other,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum HcNoteOwner {
+    Delivery,
+    DoctorAssistance,
 }
 
 impl InputOwner {
@@ -161,13 +168,14 @@ pub(crate) struct PaneEffects {
 /// private fields and constructor. Outside it, code can neither fill in the
 /// fields:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use namedrop::mux::{InputKind, PaneId, PaneInput};
 /// let pane = PaneId::new("w1:p1");
 /// let _ = PaneInput {
 ///     _lock: std::marker::PhantomData,
 ///     pane: &pane,
 ///     kind: InputKind::Line("ls"),
+///     owner: None,
 /// };
 /// ```
 ///
@@ -202,9 +210,15 @@ impl<'lock> PaneInput<'lock> {
         self.kind
     }
 
-    pub(crate) fn is_delivery_pointer(&self) -> bool {
-        matches!(self.kind, InputKind::Prompt(_))
-            && matches!(self.owner, Some(InputOwner::Delivery { .. }))
+    pub(crate) fn hc_note_owner(&self) -> Option<HcNoteOwner> {
+        if !matches!(self.kind, InputKind::Prompt(_)) {
+            return None;
+        }
+        match self.owner {
+            Some(InputOwner::Delivery { .. }) => Some(HcNoteOwner::Delivery),
+            Some(InputOwner::DoctorAssistance) => Some(HcNoteOwner::DoctorAssistance),
+            Some(InputOwner::Dashboard | InputOwner::Other) | None => None,
+        }
     }
 }
 

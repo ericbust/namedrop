@@ -166,7 +166,7 @@ const HOST_HIDDEN: [(&str, &str, &str); 2] = [
     (
         "Add Namedrop's popup shortcuts without replacing any existing binding",
         "Unused on Rex, whose shortcuts come from namedrop.lua",
-        "Herdr app shortcuts are not built yet",
+        "Herdr app shortcuts come from namedrop hc install",
     ),
 ];
 

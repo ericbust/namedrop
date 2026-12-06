@@ -150,6 +150,24 @@ where
             session,
             pane: runtime.current_pane_id,
         });
+    match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => (),
+        crate::mux::MuxKind::Hc => {
+            if let (Some(pane), Some(session)) =
+                (runtime.current_pane_id, input.session_id.as_deref())
+                && let Some(prompt) = crate::hc_assistance::take(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                    pane,
+                    session,
+                    &input.prompt,
+                    runtime.clock.now_unix_ms(),
+                )
+            {
+                return Some(under_roster(&prompt, reader, runtime));
+            }
+        }
+    }
     let carried = carried_delivery(&input.prompt);
     let delivery = carried.as_ref().and_then(|carried| {
         crate::integration::authenticate_delivery_prompt(

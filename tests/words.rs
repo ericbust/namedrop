@@ -1656,9 +1656,13 @@ fn hc_words_do_not_claim_rex_or_tui_integration() {
                 .to_string(),
         );
     }
-    let tour_refusal = tour::all_for(MuxKind::Hc).unwrap_err();
-    assert_eq!(tour_refusal, "Herdr app support is not built yet");
-    texts.push(tour_refusal);
+    for presentation in tour::all_for(MuxKind::Hc).unwrap() {
+        texts.push(presentation.title);
+        for page in presentation.pages {
+            texts.push(page.title);
+            texts.extend(page.body);
+        }
+    }
     let allowances = Words::new().allowlist.hc_technical;
     for entry in &allowances {
         assert!(

@@ -1119,11 +1119,24 @@ where
         expect: &expect,
         text: &prompt,
     };
-    match effects.prompt(
-        runtime.mux,
-        &crate::pane_effects::InputOwner::Other,
-        request,
-    ) {
+    let owner = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
+            crate::pane_effects::InputOwner::Other
+        }
+        crate::mux::MuxKind::Hc => {
+            crate::hc_assistance::save(
+                runtime.state_directory,
+                runtime.session_socket_id,
+                pane_id,
+                live.as_str(),
+                &prompt,
+                runtime.clock.now_unix_ms(),
+            )
+            .map_err(|error| format!("Nothing was sent: {error}"))?;
+            crate::pane_effects::InputOwner::DoctorAssistance
+        }
+    };
+    match effects.prompt(runtime.mux, &owner, request) {
         // The pane's agent may be unnamed, so this names the pane rather than
         // echoing a mention that may not exist.
         InputOutcome::Delivered => Ok(runtime.mux.endpoint().kind.text(

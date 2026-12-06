@@ -210,9 +210,7 @@ pub(crate) fn activate_shortcuts(home: Option<&Path>, mux: &impl MuxAct) -> serd
     match mux.endpoint().kind {
         MuxKind::Herdr => {}
         MuxKind::Rex => return crate::rex_ui::shortcuts(home, mux.endpoint()),
-        MuxKind::Hc => {
-            return serde_json::json!({"status":"unavailable", "error":"Herdr app support is not built yet"});
-        }
+        MuxKind::Hc => return crate::hc_ui::shortcuts(home),
     }
     match install_shortcuts(None, home) {
         Ok(mut report) => {

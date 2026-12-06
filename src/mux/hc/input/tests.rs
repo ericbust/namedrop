@@ -299,7 +299,7 @@ fn done_declines_other_prompt_owners_without_building_or_sending_a_note() {
         );
         assert!(matches!(
             test.prompt_with_owner(&expect, &owner),
-            InputOutcome::Declined(Retry::OnEvent, why) if why.contains("only take a delivery note")
+            InputOutcome::Declined(Retry::OnEvent, why) if why.contains("only take an owned note")
         ));
         assert_eq!(test.finish().len(), 1, "non-delivery prompt typed a note");
     }
@@ -337,6 +337,75 @@ fn done_rereads_same_program_and_sends_only_one_inert_note() {
 }
 
 #[test]
+fn doctor_uses_full_idle_prompt_and_only_an_inert_note_after_done_recheck() {
+    for state in ["idle", "done"] {
+        let mut t = terminal();
+        t["status"]["state"] = state.into();
+        let expect = expected(&t);
+        let mut replies = vec![("terminal.get", t.clone())];
+        if state == "done" {
+            replies.push(("terminal.get", t));
+        }
+        replies.push((
+            "terminal.send",
+            json!({"status":state,"started":true,"turn":1}),
+        ));
+        let test = TestMux::new(replies, Budget::ADAPTER_DEFAULT, false);
+        assert_eq!(
+            test.prompt_with_owner(&expect, &InputOwner::DoctorAssistance),
+            InputOutcome::Delivered
+        );
+        let requests = test.finish();
+        let params = &requests.last().unwrap()["params"];
+        if state == "idle" {
+            assert_eq!(params, &json!({"terminal":"t7","text":"hello","if":"idle"}));
+        } else {
+            assert_eq!(
+                params,
+                &json!({"terminal":"t7","text":crate::hc_assistance::note("hello")})
+            );
+            assert!(crate::pointer::shell_inert(
+                params["text"].as_str().unwrap()
+            ));
+        }
+    }
+}
+
+#[test]
+fn dashboard_composer_line_to_done_agent_is_plain_sent_and_accepted() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":"done","started":true,"turn":1}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let pane = crate::pane_effects::DashboardPane::try_acquire(test.state.path(), "hc:test", "t7")
+        .unwrap();
+    assert_eq!(
+        pane.input(
+            &test.mux,
+            crate::pane_effects::DashboardInput::Line {
+                text: "the person's composer post",
+                turn: Some(&AgentState::Idle),
+            }
+        ),
+        InputOutcome::Delivered
+    );
+    drop(pane);
+    assert_eq!(
+        test.finish()[1]["params"],
+        json!({"terminal":"t7","text":"the person's composer post"})
+    );
+}
+
+#[test]
 fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
     let mut t = terminal();
     t["status"]["state"] = "done".into();
@@ -363,22 +432,29 @@ fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
     auth["status"]["kind"] = "auth".into();
     cases.push(auth);
     for changed in cases {
-        let test = TestMux::new(
-            vec![
-                ("terminal.get", t.clone()),
-                ("terminal.get", changed.clone()),
-            ],
-            Budget::ADAPTER_DEFAULT,
-            false,
-        );
-        assert!(
-            matches!(
-                test.prompt(&expect),
-                InputOutcome::Declined(..) | InputOutcome::Refused(_)
-            ),
-            "{changed}"
-        );
-        assert_eq!(test.finish().len(), 2);
+        for doctor in [false, true] {
+            let test = TestMux::new(
+                vec![
+                    ("terminal.get", t.clone()),
+                    ("terminal.get", changed.clone()),
+                ],
+                Budget::ADAPTER_DEFAULT,
+                false,
+            );
+            let outcome = if doctor {
+                test.prompt_with_owner(&expect, &InputOwner::DoctorAssistance)
+            } else {
+                test.prompt(&expect)
+            };
+            assert!(
+                matches!(
+                    outcome,
+                    InputOutcome::Declined(..) | InputOutcome::Refused(_)
+                ),
+                "{changed}"
+            );
+            assert_eq!(test.finish().len(), 2);
+        }
     }
 }
 

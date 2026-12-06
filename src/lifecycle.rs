@@ -217,7 +217,7 @@ where
             return Err("Activation from the naming screen requires Rex".into());
         }
         crate::mux::MuxKind::Rex => {}
-        crate::mux::MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+        crate::mux::MuxKind::Hc => {}
     }
     execute_with_tour(
         "activate",

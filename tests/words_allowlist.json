@@ -992,8 +992,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1730, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1732, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1743, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1745, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1001,7 +1001,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1736, "plugin_root"]
+        [1749, "plugin_root"]
       ]
     },
     {
@@ -1092,7 +1092,7 @@
       "file": "src/integration.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [1110, "{} --plugin-state {} register {} {} {} {} {} {} --input-json {}"]
+        [1297, "{} --plugin-state {} register {} {} {} {} {} {} --input-json {}"]
       ]
     },
     {
@@ -1122,11 +1122,11 @@
       "file": "src/main.rs",
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
-        [1586, "HERDR_PLUGIN_EVENT_JSON"],
-        [2017, "HERDR_PLUGIN_EVENT_JSON"],
-        [1600, "HERDR_PLUGIN_EVENT"],
-        [1601, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [2018, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1591, "HERDR_PLUGIN_EVENT_JSON"],
+        [2022, "HERDR_PLUGIN_EVENT_JSON"],
+        [1605, "HERDR_PLUGIN_EVENT"],
+        [1606, "HERDR_PLUGIN_EVENT is required for an event hook"],
+        [2023, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1134,7 +1134,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1858, "PLUGIN_ROOT"]
+        [1863, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1142,7 +1142,7 @@
       "file": "src/main.rs",
       "reason": "An internal invariant that no input reaches.",
       "literals": [
-        [1693, "a Herdr home has a location"]
+        [1698, "a Herdr home has a location"]
       ]
     },
     {
@@ -1150,7 +1150,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1954, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1959, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1295,7 +1295,7 @@
         [163, "plugin_action"],
         [190, "Herdr configuration changed while preparing the shortcuts; try again"],
         [202, "herdr server reload-config"],
-        [233, "Shortcuts saved, but Herdr could not reload them: {error}. Run herdr server reload-config or reopen setup."]
+        [231, "Shortcuts saved, but Herdr could not reload them: {error}. Run herdr server reload-config or reopen setup."]
       ]
     },
     {
@@ -1335,7 +1335,7 @@
       "file": "src/tour.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [566, "popup"]
+        [609, "popup"]
       ]
     },
     {
@@ -1480,9 +1480,9 @@
     {
       "kind": "hc-home-only",
       "file": "src/cli.rs",
-      "reason": "P0 deliberately refuses the unavailable Herdr app adapter and UI. Naming the unsupported host explains the refusal; Rex does not take this branch.",
+      "reason": "The Herdr app uses installer-owned mod keys; only its help column describes that installation path.",
       "literals": [
-        [169, "Herdr app shortcuts are not built yet"]
+        [169, "Herdr app shortcuts come from namedrop hc install"]
       ]
     },
     {
@@ -1554,9 +1554,9 @@
         [866, "Start Codex or Claude Code in a Herdr app pane, then check again."],
         [872, "Start an agent in this Herdr app space?"],
         [1078, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
-        [1138, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
-        [1201, "No Namedrop session identity for this Herdr app pane now."],
-        [1452, "Namedrop could not inspect this Herdr app space safely."]
+        [1151, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
+        [1214, "No Namedrop session identity for this Herdr app pane now."],
+        [1465, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -1564,7 +1564,7 @@
       "file": "src/hook.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [328, "No named agents in this Herdr app space."]
+        [346, "No named agents in this Herdr app space."]
       ]
     },
     {
@@ -1602,16 +1602,8 @@
         [348, "Herdr app space"],
         [349, "Herdr app"],
         [350, "Herdr app"],
-        [1235, "the current Herdr app pane is required for registration"],
-        [1661, "the current Herdr app pane is required for delivery.inbox"]
-      ]
-    },
-    {
-      "kind": "hc-home-only",
-      "file": "src/lifecycle.rs",
-      "reason": "P0 deliberately refuses the unavailable Herdr app adapter and UI. Naming the unsupported host explains the refusal; Rex does not take this branch.",
-      "literals": [
-        [220, "Herdr app support is not built yet"]
+        [1422, "the current Herdr app pane is required for registration"],
+        [1848, "the current Herdr app pane is required for delivery.inbox"]
       ]
     },
     {
@@ -1693,14 +1685,6 @@
     },
     {
       "kind": "hc-home-only",
-      "file": "src/shortcuts.rs",
-      "reason": "P0 deliberately refuses the unavailable Herdr app adapter and UI. Naming the unsupported host explains the refusal; Rex does not take this branch.",
-      "literals": [
-        [214, "Herdr app support is not built yet"]
-      ]
-    },
-    {
-      "kind": "hc-home-only",
       "file": "src/spaces.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
@@ -1722,18 +1706,10 @@
     {
       "kind": "hc-home-only",
       "file": "src/tour.rs",
-      "reason": "P0 deliberately refuses the unavailable Herdr app adapter and UI. Naming the unsupported host explains the refusal; Rex does not take this branch.",
-      "literals": [
-        [250, "Herdr app support is not built yet"]
-      ]
-    },
-    {
-      "kind": "hc-home-only",
-      "file": "src/tour.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [462, "Herdr app returned an unreadable screen result"],
-        [556, "Herdr app returned an unreadable screen result"]
+        [504, "Herdr app returned an unreadable screen result"],
+        [599, "Herdr app returned an unreadable screen result"]
       ]
     },
     {
@@ -1866,7 +1842,7 @@
       "file": "src/main.rs",
       "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
       "literals": [
-        [1406, "Herdr app core changed while resolving the action target"]
+        [1411, "Herdr app core changed while resolving the action target"]
       ]
     },
     {
@@ -1876,24 +1852,24 @@
       "literals": [
         [45, "A Herdr app terminal line holds a line break"],
         [49, "Herdr app terminal is no longer live"],
-        [66, "Herdr app agent is done and can only take a delivery note now"],
-        [72, "Invalid Herdr app message note"],
-        [79, "Herdr app agent session changed"],
-        [84, "Herdr app agent session changed"],
-        [106, "Herdr app terminal has no reported agent"],
-        [132, "Herdr app agent has not reported yet"],
-        [138, "Herdr app terminal has no agent status"],
-        [144, "Herdr app terminal has no reported agent"],
-        [150, "Herdr app agent requires authentication"],
-        [156, "Herdr app agent has no live program"],
-        [165, "Herdr app agent session changed"],
-        [171, "Herdr app agent cannot take a prompt now"],
-        [174, "Herdr app agent reported an unknown state"],
-        [200, "Herdr app input rejected"],
-        [223, "Invalid Herdr app keys reply"],
-        [229, "Invalid Herdr app send reply"],
-        [237, "Herdr app agent did not start working after the prompt"],
-        [241, "Herdr app program changed during the send"]
+        [66, "Herdr app agent is done and can only take an owned note now"],
+        [79, "Invalid Herdr app message note"],
+        [86, "Herdr app agent session changed"],
+        [91, "Herdr app agent session changed"],
+        [113, "Herdr app terminal has no reported agent"],
+        [139, "Herdr app agent has not reported yet"],
+        [145, "Herdr app terminal has no agent status"],
+        [151, "Herdr app terminal has no reported agent"],
+        [157, "Herdr app agent requires authentication"],
+        [163, "Herdr app agent has no live program"],
+        [172, "Herdr app agent session changed"],
+        [178, "Herdr app agent cannot take a prompt now"],
+        [181, "Herdr app agent reported an unknown state"],
+        [207, "Herdr app input rejected"],
+        [230, "Invalid Herdr app keys reply"],
+        [236, "Invalid Herdr app send reply"],
+        [244, "Herdr app agent did not start working after the prompt"],
+        [248, "Herdr app program changed during the send"]
       ]
     },
     {
@@ -2178,6 +2154,28 @@
         [383, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu, then run namedrop hc dock again."],
         [549, "Show Namedrop's hidden panel or select its stack child in the Herdr app's View menu."]
       ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/tour.rs",
+      "reason": "Herdr app tour replacements and their required source phrases execute only in hc_presentations; Herdr and Rex retain their original tours.",
+      "literals": [
+        [312, "this Herdr app space"],
+        [312, "this Herdr workspace"],
+        [314, "Press Prefix, then Shift-S to see what each agent is doing."],
+        [318, "Press Prefix, then Shift-H to open Namedrop Doctor."],
+        [322, "Press Prefix, then Shift-M to manage names:"],
+        [326, "Press Prefix, then Shift-O to open this tour again."],
+        [344, "the tour has no {phrase:?} to give its Herdr app words"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/main.rs",
+      "reason": "The Herdr app legacy shortcut command refuses the Herdr config writer and directs the person to its own integration installer.",
+      "literals": [
+        [753, "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'."]
+      ]
     }
   ],
   "unstaged": [
@@ -2225,7 +2223,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1451,
+      "line": 1464,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2237,7 +2235,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1929,
+      "line": 1942,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },
