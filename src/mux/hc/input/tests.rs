@@ -1,0 +1,711 @@
+use super::*;
+use crate::pane_effects::{InputOwner, PaneEffects};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixListener,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+    thread,
+};
+
+struct Scratch(std::path::PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::path::PathBuf::from(format!(
+            "/tmp/ndhi-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        Self(path)
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn terminal() -> Value {
+    json!({"address":"t7","state":"live","created_ms":42,"cwd":"/tmp",
+        "labels":{"herdr.space":"sp1","herdr.tab":"tb1"},"pid":10,
+        "foreground":{"pid":11},"status":{"app":"claude-code","state":"idle"},
+        "reported":true,"rows":30})
+}
+fn expected(terminal: &Value) -> AgentIdentity {
+    super::super::read::pane_facts_bound(
+        wire::decode(terminal.clone()).unwrap(),
+        &Endpoint::parse("hc:test"),
+    )
+    .unwrap()
+    .agent
+    .unwrap()
+}
+struct TestMux {
+    mux: HcMux,
+    state: Scratch,
+    requests: Arc<Mutex<Vec<Value>>>,
+    server: Option<thread::JoinHandle<()>>,
+}
+impl TestMux {
+    fn new(replies: Vec<(&'static str, Value)>, budget: Budget, delay_input: bool) -> Self {
+        let state = Scratch::new();
+        let path = state.path().join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let observed = requests.clone();
+        let server = thread::spawn(move || {
+            for (method, reply) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], method);
+                assert!(request["params"].get("caller").is_none());
+                assert!(request["params"].get("force").is_none());
+                observed.lock().unwrap().push(request.clone());
+                if delay_input && method == "terminal.send" {
+                    thread::sleep(Duration::from_millis(80));
+                }
+                let mut envelope = json!({"jsonrpc":"2.0","id":request["id"]});
+                let field = if reply.get("error").is_some() {
+                    "error"
+                } else {
+                    "result"
+                };
+                envelope[field] = reply.get("error").cloned().unwrap_or(reply);
+                let _ = writeln!(stream, "{envelope}");
+            }
+        });
+        Self {
+            mux: HcMux {
+                socket: super::super::rpc::Socket::new(
+                    path,
+                    budget,
+                    Arc::new(AtomicBool::new(false)),
+                ),
+                endpoint: Endpoint::parse("hc:test"),
+            },
+            state,
+            requests,
+            server: Some(server),
+        }
+    }
+    fn prompt(&self, expect: &AgentIdentity) -> InputOutcome {
+        self.prompt_with_owner(
+            expect,
+            &InputOwner::delivery(
+                &crate::StateNamespace::for_space("hc:test", "sp1"),
+                &crate::DeliveryAttemptId::new("attempt"),
+                &crate::PaneBindingId::new("binding"),
+                &crate::AgentSessionId::new("session"),
+            ),
+        )
+    }
+    fn prompt_with_owner(&self, expect: &AgentIdentity, owner: &InputOwner) -> InputOutcome {
+        let effects = PaneEffects::acquire(self.state.path(), "hc:test", "t7").unwrap();
+        effects.prompt(
+            &self.mux,
+            owner,
+            PromptRequest {
+                expect,
+                text: "hello",
+            },
+        )
+    }
+    fn finish(mut self) -> Vec<Value> {
+        self.server.take().unwrap().join().unwrap();
+        self.requests.lock().unwrap().clone()
+    }
+}
+#[test]
+fn idle_prompt_uses_native_gate_through_mux_input() {
+    let t = terminal();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":"idle","started":true,"turn":0}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    assert_eq!(test.prompt(&expect), InputOutcome::Delivered);
+    let requests = test.finish();
+    assert_eq!(
+        requests[1]["params"],
+        json!({"terminal":"t7","text":"hello","if":"idle"})
+    );
+    assert!(INPUT_BUDGET.timeout >= Duration::from_secs(60));
+}
+#[test]
+fn boot_busy_auth_error_null_and_stale_identity_never_type() {
+    let base = terminal();
+    let expect = expected(&base);
+    let mut cases = Vec::new();
+    for state in ["working", "blocked", "error", "future"] {
+        let mut t = base.clone();
+        t["status"]["state"] = state.into();
+        cases.push(t);
+    }
+    for kind in ["permission", "question", "auth"] {
+        let mut t = base.clone();
+        t["status"]["state"] = "blocked".into();
+        t["status"]["kind"] = kind.into();
+        cases.push(t);
+    }
+    let mut boot = base.clone();
+    boot["reported"] = false.into();
+    cases.push(boot);
+    let mut null = base.clone();
+    null["status"] = Value::Null;
+    cases.push(null);
+    let mut changed = base.clone();
+    changed["foreground"]["pid"] = 12.into();
+    cases.push(changed);
+    let mut gone = base.clone();
+    gone["state"] = "finished".into();
+    cases.push(gone);
+    let mut no_program = base;
+    no_program["foreground"] = Value::Null;
+    cases.push(no_program);
+    for t in cases {
+        let test = TestMux::new(
+            vec![("terminal.get", t.clone())],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert!(
+            matches!(
+                test.prompt(&expect),
+                InputOutcome::Declined(..) | InputOutcome::Refused(_)
+            ),
+            "{t}"
+        );
+        assert_eq!(test.finish().len(), 1);
+    }
+}
+#[test]
+fn line_sanitizes_control_characters_and_agent_keys_require_an_agent() {
+    let mut shell = terminal();
+    shell["status"] = Value::Null;
+    shell["reported"] = false.into();
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", shell.clone()),
+            (
+                "terminal.send",
+                json!({"status":null,"started":null,"turn":0}),
+            ),
+            ("terminal.get", shell),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
+    assert_eq!(
+        effects.run_terminal(&test.mux, &InputOwner::Other, "echo\tgood\u{1b}"),
+        InputOutcome::Delivered
+    );
+    assert!(matches!(
+        effects.delete_claude_code_input(&test.mux, 1),
+        InputOutcome::Declined(..)
+    ));
+    drop(effects);
+    let requests = test.finish();
+    assert_eq!(requests[1]["params"]["text"], "echo good ");
+}
+#[test]
+fn keys_reach_blocked_agents_and_preserve_order() {
+    let mut t = terminal();
+    t["status"]["state"] = "blocked".into();
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            ("terminal.keys", json!({"status":"blocked","turn":1})),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
+    assert_eq!(
+        effects.delete_claude_code_input(&test.mux, 2),
+        InputOutcome::Delivered
+    );
+    drop(effects);
+    assert_eq!(
+        test.finish()[1]["params"]["keys"],
+        json!(["ctrl+u", "ctrl+u"])
+    );
+    assert_eq!(
+        [
+            Key::Enter,
+            Key::Escape,
+            Key::CtrlC,
+            Key::CtrlU,
+            Key::Up,
+            Key::Down
+        ]
+        .iter()
+        .map(key_name)
+        .collect::<Vec<_>>(),
+        ["enter", "esc", "ctrl+c", "ctrl+u", "up", "down"]
+    );
+}
+#[test]
+fn own_timeout_is_ambiguous_and_is_not_retried() {
+    let t = terminal();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":"idle","started":true,"turn":1}),
+            ),
+        ],
+        Budget {
+            timeout: Duration::from_millis(40),
+            max_output_bytes: 4096,
+        },
+        true,
+    );
+    assert!(matches!(test.prompt(&expect), InputOutcome::Ambiguous(_)));
+    assert_eq!(test.finish().len(), 2);
+}
+
+#[test]
+fn done_declines_other_prompt_owners_without_building_or_sending_a_note() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    for owner in [InputOwner::Other, InputOwner::Dashboard] {
+        let test = TestMux::new(
+            vec![("terminal.get", t.clone())],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert!(matches!(
+            test.prompt_with_owner(&expect, &owner),
+            InputOutcome::Declined(Retry::OnEvent, why) if why.contains("only take a delivery note")
+        ));
+        assert_eq!(test.finish().len(), 1, "non-delivery prompt typed a note");
+    }
+}
+
+#[test]
+fn done_rereads_same_program_and_sends_only_one_inert_note() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    for status in [json!("done"), json!("idle"), json!("working")] {
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.get", t.clone()),
+                (
+                    "terminal.send",
+                    json!({"status":status,"started":true,"turn":1}),
+                ),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert_eq!(test.prompt(&expect), InputOutcome::Delivered);
+        let requests = test.finish();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2]["params"],
+            json!({"terminal":"t7","text":crate::pointer::hc_done_note("hello").unwrap()})
+        );
+        assert!(crate::pointer::shell_inert(
+            requests[2]["params"]["text"].as_str().unwrap()
+        ));
+    }
+}
+
+#[test]
+fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let mut cases = Vec::new();
+    for state in ["idle", "blocked", "working", "error", "future"] {
+        let mut changed = t.clone();
+        changed["status"]["state"] = state.into();
+        cases.push(changed);
+    }
+    for (path, value) in [
+        ("/foreground/pid", json!(12)),
+        ("/foreground", Value::Null),
+        ("/status/app", json!("other-agent")),
+        ("/status", Value::Null),
+        ("/reported", json!(false)),
+        ("/state", json!("finished")),
+    ] {
+        let mut changed = t.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        cases.push(changed);
+    }
+    let mut auth = t.clone();
+    auth["status"]["kind"] = "auth".into();
+    cases.push(auth);
+    for changed in cases {
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.get", changed.clone()),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert!(
+            matches!(
+                test.prompt(&expect),
+                InputOutcome::Declined(..) | InputOutcome::Refused(_)
+            ),
+            "{changed}"
+        );
+        assert_eq!(test.finish().len(), 2);
+    }
+}
+
+#[test]
+fn done_send_timeout_is_ambiguous_and_never_retried() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t.clone()),
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":null,"started":null,"turn":1}),
+            ),
+        ],
+        Budget {
+            timeout: Duration::from_millis(40),
+            max_output_bytes: 4096,
+        },
+        true,
+    );
+    assert!(matches!(test.prompt(&expect), InputOutcome::Ambiguous(_)));
+    assert_eq!(test.finish().len(), 3);
+}
+
+#[test]
+fn done_reply_without_program_evidence_is_ambiguous_and_never_retried() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    for reply in [
+        json!({"status":null,"started":null,"turn":1}),
+        json!({"status":"done","started":null,"turn":1}),
+    ] {
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.get", t.clone()),
+                ("terminal.send", reply),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert!(matches!(test.prompt(&expect), InputOutcome::Ambiguous(_)));
+        assert_eq!(test.finish().len(), 3);
+    }
+}
+#[test]
+fn outcome_mapping_replays_recorded_agent_and_shell_exchanges() {
+    let mut methods = std::collections::BTreeMap::new();
+    let mut sends = 0;
+    let mut refusals = 0;
+    for fixture in [
+        include_str!("../fixtures/claude.jsonl"),
+        include_str!("../fixtures/codex.jsonl"),
+        include_str!("../fixtures/send_shell.jsonl"),
+        include_str!("../fixtures/d_ack.jsonl"),
+        include_str!("../fixtures/d_schema.jsonl"),
+        include_str!("../fixtures/d_delivery.jsonl"),
+    ] {
+        methods.clear();
+        for line in fixture.lines() {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let msg = &record["msg"];
+            let Some(id) = msg["id"].as_u64() else {
+                continue;
+            };
+            let key = (record["conn"].as_str().unwrap().to_owned(), id);
+            if record["dir"] == "send" {
+                methods.insert(key, msg["method"].as_str().unwrap().to_owned());
+                continue;
+            }
+            if record["dir"] != "recv" {
+                continue;
+            }
+            let Some(method) = methods.remove(&key) else {
+                continue;
+            };
+            if method != "terminal.send" {
+                continue;
+            }
+            if let Some(error) = msg.get("error") {
+                if error["data"]["kind"] == "invalid_params" {
+                    assert!(
+                        matches!(rejected(error), InputOutcome::Refused(_)),
+                        "{error}"
+                    );
+                } else {
+                    assert!(
+                        matches!(rejected(error), InputOutcome::Declined(..)),
+                        "{error}"
+                    );
+                }
+                refusals += 1;
+            } else {
+                let outcome = accepted(Target::Prompt, msg["result"].clone());
+                let result = &msg["result"];
+                if result["status"].is_string() && result["started"] == true {
+                    assert_eq!(outcome, InputOutcome::Delivered);
+                } else {
+                    assert!(matches!(outcome, InputOutcome::Ambiguous(_)));
+                }
+                sends += 1;
+            }
+        }
+    }
+    assert!(sends > 5 && refusals > 5);
+}
+#[test]
+fn every_server_outcome_uses_kind_even_when_code_and_prose_disagree() {
+    for kind in [
+        "status_mismatch",
+        "blocked",
+        "not_found",
+        "finished",
+        "unavailable",
+        "cancelled",
+        "timeout",
+        "internal",
+        "invalid_params",
+        "config",
+        "machine_unknown",
+        "needs_update",
+        "future",
+    ] {
+        let error =
+            json!({"code":-999,"message":"success idle finished timeout","data":{"kind":kind}});
+        let result = rejected(&error);
+        match kind {
+            "status_mismatch" | "blocked" | "not_found" | "finished" => {
+                assert!(matches!(result, InputOutcome::Declined(Retry::OnEvent, _)))
+            }
+            "unavailable" => assert!(matches!(
+                result,
+                InputOutcome::Declined(Retry::AfterDelay, _)
+            )),
+            "invalid_params" | "config" | "machine_unknown" | "needs_update" => {
+                assert!(matches!(result, InputOutcome::Refused(_)))
+            }
+            _ => assert!(matches!(result, InputOutcome::Ambiguous(_))),
+        }
+    }
+    assert!(matches!(
+        rejected(&json!({"message":"not found"})),
+        InputOutcome::Ambiguous(_)
+    ));
+    assert_eq!(
+        accepted(
+            Target::Prompt,
+            json!({"status":"idle","started":true,"turn":1})
+        ),
+        InputOutcome::Delivered
+    );
+    // A swallowed prompt (a dialog or /help on screen) leaves the agent idle or done.
+    assert!(matches!(
+        accepted(
+            Target::Prompt,
+            json!({"status":"done","started":false,"turn":1})
+        ),
+        InputOutcome::Ambiguous(_)
+    ));
+    for reply in [
+        json!({"status":null,"started":null,"turn":1}),
+        json!({"status":"done","started":null,"turn":1}),
+        json!({"status":null,"started":true,"turn":1}),
+    ] {
+        assert!(matches!(
+            accepted(Target::Prompt, reply),
+            InputOutcome::Ambiguous(_)
+        ));
+    }
+    for target in [Target::Prompt, Target::Line, Target::Keys] {
+        assert!(matches!(
+            accepted(target, json!({})),
+            InputOutcome::Ambiguous(_)
+        ));
+    }
+}
+
+#[test]
+#[ignore = "requires the scratch core and claude-personal started by tests/hc_delivery.py"]
+fn live_input() {
+    let socket = std::env::var("ND_HC_TEST_SOCKET").unwrap();
+    let pane = PaneId::new(std::env::var("ND_HC_TEST_TERMINAL").unwrap());
+    let fixture: Value =
+        serde_json::from_str(&std::env::var("ND_HC_TEST_EXPECT").unwrap()).unwrap();
+    // Keep the caller's pre-exit identity. Rechecking the recorded binding
+    // against current process liveness would erase the stale session we test.
+    let expect = match fixture["labels"]["namedrop.session"].as_str() {
+        Some(binding) => {
+            let binding: Value = serde_json::from_str(binding).unwrap();
+            AgentIdentity {
+                kind: AgentKind::Known(crate::AgentRuntime::ClaudeCode),
+                label: None,
+                session: SessionClaim::Reported(crate::AgentSessionId::new(
+                    binding["session"].as_str().unwrap(),
+                )),
+            }
+        }
+        None => expected(&fixture),
+    };
+    let state = Scratch::new();
+    let mux = super::super::connect(
+        state.path(),
+        &Endpoint::parse(&format!("hc:{socket}")),
+        Budget::ADAPTER_DEFAULT,
+        Arc::default(),
+        None,
+    )
+    .unwrap();
+    let effects =
+        PaneEffects::acquire(state.path(), mux.endpoint().key.as_str(), pane.as_str()).unwrap();
+    let text = std::env::var("ND_HC_TEST_TEXT").unwrap();
+    let outcome = effects.prompt(
+        &mux,
+        &InputOwner::Other,
+        PromptRequest {
+            expect: &expect,
+            text: &text,
+        },
+    );
+    let wanted = std::env::var("ND_HC_TEST_OUTCOME").unwrap();
+    println!("HC_OUTCOME {outcome:?}");
+    match wanted.as_str() {
+        "accepted" => assert_eq!(outcome, InputOutcome::Delivered),
+        "safe" => assert!(matches!(
+            outcome,
+            InputOutcome::Declined(..) | InputOutcome::Refused(_) | InputOutcome::Ambiguous(_)
+        )),
+        _ => panic!("unknown expected live outcome"),
+    }
+}
+
+#[test]
+fn recorded_done_terminals_require_a_note() {
+    let mut checked = 0;
+    for fixture in [
+        include_str!("../fixtures/d_done.jsonl"),
+        include_str!("../fixtures/d_ack.jsonl"),
+        include_str!("../fixtures/d_viewed.jsonl"),
+    ] {
+        for line in fixture.lines() {
+            let record: Value = serde_json::from_str(line).unwrap();
+            let mut t = record["msg"]["result"].clone();
+            if record["dir"] != "recv"
+                || t["status"]["state"] != "done"
+                || !t["address"].is_string()
+            {
+                continue;
+            }
+            t["labels"]
+                .as_object_mut()
+                .unwrap()
+                .entry("herdr.space")
+                .or_insert(json!("fixture-space"));
+            let expect = expected(&t);
+            let outcome = prompt_gate(
+                &Endpoint::parse("hc:test"),
+                &wire::decode(t).unwrap(),
+                &expect,
+            );
+            assert_eq!(outcome, Ok(Ready::Done));
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10);
+}
+#[test]
+fn raw_server_rejections_survive_transport_without_becoming_ambiguous() {
+    let t = terminal();
+    let expect = expected(&t);
+    for kind in [
+        "status_mismatch",
+        "blocked",
+        "not_found",
+        "finished",
+        "unavailable",
+        "cancelled",
+        "invalid_params",
+        "config",
+        "machine_unknown",
+    ] {
+        let error = json!({"code":-123,"message":"not a classifier","data":{"kind":kind}});
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.send", json!({"error":error})),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        assert_eq!(test.prompt(&expect), rejected(&error));
+        assert_eq!(test.finish().len(), 2);
+    }
+}
+#[test]
+fn pane_keys_reach_shells_and_multiline_lines_are_refused_without_dialing() {
+    let mut shell = terminal();
+    shell["status"] = Value::Null;
+    shell["reported"] = false.into();
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", shell),
+            ("terminal.keys", json!({"status":null,"turn":0})),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let pane = crate::pane_effects::DashboardPane::try_acquire(test.state.path(), "hc:test", "t7")
+        .unwrap();
+    assert_eq!(
+        pane.input(
+            &test.mux,
+            crate::pane_effects::DashboardInput::Key(Key::Enter)
+        ),
+        InputOutcome::Delivered
+    );
+    drop(pane);
+    assert_eq!(test.finish()[1]["params"]["keys"], json!(["enter"]));
+    let test = TestMux::new(vec![], Budget::ADAPTER_DEFAULT, false);
+    let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
+    assert!(matches!(
+        effects.run_terminal(&test.mux, &InputOwner::Other, "echo one\necho two"),
+        InputOutcome::Refused(_)
+    ));
+    drop(effects);
+    assert!(test.finish().is_empty());
+}

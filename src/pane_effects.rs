@@ -181,6 +181,7 @@ pub struct PaneInput<'lock> {
     _lock: PhantomData<&'lock PaneEffects>,
     pane: &'lock PaneId,
     kind: InputKind<'lock>,
+    owner: Option<&'lock InputOwner>,
 }
 
 impl<'lock> PaneInput<'lock> {
@@ -189,6 +190,7 @@ impl<'lock> PaneInput<'lock> {
             _lock: PhantomData,
             pane: &effects.pane,
             kind,
+            owner: None,
         }
     }
 
@@ -198,6 +200,11 @@ impl<'lock> PaneInput<'lock> {
 
     pub fn kind(&self) -> InputKind<'lock> {
         self.kind
+    }
+
+    pub(crate) fn is_delivery_pointer(&self) -> bool {
+        matches!(self.kind, InputKind::Prompt(_))
+            && matches!(self.owner, Some(InputOwner::Delivery { .. }))
     }
 }
 
@@ -433,7 +440,10 @@ impl PaneEffects {
                 "could not record pane input ownership: {error}"
             ));
         }
-        mux.deliver(PaneInput::new(self, kind))
+        mux.deliver(PaneInput {
+            owner: Some(owner),
+            ..PaneInput::new(self, kind)
+        })
     }
 
     pub(crate) fn prompt(

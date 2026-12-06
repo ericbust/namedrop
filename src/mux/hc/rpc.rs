@@ -1,4 +1,5 @@
 use super::wire;
+mod input;
 use crate::mux::{Budget, MuxError};
 use serde_json::{Value, json};
 use std::{
@@ -263,20 +264,8 @@ impl Socket {
         budget: Budget,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Value, MuxError> {
-        let budget = self.budget.tighter(budget);
-        let limits = Limits {
-            poll_interval: POLL_INTERVAL,
-            deadline: Instant::now() + timeout_duration(budget.timeout),
-            stop: &self.stop,
-            cancelled: cancelled.unwrap_or(&self.stop),
-        };
-        let mut connection = Connection::connect(&self.path, &limits)?;
-        connection.call(
-            method,
-            params,
-            &limits,
-            budget.max_output_bytes.min(FRAME_LIMIT),
-        )
+        self.call_raw(method, params, budget, cancelled)?
+            .map_err(|error| wire::rpc_error(&error))
     }
     pub(crate) fn server_status(&self) -> Result<wire::ServerStatus, MuxError> {
         wire::decode(self.call("server.status", json!({}), Budget::ADAPTER_DEFAULT, None)?)
@@ -299,6 +288,16 @@ impl Connection {
         limits: &Limits<'_>,
         limit: usize,
     ) -> Result<Value, MuxError> {
+        self.call_raw(method, params, limits, limit)?
+            .map_err(|error| wire::rpc_error(&error))
+    }
+    fn call_raw(
+        &mut self,
+        method: &str,
+        params: Value,
+        limits: &Limits<'_>,
+        limit: usize,
+    ) -> Result<Result<Value, Value>, MuxError> {
         self.next_id += 1;
         self.request(method, params, limits)?;
         let received_before = self.received_bytes;
@@ -338,7 +337,7 @@ impl Connection {
                 return Err(MuxError::Protocol("Invalid Herdr app RPC envelope".into()));
             }
             if let Some(error) = reply.get("error") {
-                return Err(wire::rpc_error(error));
+                return Ok(Err(error.clone()));
             }
             if method == "server.status" {
                 let peer = super::local::peer_pid(&self.socket)
@@ -349,7 +348,7 @@ impl Connection {
                     ));
                 }
             }
-            return Ok(reply["result"].clone());
+            return Ok(Ok(reply["result"].clone()));
         }
     }
 }

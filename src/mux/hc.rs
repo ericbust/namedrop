@@ -1,6 +1,8 @@
-//! Direct, read-only JSON-RPC adapter for the Herdr app's core.
+//! Direct JSON-RPC adapter for the Herdr app's core.
 mod act;
+pub(crate) mod binding;
 pub(crate) mod events;
+mod input;
 pub(crate) mod local;
 mod read;
 pub(crate) mod rpc;
@@ -44,9 +46,6 @@ pub(super) fn connect(
         endpoint: canonical,
     }))
 }
-fn unavailable() -> MuxError {
-    MuxError::Unavailable("Herdr app input and actions are not built yet".into())
-}
 impl MuxAct for HcMux {
     fn apply(&self, effect: &Effect) -> Result<Applied, MuxError> {
         act::apply(self, effect)
@@ -62,7 +61,7 @@ impl MuxAct for HcMux {
     }
 }
 impl MuxInput for HcMux {
-    fn deliver(&self, _: PaneInput<'_>) -> InputOutcome {
-        InputOutcome::Refused(unavailable().to_string())
+    fn deliver(&self, input: PaneInput<'_>) -> InputOutcome {
+        self.send_input(input.pane(), input.kind(), input.is_delivery_pointer())
     }
 }

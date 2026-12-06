@@ -76,7 +76,9 @@ impl Reader<'_> {
                 .entry(space_id.clone())
                 .or_insert_with(|| space_view(&space_id, &document));
             if depth == Depth::Panes || matches!(scope, Scope::PanesOf(_)) {
-                entry.panes.push(pane_facts(terminal)?);
+                entry
+                    .panes
+                    .push(pane_facts_bound(terminal, &self.mux.endpoint)?);
             }
         }
         if let Some(docs) = document["spaces"].as_array() {
@@ -162,6 +164,31 @@ fn project_space(space: &mut SpaceView, scope: Scope<'_>, depth: Depth) {
         }
     }
 }
+pub(super) fn pane_facts_bound(
+    t: wire::Terminal,
+    endpoint: &Endpoint,
+) -> Result<PaneFacts, MuxError> {
+    let session = super::binding::session(endpoint, &t, &crate::mux::processes::ThisMachine);
+    let mut facts = pane_facts(t)?;
+    match session {
+        super::binding::Session::Absent => (),
+        super::binding::Session::Stale => {
+            facts.agent = None;
+            facts.state = None;
+            facts.idle_label = None;
+        }
+        super::binding::Session::Live(session) => {
+            let identity = facts.agent.get_or_insert(AgentIdentity {
+                kind: AgentKind::Unreported,
+                label: None,
+                session: SessionClaim::None,
+            });
+            identity.session = SessionClaim::Reported(session);
+            facts.reports_session = true;
+        }
+    }
+    Ok(facts)
+}
 fn pane_facts(t: wire::Terminal) -> Result<PaneFacts, MuxError> {
     let space = t
         .labels
@@ -198,12 +225,10 @@ fn pane_facts(t: wire::Terminal) -> Result<PaneFacts, MuxError> {
                     kind,
                     label: label.clone(),
                     session: SessionClaim::Unreported {
-                        incarnation: Incarnation(format!(
-                            "{}:{}:{}",
-                            t.address,
-                            t.created_ms,
-                            t.pid.unwrap_or(0)
-                        )),
+                        incarnation: super::binding::incarnation(
+                            &t,
+                            &crate::mux::processes::ThisMachine,
+                        ),
                     },
                 }),
                 Some(state),
@@ -484,7 +509,7 @@ mod tests {
             .claude()
             .agent_label("Claude")
             .idle_label("Claude")
-            .unreported("t7:42:10")
+            .unreported("t7:42:10:11")
             .idle()
             .screen("one\ntwo\nthree")
             .process(process.clone())
