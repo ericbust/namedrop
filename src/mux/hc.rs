@@ -63,6 +63,6 @@ impl MuxAct for HcMux {
 }
 impl MuxInput for HcMux {
     fn deliver(&self, input: PaneInput<'_>) -> InputOutcome {
-        self.send_input(input.pane(), input.kind())
+        self.send_input(input.pane(), input.kind(), input.is_delivery_pointer())
     }
 }

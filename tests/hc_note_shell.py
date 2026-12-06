@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run production-built notes from stdin as lines in three real shells."""
+"""Prove production-built notes are inert in real interactive shells."""
 import errno
 import json
 import os
@@ -8,6 +8,7 @@ import pty
 import select
 import signal
 import sys
+import subprocess
 import tempfile
 import termios
 import time
@@ -30,7 +31,7 @@ def read_until(fd, marker):
     return data
 
 
-def prove(argv, notes):
+def prove(argv, notes, options=""):
     with tempfile.TemporaryDirectory(prefix="hc-note-shell-") as directory:
         root = Path(directory).resolve()
         pid, fd = pty.fork()
@@ -46,8 +47,12 @@ def prove(argv, notes):
             termios.tcsetattr(fd, termios.TCSANOW, settings)
             os.write(fd, b"unsetopt zle promptcr promptsp 2>/dev/null; stty -echo; PS1=''; PS2=''; printf '__READY__\\n'\n")
             read_until(fd, b"__READY__\r\n")
+            if options:
+                os.write(fd, (options + " && printf '__OPTIONS_READY__\\n'\n").encode())
+                assert read_until(fd, b"__OPTIONS_READY__\r\n") == b"__OPTIONS_READY__\r\n"
             for note in notes:
                 assert note.startswith(": ")
+                assert "#" not in note
                 before = sorted(root.iterdir())
                 os.write(fd, note.encode("ascii") + b"\n")
                 os.write(fd, b"hc_note_status=$?; printf '__STATUS__%s__PWD__%s__END__\\n' \"$hc_note_status\" \"$PWD\"\n")
@@ -56,7 +61,7 @@ def prove(argv, notes):
                 assert output == expected, (argv, output, expected)
                 assert sorted(root.iterdir()) == before, argv
                 assert not (root / "UNSAFE_SHELL_INPUT").exists()
-            print(f"{' '.join(argv)} -> {len(notes)} notes, status 0, no output, cwd/files unchanged")
+            print(f"{' '.join(argv)} [{options or 'default options'}] -> {len(notes)} notes, status 0, no output, cwd/files unchanged")
         finally:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
@@ -64,6 +69,19 @@ def prove(argv, notes):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] != ["--notes-stdin"]:
+        assert not sys.argv[1:], "usage: hc_note_shell.py [--notes-stdin]"
+        result = subprocess.run(
+            ["cargo", "test", "--locked", "--lib", "pointer::hc_note::tests::generated_notes_are_noops_in_real_interactive_shells", "--", "--exact", "--nocapture"],
+            cwd=Path(__file__).resolve().parent.parent,
+            stdin=subprocess.DEVNULL,
+        )
+        sys.exit(result.returncode)
     notes = json.load(sys.stdin)
-    for shell in [["/bin/zsh", "-f", "-i"], ["/bin/bash", "--noprofile", "--norc", "-i"], ["/bin/sh", "-i"]]:
-        prove(shell, notes)
+    assert notes and all(isinstance(note, str) for note in notes)
+    for shell, options in [
+        (["/bin/zsh", "-f", "-i"], "setopt extendedglob nullglob interactivecomments globsubst"),
+        (["/bin/bash", "--noprofile", "--norc", "-i"], "shopt -s extglob"),
+        (["/bin/sh", "-i"], ""),
+    ]:
+        prove(shell, notes, options)

@@ -18,14 +18,14 @@ pub(crate) fn shell_inert(note: &str) -> bool {
     note.starts_with(": ")
         && note
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" .,-_@#:".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || b" .,-_@:".contains(&b))
 }
 
 pub(crate) fn is_hc_note(note: &str) -> bool {
     note.starts_with(OPENING) && note.ends_with(READING) && shell_inert(note)
 }
 
-fn validated_sender(prompt: &str) -> Option<&str> {
+fn validated_sender(prompt: &str) -> Option<String> {
     let (nonce, rest) = prompt
         .strip_prefix(super::OPENING)?
         .split_once(super::SENDER)?;
@@ -37,20 +37,23 @@ fn validated_sender(prompt: &str) -> Option<&str> {
         return None;
     }
     if sender == "the person" {
-        return Some(sender);
+        return Some(sender.to_owned());
     }
-    let alias = if let Some(remote) = sender.strip_prefix('#') {
+    let (alias, workspace) = if let Some(remote) = sender.strip_prefix('#') {
         let (workspace, alias) = remote.split_once(" @")?;
         let label = crate::WorkspaceLabel::from_token(workspace)?;
         if label.as_str() != workspace {
             return None;
         }
-        alias
+        (alias, Some(workspace))
     } else {
-        sender.strip_prefix('@')?
+        (sender.strip_prefix('@')?, None)
     };
     crate::validate_alias(alias).ok()?;
-    Some(sender)
+    Some(match workspace {
+        Some(workspace) => format!("@{alias} in {workspace}"),
+        None => format!("@{alias}"),
+    })
 }
 
 #[cfg(test)]
@@ -59,10 +62,10 @@ mod tests {
 
     #[test]
     fn whitelist_rejects_every_other_ascii_byte_in_every_position() {
-        let good = ": Namedrop message 0123 waiting. @agent #space-name";
+        let good = ": Namedrop message 0123 waiting. @agent in space-name";
         assert!(shell_inert(good));
         for byte in 0u8..=127 {
-            let allowed = byte.is_ascii_alphanumeric() || b" .,-_@#:".contains(&byte);
+            let allowed = byte.is_ascii_alphanumeric() || b" .,-_@:".contains(&byte);
             for at in 2..=good.len() {
                 let mut candidate = good.to_owned();
                 candidate.insert(at, char::from(byte));
@@ -110,6 +113,10 @@ mod tests {
                 assert!(shell_inert(&note));
                 assert!(is_hc_note(&note));
                 assert!(!note.contains("SENTINEL"));
+                assert!(!note.contains('#'));
+                if sender == "#my-space @lead" {
+                    assert!(note.contains(" from @lead in my-space."));
+                }
                 assert_eq!(
                     note.contains(" from "),
                     matches!(sender, "@lead" | "#my-space @lead" | "the person")
@@ -130,7 +137,9 @@ mod tests {
             "Namedrop message 0a1b2c3d from @bad!$(touch UNSAFE_SHELL_INPUT). Its trusted details arrive as Namedrop hook context.\n!1",
         ].map(|prompt| hc_done_note(prompt).unwrap()).into();
         let mut child = Command::new("python3")
+            .arg("-B")
             .arg("tests/hc_note_shell.py")
+            .arg("--notes-stdin")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

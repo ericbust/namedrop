@@ -11,10 +11,8 @@ const INPUT_BUDGET: Budget = Budget {
 
 #[derive(Deserialize)]
 struct Sent {
-    #[serde(rename = "status")]
-    _status: Option<String>,
-    #[serde(rename = "started")]
-    _started: Option<bool>,
+    status: Option<String>,
+    started: Option<bool>,
     #[serde(rename = "turn")]
     _turn: u64,
 }
@@ -32,7 +30,12 @@ enum Ready {
 }
 
 impl HcMux {
-    pub(super) fn send_input(&self, pane: &PaneId, kind: InputKind<'_>) -> InputOutcome {
+    pub(super) fn send_input(
+        &self,
+        pane: &PaneId,
+        kind: InputKind<'_>,
+        delivery_pointer: bool,
+    ) -> InputOutcome {
         if let Err(error) = wire::local_terminal(pane.as_str()) {
             return InputOutcome::Refused(error.to_string());
         }
@@ -57,6 +60,12 @@ impl HcMux {
                         json!({"terminal":pane.as_str(),"text":request.text,"if":"idle"})
                     }
                     Ready::Done => {
+                        if !delivery_pointer {
+                            return declined(
+                                Retry::OnEvent,
+                                "Herdr app agent is done and can only take a delivery note now",
+                            );
+                        }
                         let Some(note) = crate::pointer::hc_done_note(request.text)
                             .filter(|note| crate::pointer::shell_inert(note))
                         else {
@@ -215,16 +224,17 @@ fn accepted(target: Target, value: Value) -> InputOutcome {
             }
         }
         Target::Prompt | Target::Line => {
-            if serde_json::from_value::<Sent>(value).is_err() {
-                return InputOutcome::Ambiguous("Invalid Herdr app send reply".into());
-            }
+            let sent = match serde_json::from_value::<Sent>(value) {
+                Ok(sent) => sent,
+                Err(_) => return InputOutcome::Ambiguous("Invalid Herdr app send reply".into()),
+            };
             match target {
-                // hc reports neither draft holds nor merges. Even started:true
-                // cannot distinguish a clean prompt from a merged human draft.
-                Target::Prompt => InputOutcome::Ambiguous(
-                    "Herdr app cannot confirm that the prompt was submitted without a merged draft"
-                        .into(),
-                ),
+                Target::Prompt if sent.status.is_some() && sent.started.is_some() => {
+                    InputOutcome::Delivered
+                }
+                Target::Prompt => {
+                    InputOutcome::Ambiguous("Herdr app program changed during the send".into())
+                }
                 Target::Line => InputOutcome::Delivered,
                 Target::Keys => unreachable!(),
             }
