@@ -194,6 +194,18 @@ pub(super) fn diagnose(
     inherited: &dyn Inherited,
 ) -> Vec<HealthIssue> {
     let mut issues = core_checks(endpoint, inherited);
+    let bridge_alive = crate::hc_bridge::alive(state, endpoint);
+    issues.push(check(
+        "ND-HC-007",
+        bridge_alive,
+        if bridge_alive {
+            "Namedrop's Herdr app bridge is alive."
+        } else {
+            "Namedrop's Herdr app bridge is not connected."
+        },
+        "A held bridge lock and a recent connected heartbeat confirm the subscription is running.",
+        "Run namedrop hc ensure with this endpoint and state directory, then run Doctor again.",
+    ));
     let Some(home) = home else {
         return issues;
     };

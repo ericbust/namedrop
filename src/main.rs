@@ -258,9 +258,35 @@ fn main() -> ExitCode {
             namedrop::mux::MuxKind::Hc,
         );
     }
-    if cli.hc_unbuilt() {
-        eprintln!("not built yet");
-        return ExitCode::from(69);
+    if let Some(ensure) = cli.hc_bridge() {
+        let endpoint = cli.runtime.endpoint.as_deref();
+        let endpoint = endpoint.map(namedrop::mux::Endpoint::parse);
+        let state = locator::state_directory(
+            cli.runtime.plugin_state.clone(),
+            namedrop::mux::MuxKind::Hc,
+            |n| inherited.var(n),
+        );
+        return match (state, endpoint) {
+            (Some(state), Some(endpoint))
+                if match endpoint.kind {
+                    namedrop::mux::MuxKind::Hc => true,
+                    namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => false,
+                } =>
+            {
+                if ensure {
+                    rex_action_result(
+                        namedrop::hc_bridge::ensure(&state, &endpoint)
+                            .map(|_| serde_json::Value::Null),
+                    )
+                } else {
+                    namedrop::hc_bridge::run(&state, &endpoint)
+                }
+            }
+            _ => {
+                eprintln!("namedrop hc bridge needs an hc: --endpoint and a state directory");
+                ExitCode::from(69)
+            }
+        };
     }
     let selected_state = cli.explicit_state().map(Path::to_path_buf).or_else(|| {
         let rex =
@@ -1663,7 +1689,8 @@ fn with_runtime_options<T>(
         namedrop::mux::MuxKind::Rex => {
             let _ = namedrop::rex_bridge::ensure(&state_directory, &place.endpoint);
         }
-        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Hc => {}
+        namedrop::mux::MuxKind::Hc => {}
+        namedrop::mux::MuxKind::Herdr => {}
     }
     let directories = namedrop::InheritedDirectories::from_environment();
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
@@ -1675,6 +1702,14 @@ fn with_runtime_options<T>(
         inherited,
     )
     .map_err(|error| error.to_string())?;
+    match place.endpoint.kind {
+        namedrop::mux::MuxKind::Hc => {
+            if state_directory.join("runtime/namedrop").is_file() {
+                let _ = namedrop::hc_bridge::ensure(&state_directory, mux.endpoint());
+            }
+        }
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {}
+    }
     let clock = SystemClock;
     let ids = ProcessIds::default();
     let session_endpoint = match place.endpoint.kind {

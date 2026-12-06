@@ -39,6 +39,15 @@ export default class Namedrop extends View {
         const command = await nextCommand();
         if (this.closed) return;
         if (command === "ping") continue;
+        if (command.startsWith("toast:")) {
+          try {
+            const notice = JSON.parse(command.slice(6));
+            if (typeof notice.title === "string" && notice.title.length <= 160 && typeof notice.body === "string" && notice.body.length <= 1024) {
+              this.toast({ title: notice.title, body: notice.body, level: "info" }, cx);
+            }
+          } catch {}
+          continue;
+        }
         if (actions.includes(command)) this.command(command, cx);
       }
     });
