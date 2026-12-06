@@ -274,6 +274,20 @@ impl Cli {
             _ => None,
         }
     }
+    pub fn hc_dock_request(&self) -> Option<crate::hc_ui::dock::DockRequest> {
+        match &self.command {
+            Command::Hc {
+                command: HcCommand::Dock { undock: true, .. },
+            } => Some(crate::hc_ui::dock::DockRequest::Undock),
+            Command::Hc {
+                command: HcCommand::Dock { personal_only, .. },
+            } => Some(crate::hc_ui::dock::DockRequest::Dock {
+                clone_shipped: !personal_only,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn hc_install_options(&self) -> Option<bool> {
         match self.command {
             Command::Hc {
@@ -822,6 +836,14 @@ enum RelayCommand {
 
 #[derive(Debug, Subcommand)]
 enum HcCommand {
+    /// Dock Namedrop on the right of a personal layout.
+    Dock {
+        /// Remove only the panel added by Namedrop.
+        #[arg(long, conflicts_with = "personal_only")]
+        undock: bool,
+        #[arg(long, hide = true)]
+        personal_only: bool,
+    },
     #[command(hide = true)]
     Roster {
         #[arg(long, value_name = "TERMINAL")]
@@ -919,6 +941,7 @@ impl Command {
                 command: RexCommand::Ensure { .. },
             } => "rex.ensure",
             Self::Hc { command } => match command {
+                HcCommand::Dock { .. } => "hc.dock",
                 HcCommand::Action { .. } => "hc.action",
                 HcCommand::Roster { .. } => "hc.roster",
                 HcCommand::Bridge => "hc.bridge",
@@ -1268,6 +1291,38 @@ impl From<HookRuntime> for crate::AgentRuntime {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hc_dock_accepts_the_documented_undock_flag_and_json() {
+        use crate::hc_ui::dock::DockRequest;
+        use clap::Parser;
+        let dock = super::Cli::try_parse_from(["namedrop", "hc", "dock"]).unwrap();
+        assert!(matches!(
+            dock.hc_dock_request(),
+            Some(DockRequest::Dock {
+                clone_shipped: true
+            })
+        ));
+        let undock =
+            super::Cli::try_parse_from(["namedrop", "hc", "dock", "--undock", "--json"]).unwrap();
+        assert!(matches!(
+            undock.hc_dock_request(),
+            Some(DockRequest::Undock)
+        ));
+        assert_eq!(undock.operation(), "hc.dock");
+        assert!(undock.json);
+        let install =
+            super::Cli::try_parse_from(["namedrop", "hc", "dock", "--personal-only"]).unwrap();
+        assert!(matches!(
+            install.hc_dock_request(),
+            Some(DockRequest::Dock {
+                clone_shipped: false
+            })
+        ));
+        assert!(
+            super::Cli::try_parse_from(["namedrop", "hc", "dock", "--undock", "--personal-only"])
+                .is_err()
+        );
+    }
     use super::Cli;
     use clap::Parser;
     use toml_edit::DocumentMut;

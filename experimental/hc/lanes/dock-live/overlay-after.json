@@ -1,0 +1,507 @@
+{
+  "status": {
+    "zoom": 1.0,
+    "font_size": 14.0,
+    "ui_font_size": 13.0,
+    "space": "sp4feb42117dbc73f673191cb976f95592",
+    "tab": "tb90db442f8c4f1ae4e6e38a6b4dc59111",
+    "focused_pane": "pf188586e26c4a24e90cf9d6b80a41548",
+    "layout": "main-namedrop-2",
+    "agent": null,
+    "floats": {},
+    "overlays": [
+      "frame-welcome"
+    ],
+    "errors": []
+  },
+  "tree": {
+    "background": "chrome",
+    "children": [
+      {
+        "children": [
+          {
+            "content": {
+              "mod": "sheet-side",
+              "props": {
+                "part": "top"
+              }
+            },
+            "id": "sidebar-top",
+            "size": {
+              "px": 46
+            },
+            "type": "block",
+            "window_drag": true
+          },
+          {
+            "children": [
+              {
+                "content": {
+                  "mod": "sheet-side",
+                  "props": {
+                    "part": "spaces"
+                  }
+                },
+                "id": "spaces",
+                "min": 90,
+                "size": {
+                  "weight": 1
+                },
+                "type": "block"
+              },
+              {
+                "content": {
+                  "mod": "sheet-side",
+                  "props": {
+                    "part": "agents"
+                  }
+                },
+                "id": "agents",
+                "min": 90,
+                "size": {
+                  "weight": 1
+                },
+                "type": "block"
+              }
+            ],
+            "divider": {
+              "active": "accent",
+              "color": "border",
+              "hover": "accent",
+              "width": 1
+            },
+            "id": "sidebar-lists",
+            "type": "column"
+          },
+          {
+            "content": {
+              "mod": "sheet-side",
+              "props": {
+                "part": "foot"
+              }
+            },
+            "id": "sidebar-footer",
+            "size": {
+              "px": 32
+            },
+            "type": "block"
+          }
+        ],
+        "id": "sidebar",
+        "max": 480,
+        "min": 44,
+        "resizable": false,
+        "size": {
+          "px": 268
+        },
+        "type": "column"
+      },
+      {
+        "children": [
+          {
+            "content": {
+              "mod": "sheet-tabs"
+            },
+            "id": "tabs",
+            "size": {
+              "px": 46
+            },
+            "type": "block",
+            "window_drag": true
+          },
+          {
+            "children": [
+              {
+                "children": [],
+                "hidden": true,
+                "id": "sheet-left-margin",
+                "size": {
+                  "px": 8
+                },
+                "type": "row"
+              },
+              {
+                "background": "background",
+                "children": [
+                  {
+                    "background": "border",
+                    "content": {
+                      "pane": {
+                        "background": "background",
+                        "border": {
+                          "color": "background",
+                          "width": 1
+                        },
+                        "focus": {
+                          "color": "accent",
+                          "width": 1
+                        },
+                        "focus_lone": false,
+                        "gap": 1,
+                        "header": {
+                          "content": {
+                            "mod": "sheet-pane"
+                          },
+                          "height": 32,
+                          "program_background": true
+                        },
+                        "lone": true,
+                        "veil": 0.15000000596046448
+                      },
+                      "tab": "active"
+                    },
+                    "id": "main",
+                    "type": "block"
+                  },
+                  {
+                    "children": [
+                      {
+                        "active": "files",
+                        "children": [
+                          {
+                            "content": {
+                              "mod": "files",
+                              "props": {
+                                "bare": true
+                              }
+                            },
+                            "id": "files",
+                            "type": "block"
+                          },
+                          {
+                            "content": {
+                              "mod": "changes",
+                              "props": {
+                                "bare": true
+                              }
+                            },
+                            "id": "changes",
+                            "type": "block"
+                          }
+                        ],
+                        "id": "panel-body",
+                        "type": "stack"
+                      }
+                    ],
+                    "hidden": true,
+                    "id": "panel",
+                    "max": 900,
+                    "min": 280,
+                    "padding": [
+                      1,
+                      0
+                    ],
+                    "size": {
+                      "px": 368
+                    },
+                    "type": "column"
+                  }
+                ],
+                "corners": {
+                  "outside": "chrome",
+                  "radii": [
+                    11,
+                    11,
+                    11,
+                    11
+                  ]
+                },
+                "divider": {
+                  "color": "border",
+                  "width": 1
+                },
+                "id": "sheet",
+                "type": "row"
+              },
+              {
+                "children": [],
+                "id": "sheet-right-margin",
+                "size": {
+                  "px": 8
+                },
+                "type": "row"
+              }
+            ],
+            "id": "work-body",
+            "resizable": false,
+            "type": "row"
+          },
+          {
+            "children": [],
+            "id": "work-bottom",
+            "size": {
+              "px": 8
+            },
+            "type": "row"
+          }
+        ],
+        "id": "work",
+        "resizable": false,
+        "type": "column"
+      },
+      {
+        "content": {
+          "mod": "namedrop",
+          "props": {
+            "namedropOwner": "namedrop-dock-v1"
+          }
+        },
+        "id": "namedrop-owned-dock",
+        "size": {
+          "px": 240
+        },
+        "type": "block"
+      }
+    ],
+    "cloned_from": {
+      "name": "main",
+      "version": "0.1.20"
+    },
+    "id": "root",
+    "options": {
+      "helpers": {
+        "choices": [
+          {
+            "label": "Show",
+            "value": "show"
+          },
+          {
+            "label": "Folded",
+            "value": "folded"
+          }
+        ],
+        "default": "show",
+        "description": "How an agent's helpers start in the agents list. Your own folds are kept.",
+        "kind": "choice",
+        "label": "Helpers"
+      },
+      "pane_gaps": {
+        "choices": [
+          {
+            "label": "Off",
+            "value": "off"
+          },
+          {
+            "label": "4",
+            "value": "4"
+          },
+          {
+            "label": "8",
+            "value": "8"
+          },
+          {
+            "label": "12",
+            "value": "12"
+          }
+        ],
+        "default": "off",
+        "description": "Space between split panes.",
+        "kind": "choice",
+        "label": "Pane gaps",
+        "set": {
+          "12": {
+            "main": {
+              "background": "chrome",
+              "content": {
+                "pane": {
+                  "border": {
+                    "color": "border",
+                    "width": 1
+                  },
+                  "corners": {
+                    "outside": "chrome",
+                    "radii": [
+                      11,
+                      11,
+                      11,
+                      11
+                    ]
+                  },
+                  "gap": 12
+                }
+              }
+            },
+            "panel": {
+              "background": "background",
+              "corners": {
+                "outside": "chrome",
+                "radii": [
+                  11,
+                  11,
+                  11,
+                  11
+                ]
+              },
+              "padding": 0
+            },
+            "sheet": {
+              "background": "chrome",
+              "corners": null,
+              "divider": null,
+              "gap": 12
+            }
+          },
+          "4": {
+            "main": {
+              "background": "chrome",
+              "content": {
+                "pane": {
+                  "border": {
+                    "color": "border",
+                    "width": 1
+                  },
+                  "corners": {
+                    "outside": "chrome",
+                    "radii": [
+                      11,
+                      11,
+                      11,
+                      11
+                    ]
+                  },
+                  "gap": 4
+                }
+              }
+            },
+            "panel": {
+              "background": "background",
+              "corners": {
+                "outside": "chrome",
+                "radii": [
+                  11,
+                  11,
+                  11,
+                  11
+                ]
+              },
+              "padding": 0
+            },
+            "sheet": {
+              "background": "chrome",
+              "corners": null,
+              "divider": null,
+              "gap": 4
+            }
+          },
+          "8": {
+            "main": {
+              "background": "chrome",
+              "content": {
+                "pane": {
+                  "border": {
+                    "color": "border",
+                    "width": 1
+                  },
+                  "corners": {
+                    "outside": "chrome",
+                    "radii": [
+                      11,
+                      11,
+                      11,
+                      11
+                    ]
+                  },
+                  "gap": 8
+                }
+              }
+            },
+            "panel": {
+              "background": "background",
+              "corners": {
+                "outside": "chrome",
+                "radii": [
+                  11,
+                  11,
+                  11,
+                  11
+                ]
+              },
+              "padding": 0
+            },
+            "sheet": {
+              "background": "chrome",
+              "corners": null,
+              "divider": null,
+              "gap": 8
+            }
+          }
+        }
+      },
+      "sidebar_button": {
+        "choices": [
+          {
+            "label": "Fold to rail",
+            "value": "rail"
+          },
+          {
+            "label": "Hide",
+            "value": "hide"
+          }
+        ],
+        "default": "rail",
+        "description": "What clicking the sidebar button does.",
+        "kind": "choice",
+        "label": "Sidebar button"
+      },
+      "space_marks": {
+        "choices": [
+          {
+            "label": "Color",
+            "value": "color"
+          },
+          {
+            "label": "Letter",
+            "value": "letter"
+          }
+        ],
+        "default": "color",
+        "description": "How spaces are marked in the sidebar.",
+        "kind": "choice",
+        "label": "Space marks"
+      }
+    },
+    "preview": "mods/sheet-tabs/preview.svg",
+    "terminal_padding": [
+      6,
+      18
+    ],
+    "titlebar": "none",
+    "traffic_lights": [
+      12,
+      16
+    ],
+    "type": "row"
+  },
+  "argv": [
+    [
+      "hc",
+      "roster",
+      "--terminal",
+      "t1"
+    ],
+    [
+      "hc",
+      "action",
+      "status",
+      "--terminal",
+      "t1"
+    ],
+    [
+      "hc",
+      "roster",
+      "--terminal",
+      "t1"
+    ],
+    [
+      "hc",
+      "dock"
+    ],
+    [
+      "hc",
+      "roster",
+      "--terminal",
+      "t1"
+    ]
+  ],
+  "shipped_bytes_unchanged": true
+}

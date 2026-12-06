@@ -250,6 +250,14 @@ fn main() -> ExitCode {
             );
         }
     };
+    if let Some(request) = cli.hc_dock_request() {
+        return finish_for(
+            "hc.dock",
+            namedrop::hc_ui::dock::run(request),
+            cli.result_format(io::stdout().is_terminal()),
+            namedrop::mux::MuxKind::Hc,
+        );
+    }
     if let Err(error) = cli.resolve_hc_roster(inherited) {
         return finish_for(
             "address.list",

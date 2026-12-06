@@ -392,6 +392,7 @@ fn remove_app_files(
         .parent()
         .and_then(Path::parent)
         .ok_or("Invalid recorded Herdr app mod path")?;
+    super::dock::undock_all(app)?;
     let mut keys = read_json(&app.join("keys.json"))?;
     let before = keys.clone();
     if let Some(global) = keys.get_mut("global").and_then(Value::as_object_mut) {
@@ -482,6 +483,70 @@ fn uninstall(
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    #[test]
+    fn removal_undocks_owned_blocks_in_every_layout_before_removing_mod() {
+        let root = std::env::temp_dir().join(format!("nd-hc-undock-remove-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let module = root.join("mods/namedrop");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("mod.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("layouts")).unwrap();
+        let owned = json!({"id":"namedrop-owned-dock","type":"block","content":{"mod":"namedrop","props":{"namedropOwner":"namedrop-dock-v1"}}});
+        for name in ["one", "two", "inactive"] {
+            fs::write(root.join(format!("layouts/{name}.json")), json!({"type":"row","children":[owned.clone(), {"id":"foreign","type":"block","content":{"mod":"namedrop"}}]}).to_string()).unwrap();
+        }
+        fs::write(root.join("layouts/root-owned.json"), owned.to_string()).unwrap();
+        fs::write(
+            root.join("keys.json"),
+            json!({"global":{"alt-shift-i":"namedrop.name"}}).to_string(),
+        )
+        .unwrap();
+        remove_app_files(
+            &module,
+            &json!({"inserted_keys":{"alt-shift-i":"namedrop.name"}}),
+            |_, _| {
+                assert!(module.is_dir());
+                for name in ["one", "two", "inactive", "root-owned"] {
+                    let text =
+                        fs::read_to_string(root.join(format!("layouts/{name}.json"))).unwrap();
+                    assert!(!text.contains("namedrop-owned-dock"));
+                    if name != "root-owned" {
+                        assert!(text.contains("foreign"));
+                    }
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!module.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn failed_layout_cleanup_keeps_the_mod_installed() {
+        let root = std::env::temp_dir().join(format!("nd-hc-undock-fail-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let module = root.join("mods/namedrop");
+        fs::create_dir_all(&module).unwrap();
+        fs::create_dir_all(root.join("layouts")).unwrap();
+        fs::write(root.join("layouts/stray.json"), "{\"id\":\"wip\",}").unwrap();
+        fs::write(
+            root.join("layouts/broken.json"),
+            "{\"content\":{\"props\":{\"namedropOwner\":\"namedrop-dock-v1\"}},",
+        )
+        .unwrap();
+        let error = remove_app_files(&module, &json!({}), |_, _| {
+            panic!("must clean layouts first")
+        })
+        .unwrap_err();
+        assert!(error.contains("broken.json"), "{error}");
+        assert!(module.is_dir());
+        fs::remove_file(root.join("layouts/broken.json")).unwrap();
+        assert!(
+            super::super::dock::undock_all(&root).is_ok(),
+            "an unreadable layout without our block is skipped"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn install_twice_preserves_keys_and_rex_then_removes_only_owned_keys() {
         let root = std::env::temp_dir().join(format!("nd-hc-install-{}", std::process::id()));

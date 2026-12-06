@@ -1,0 +1,64 @@
+{
+  "app_pid": 55969,
+  "window_id": 5476,
+  "screenshots_kept_outside_checkout": true,
+  "stages": [
+    {
+      "stage": "button",
+      "screenshot_sha256": "29953603c2b6be7050507329fec303e15185031a0b4e72bd34f5a048b7650ab5",
+      "visual_observation": "Namedrop overlay shows Dock on the right and all ten action buttons.",
+      "local_screenshot_name": "cua-overlay-button.png"
+    },
+    {
+      "stage": "note",
+      "screenshot_sha256": "17e0b3982a09b1ab32cd5238d346eb79c7548759d83b013055d548c4a135e6f6",
+      "visual_observation": "Confirm docking appears above the single personal-copy note.",
+      "local_screenshot_name": "cua-overlay-note.png"
+    },
+    {
+      "stage": "docked",
+      "screenshot_sha256": "143ae3854573fc9501680cd992d4adfb530586464f3c765a7bdee868fe77810c",
+      "visual_observation": "Namedrop is shown on the right and the Namedrop overlay is closed.",
+      "local_screenshot_name": "overlay-docked.png"
+    }
+  ],
+  "clicks": [
+    {
+      "snapshot_click_px": [
+        785,
+        342
+      ],
+      "response": {
+        "delivery": {
+          "mode": "background"
+        },
+        "effect": "unverifiable",
+        "route": "synthetic_events"
+      }
+    },
+    {
+      "snapshot_click_px": [
+        785,
+        315
+      ],
+      "response": {
+        "delivery": {
+          "mode": "background"
+        },
+        "effect": "unverifiable",
+        "route": "synthetic_events"
+      }
+    }
+  ],
+  "shortcut_response": {
+    "delivery": {
+      "mode": "background"
+    },
+    "effect": "unverifiable",
+    "escalation": {
+      "reason": "delivery_failed",
+      "target": "foreground"
+    },
+    "route": "synthetic_events"
+  }
+}

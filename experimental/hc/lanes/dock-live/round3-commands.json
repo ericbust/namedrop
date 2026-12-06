@@ -1,0 +1,477 @@
+[
+  {
+    "args": [
+      "server",
+      "start"
+    ],
+    "code": 0,
+    "stdout": "{\"core\":{\"id\":\"b22f5a0b058274a8e79edaee85f1f9aa\",\"name\":\"host\"},\"finished\":0,\"holder\":null,\"holders\":[],\"installed_by\":null,\"keeps_running_after_logout\":null,\"live\":0,\"logout_linger_user\":null,\"pid\":39879,\"uptime_ms\":2,\"version\":\"0.1.23\"}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "sh",
+      "$ROOT/release/scripts/install.sh",
+      "--host",
+      "hc",
+      "--yes"
+    ],
+    "code": 0,
+    "stdout": "Namedrop Herdr app install (beta)\nState directory: $ROOT/state/namedrop\nLauncher: $ROOT/state/namedrop/runtime/namedrop\nMod: $ROOT/app-home/mods/namedrop\nKeys: $ROOT/app-home/keys.json\nInstalls shared Claude Code and Codex hooks. Existing personal key bindings are preserved.\n{\n  \"claude-code\": {\n    \"status\": \"loads_next_session\",\n    \"steps\": [\n      \"Start a new Claude Code session or run /reload-plugins. Verify a request and reply; doctor alone cannot verify hooks.\"\n    ]\n  },\n  \"codex\": {\n    \"cache_current\": false,\n    \"migration_ready\": true,\n    \"status\": \"setup_required\",\n    \"steps\": [\n      \"Codex is not on PATH. If you use Codex, install it and run Activate Namedrop again.\"\n    ]\n  }\n}\nOpen Namedrop from the command palette and click Dock on the right, or run namedrop hc dock.\nNamedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "check",
+      "$ROOT/app-home/mods/namedrop"
+    ],
+    "code": 0,
+    "stdout": "check passed: $ROOT/app-home/mods/namedrop\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "herdr-app: no Herdr window at $ROOT/app-home/herdr-app.sock: No such file or directory (os error 2)\n"
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": null,\n  \"tab\": null,\n  \"focused_pane\": null,\n  \"layout\": \"main\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "space.new",
+      "{\"name\": \"Dock review\", \"folder\": \"$ROOT/work\"}"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"terminal\": \"t1\"\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "overlay.close",
+      "{\"id\": \"frame-welcome\"}"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "layout.switch",
+      "{\"name\": \"floating-proof\"}"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"floating-proof\",\n  \"agent\": null,\n  \"floats\": {\n    \"foreign-float\": {\n      \"edge\": \"right\",\n      \"align\": \"center\",\n      \"vertical\": true,\n      \"dragging\": false,\n      \"hovered\": false,\n      \"bounds\": [\n        1057.0,\n        378.0,\n        211.0,\n        92.5\n      ]\n    }\n  },\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock",
+      "--undock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":false,\"docked\":true,\"layout\":\"floating-proof\",\"message\":\"Nothing to undock\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock",
+      "--personal-only"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":false,\"docked\":true,\"hint\":\"Automatic docking remains disabled by your choice. Run namedrop hc dock to enable it again.\",\"layout\":\"floating-proof\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "layout.switch",
+      "{\"name\": \"main\"}"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"main\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock",
+      "--undock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":false,\"docked\":false,\"layout\":\"main\",\"message\":\"Nothing to undock\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock",
+      "--personal-only"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":false,\"docked\":false,\"hint\":\"Automatic docking remains disabled by your choice. Run namedrop hc dock to enable it again.\",\"layout\":\"main\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":true,\"cloned_from\":\"main\",\"docked\":true,\"layout\":\"main-namedrop\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"main-namedrop\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":false,\"docked\":true,\"layout\":\"main-namedrop\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "layout.switch",
+      "{\"name\": \"main\"}"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"main\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":false,\"cloned_from\":\"main\",\"docked\":true,\"layout\":\"main-namedrop\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"main-namedrop\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "namedrop.ping"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock",
+      "--undock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":true,\"docked\":false,\"layout\":\"main-namedrop\",\"message\":\"Namedrop panel undocked.\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "sh",
+      "$ROOT/release/scripts/install.sh",
+      "--host",
+      "hc",
+      "--yes"
+    ],
+    "code": 0,
+    "stdout": "Namedrop Herdr app install (beta)\nState directory: $ROOT/state/namedrop\nLauncher: $ROOT/state/namedrop/runtime/namedrop\nMod: $ROOT/app-home/mods/namedrop\nKeys: $ROOT/app-home/keys.json\nInstalls shared Claude Code and Codex hooks. Existing personal key bindings are preserved.\n{\n  \"claude-code\": {\n    \"status\": \"loads_next_session\",\n    \"steps\": [\n      \"Start a new Claude Code session or run /reload-plugins. Verify a request and reply; doctor alone cannot verify hooks.\"\n    ]\n  },\n  \"codex\": {\n    \"cache_current\": false,\n    \"migration_ready\": true,\n    \"status\": \"setup_required\",\n    \"steps\": [\n      \"Codex is not on PATH. If you use Codex, install it and run Activate Namedrop again.\"\n    ]\n  }\n}\nAutomatic docking remains disabled by your choice. Run namedrop hc dock to enable it again.\nNamedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":true,\"cloned_from\":null,\"docked\":true,\"layout\":\"main-namedrop\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "sh",
+      "$ROOT/release/scripts/install.sh",
+      "--host",
+      "hc",
+      "--yes"
+    ],
+    "code": 0,
+    "stdout": "Namedrop Herdr app install (beta)\nState directory: $ROOT/state/namedrop\nLauncher: $ROOT/state/namedrop/runtime/namedrop\nMod: $ROOT/app-home/mods/namedrop\nKeys: $ROOT/app-home/keys.json\nInstalls shared Claude Code and Codex hooks. Existing personal key bindings are preserved.\n{\n  \"claude-code\": {\n    \"status\": \"loads_next_session\",\n    \"steps\": [\n      \"Start a new Claude Code session or run /reload-plugins. Verify a request and reply; doctor alone cannot verify hooks.\"\n    ]\n  },\n  \"codex\": {\n    \"cache_current\": false,\n    \"migration_ready\": true,\n    \"status\": \"setup_required\",\n    \"steps\": [\n      \"Codex is not on PATH. If you use Codex, install it and run Activate Namedrop again.\"\n    ]\n  }\n}\nNamedrop is docked in layout main-namedrop. To undock, run namedrop hc dock --undock.\nNamedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "layout.switch",
+      "{\"name\": \"hidden-proof\"}"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"hidden-proof\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "server",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\"core\":{\"id\":\"b22f5a0b058274a8e79edaee85f1f9aa\",\"name\":\"host\"},\"finished\":0,\"holder\":{\"current\":true,\"instance\":\"1dd9f6a4ee11eb98b5090db95b6fea1d\",\"pid\":40208,\"terminals\":1},\"holders\":[{\"current\":true,\"instance\":\"1dd9f6a4ee11eb98b5090db95b6fea1d\",\"pid\":40208,\"terminals\":1}],\"installed_by\":null,\"keeps_running_after_logout\":null,\"live\":1,\"logout_linger_user\":null,\"pid\":39879,\"uptime_ms\":6684,\"version\":\"0.1.23\"}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "--endpoint",
+      "hc:b22f5a0b058274a8e79edaee85f1f9aa",
+      "--space",
+      "sp0755b381ec1ceaec39e23ce0074dbcbf",
+      "--pane",
+      "t1",
+      "doctor"
+    ],
+    "code": 1,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"doctor\",\"data\":{\"available_agents\":0,\"available_terminals\":0,\"hook_verification\":\"unverified\",\"issues\":[{\"code\":\"ND-SETUP-001\",\"explanation\":\"Messages will wait until Namedrop is activated.\",\"repair\":{\"command\":[\"$ROOT/state/namedrop/runtime/namedrop\",\"--plugin-state\",\"$ROOT/state/namedrop\",\"activate\",\"--input-json\",\"{\\\"confirmed\\\":true}\",\"--endpoint\",\"hc:b22f5a0b058274a8e79edaee85f1f9aa\",\"--space\",\"sp0755b381ec1ceaec39e23ce0074dbcbf\"],\"input\":{\"confirmed\":true},\"kind\":\"product_action\",\"operation\":\"activate\",\"prompt\":\"Activate Namedrop?\"},\"severity\":\"blocked\",\"summary\":\"Namedrop is not active in this Herdr app space.\"},{\"code\":\"ND-HC-001\",\"explanation\":\"Core b22f5a0b058274a8e79edaee85f1f9aa at version 0.1.23.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core.\"},\"severity\":\"info\",\"summary\":\"Herdr app's core is reachable.\"},{\"code\":\"ND-HC-002\",\"explanation\":\"Core 0.1.23; Namedrop requires 0.1.23 or newer. Older cores copy the starter's environment into terminals, which can bind agents to the wrong pane.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Run hc update for this session, then check that the running core is at least 0.1.23.\"},\"severity\":\"info\",\"summary\":\"Herdr app's core meets the version floor.\"},{\"code\":\"ND-HC-003\",\"explanation\":\"Compare $ROOT/app-home/mods/namedrop with the installed runtime and check config.json's namedrop path.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Run sh scripts/install.sh --host hc, then open Namedrop from the command palette.\"},\"severity\":\"info\",\"summary\":\"Herdr app's Namedrop mod and launcher are current.\"},{\"code\":\"ND-HC-004\",\"diagnostic\":{\"layout\":{\"children\":[{\"active\":\"nd-hidden\",\"children\":[{\"content\":{\"tab\":\"active\"},\"id\":\"other\",\"type\":\"block\"},{\"content\":{\"mod\":\"namedrop\"},\"id\":\"nd-hidden\",\"type\":\"block\"}],\"id\":\"hidden-stack\",\"type\":\"stack\"}],\"id\":\"root\",\"type\":\"row\"},\"ping\":{\"error\":\"\"},\"shown\":false,\"status\":{\"agent\":null,\"errors\":[],\"floats\":{},\"focused_pane\":\"pbee034c2597a2081fd601d21c45af6e4\",\"font_size\":14.0,\"layout\":\"hidden-proof\",\"overlays\":[\"frame-welcome\"],\"space\":\"sp0755b381ec1ceaec39e23ce0074dbcbf\",\"tab\":\"tbff34f1eeca71e46553031ca6f5e567e9\",\"ui_font_size\":13.0,\"zoom\":1.0}},\"explanation\":\"Doctor checks the current layout and saved visibility state, mod errors, and namedrop.ping dispatch. A successful ping alone does not prove a panel is shown; an overlay does not count.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Open Namedrop: Open panel from the command palette and click Dock on the right, or run namedrop hc dock.\"},\"severity\":\"notice\",\"summary\":\"Namedrop's Herdr app panel isn't shown.\"},{\"code\":\"ND-HC-005\",\"diagnostic\":{\"keys\":[{\"action\":\"namedrop.name\",\"effective_action\":\"namedrop.name\",\"effective_keys\":[\"alt-shift-i\"],\"key\":\"alt-shift-i\"},{\"action\":\"namedrop.manage\",\"effective_action\":\"namedrop.manage\",\"effective_keys\":[\"alt-shift-m\"],\"key\":\"alt-shift-m\"},{\"action\":\"namedrop.doctor\",\"effective_action\":\"namedrop.doctor\",\"effective_keys\":[\"alt-shift-d\"],\"key\":\"alt-shift-d\"},{\"action\":\"namedrop.status\",\"effective_action\":\"namedrop.status\",\"effective_keys\":[\"alt-shift-s\"],\"key\":\"alt-shift-s\"},{\"action\":\"namedrop.tour\",\"effective_action\":\"namedrop.tour\",\"effective_keys\":[\"alt-shift-o\"],\"key\":\"alt-shift-o\"}],\"path\":\"$ROOT/app-home/keys.json\"},\"explanation\":\"alt-shift-i: namedrop.name; alt-shift-m: namedrop.manage; alt-shift-d: namedrop.doctor; alt-shift-s: namedrop.status; alt-shift-o: namedrop.tour\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want.\"},\"severity\":\"info\",\"summary\":\"Herdr app keys retain their effective bindings.\"}],\"pending_reminders\":0,\"status\":\"needs_attention\",\"waiting_messages\":0}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.dock\",\"data\":{\"changed\":true,\"cloned_from\":null,\"docked\":true,\"layout\":\"hidden-proof\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "do",
+      "namedrop.ping"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"ok\": true\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "--endpoint",
+      "hc:b22f5a0b058274a8e79edaee85f1f9aa",
+      "--space",
+      "sp0755b381ec1ceaec39e23ce0074dbcbf",
+      "--pane",
+      "t1",
+      "doctor"
+    ],
+    "code": 1,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"doctor\",\"data\":{\"available_agents\":0,\"available_terminals\":0,\"hook_verification\":\"unverified\",\"issues\":[{\"code\":\"ND-SETUP-001\",\"explanation\":\"Messages will wait until Namedrop is activated.\",\"repair\":{\"command\":[\"$ROOT/state/namedrop/runtime/namedrop\",\"--plugin-state\",\"$ROOT/state/namedrop\",\"activate\",\"--input-json\",\"{\\\"confirmed\\\":true}\",\"--endpoint\",\"hc:b22f5a0b058274a8e79edaee85f1f9aa\",\"--space\",\"sp0755b381ec1ceaec39e23ce0074dbcbf\"],\"input\":{\"confirmed\":true},\"kind\":\"product_action\",\"operation\":\"activate\",\"prompt\":\"Activate Namedrop?\"},\"severity\":\"blocked\",\"summary\":\"Namedrop is not active in this Herdr app space.\"},{\"code\":\"ND-HC-001\",\"explanation\":\"Core b22f5a0b058274a8e79edaee85f1f9aa at version 0.1.23.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core.\"},\"severity\":\"info\",\"summary\":\"Herdr app's core is reachable.\"},{\"code\":\"ND-HC-002\",\"explanation\":\"Core 0.1.23; Namedrop requires 0.1.23 or newer. Older cores copy the starter's environment into terminals, which can bind agents to the wrong pane.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Run hc update for this session, then check that the running core is at least 0.1.23.\"},\"severity\":\"info\",\"summary\":\"Herdr app's core meets the version floor.\"},{\"code\":\"ND-HC-003\",\"explanation\":\"Compare $ROOT/app-home/mods/namedrop with the installed runtime and check config.json's namedrop path.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Run sh scripts/install.sh --host hc, then open Namedrop from the command palette.\"},\"severity\":\"info\",\"summary\":\"Herdr app's Namedrop mod and launcher are current.\"},{\"code\":\"ND-HC-004\",\"diagnostic\":{\"layout\":{\"children\":[{\"active\":\"nd-hidden\",\"children\":[{\"content\":{\"tab\":\"active\"},\"id\":\"other\",\"type\":\"block\"},{\"content\":{\"mod\":\"namedrop\"},\"id\":\"nd-hidden\",\"type\":\"block\"}],\"id\":\"hidden-stack\",\"type\":\"stack\"},{\"content\":{\"mod\":\"namedrop\",\"props\":{\"namedropOwner\":\"namedrop-dock-v1\"}},\"id\":\"namedrop-owned-dock\",\"size\":{\"px\":240},\"type\":\"block\"}],\"id\":\"root\",\"type\":\"row\"},\"ping\":{\"ok\":true},\"shown\":true,\"status\":{\"agent\":null,\"errors\":[],\"floats\":{},\"focused_pane\":\"pbee034c2597a2081fd601d21c45af6e4\",\"font_size\":14.0,\"layout\":\"hidden-proof\",\"overlays\":[\"frame-welcome\"],\"space\":\"sp0755b381ec1ceaec39e23ce0074dbcbf\",\"tab\":\"tbff34f1eeca71e46553031ca6f5e567e9\",\"ui_font_size\":13.0,\"zoom\":1.0}},\"explanation\":\"Doctor checks the current layout and saved visibility state, mod errors, and namedrop.ping dispatch. A successful ping alone does not prove a panel is shown; an overlay does not count.\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Open Namedrop: Open panel from the command palette and click Dock on the right, or run namedrop hc dock.\"},\"severity\":\"info\",\"summary\":\"Namedrop's Herdr app panel is shown without errors.\"},{\"code\":\"ND-HC-005\",\"diagnostic\":{\"keys\":[{\"action\":\"namedrop.name\",\"effective_action\":\"namedrop.name\",\"effective_keys\":[\"alt-shift-i\"],\"key\":\"alt-shift-i\"},{\"action\":\"namedrop.manage\",\"effective_action\":\"namedrop.manage\",\"effective_keys\":[\"alt-shift-m\"],\"key\":\"alt-shift-m\"},{\"action\":\"namedrop.doctor\",\"effective_action\":\"namedrop.doctor\",\"effective_keys\":[\"alt-shift-d\"],\"key\":\"alt-shift-d\"},{\"action\":\"namedrop.status\",\"effective_action\":\"namedrop.status\",\"effective_keys\":[\"alt-shift-s\"],\"key\":\"alt-shift-s\"},{\"action\":\"namedrop.tour\",\"effective_action\":\"namedrop.tour\",\"effective_keys\":[\"alt-shift-o\"],\"key\":\"alt-shift-o\"}],\"path\":\"$ROOT/app-home/keys.json\"},\"explanation\":\"alt-shift-i: namedrop.name; alt-shift-m: namedrop.manage; alt-shift-d: namedrop.doctor; alt-shift-s: namedrop.status; alt-shift-o: namedrop.tour\",\"repair\":{\"kind\":\"human_decision\",\"prompt\":\"Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want.\"},\"severity\":\"info\",\"summary\":\"Herdr app keys retain their effective bindings.\"}],\"pending_reminders\":0,\"status\":\"needs_attention\",\"waiting_messages\":0}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "install",
+      "--remove",
+      "--input-json",
+      "{\"confirmed\":true}"
+    ],
+    "code": 0,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"ok\",\"operation\":\"hc.install.remove\",\"data\":{\"packages_removed\":true,\"removed\":true,\"state_preserved\":true}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": \"sp0755b381ec1ceaec39e23ce0074dbcbf\",\n  \"tab\": \"tbff34f1eeca71e46553031ca6f5e567e9\",\n  \"focused_pane\": \"pbee034c2597a2081fd601d21c45af6e4\",\n  \"layout\": \"hidden-proof\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 2,
+    "stdout": "",
+    "stderr": "herdr-app: no Herdr window at $ROOT/app-home/herdr-app.sock: Connection refused (os error 61)\n"
+  },
+  {
+    "args": [
+      "--app",
+      "status"
+    ],
+    "code": 0,
+    "stdout": "{\n  \"zoom\": 1.0,\n  \"font_size\": 14.0,\n  \"ui_font_size\": 13.0,\n  \"space\": null,\n  \"tab\": null,\n  \"focused_pane\": null,\n  \"layout\": \"hidden-proof\",\n  \"agent\": null,\n  \"floats\": {},\n  \"overlays\": [\n    \"frame-welcome\"\n  ],\n  \"errors\": []\n}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "--exec",
+      "/usr/bin/env",
+      "HERDR_APP_BIN_PATH=$ROOT/Herdr.app/Contents/MacOS/Herdr",
+      "$REPO/target/debug/namedrop",
+      "--json",
+      "hc",
+      "dock"
+    ],
+    "code": 65,
+    "stdout": "{\"protocol_version\":\"collab/v1\",\"status\":\"rejected\",\"operation\":\"hc.dock\",\"error\":{\"code\":\"operation_failed\",\"message\":\"Install Namedrop in this Herdr app home before docking. Run sh scripts/install.sh --host hc.\"}}\n",
+    "stderr": ""
+  },
+  {
+    "args": [
+      "server",
+      "stop"
+    ],
+    "code": 0,
+    "stdout": "{\"stopped\":true}\n",
+    "stderr": ""
+  }
+]

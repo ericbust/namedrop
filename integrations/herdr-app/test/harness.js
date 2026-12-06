@@ -27,7 +27,7 @@ export const response = (rows = []) => ({ code: 0, stdout: JSON.stringify({ stat
 
 export function harness(options = {}) {
   const h = { now: 0, terminals: [terminal("t1b", "writer")], focus: { terminal: "t1b", space: "sp1" },
-    views: new Set(), calls: [], notifications: [], runs: [], timers: [], errors: [], commands: [], cancelled: [], redraws: 0, spawned: 0, contextUses: [] };
+    layout: options.layout ?? "main", views: new Set(), calls: [], notifications: [], runs: [], timers: [], errors: [], commands: [], cancelled: [], redraws: 0, spawned: 0, contextUses: [] };
   const context = (kind) => ({
     notify() { h.redraws++; }, stop_propagation() {},
     spawn(body) {
@@ -51,8 +51,11 @@ export function harness(options = {}) {
     theme: () => Object.fromEntries(["foreground", "muted", "hover", "working", "blocked", "done", "idle", "unknown", "ansi4"].map((key) => [key, key])),
     run: (name, args) => h.runs.push({ name, args }),
     exec: async (binary, args) => { h.calls.push({ binary, args, at: h.now }); return options.exec ? options.exec(binary, args) : response(); },
-    appHome: () => "/scratch/app-home", readTextFile: async () => options.config === undefined ? null : options.config,
-    checking: () => options.checking ?? false,
+    appHome: () => "/scratch/app-home", readTextFile: async (path) => path.endsWith("/installed.json")
+      ? (options.installed === undefined ? JSON.stringify({ "layout:main": {} }) : options.installed)
+      : options.config === undefined ? null : options.config,
+    shared: () => h.layout,
+    checking: () => options.checking ?? false, props: () => options.props === undefined ? { overlay: "mod-namedrop" } : options.props,
     nextCommand: () => new Promise((resolve) => h.commands.push(resolve)),
     notify: (notice) => {
       if (h.rendering) throw new Error("notify during render");
