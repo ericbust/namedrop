@@ -42,6 +42,9 @@ impl std::fmt::Display for MuxError {
 /// Reads only, so a function bounded on `MuxRead` cannot type into a pane.
 pub trait MuxRead: Send + Sync {
     fn endpoint(&self) -> &Endpoint;
+    fn resolved_socket(&self) -> Option<&std::path::Path> {
+        self.endpoint().unix_socket()
+    }
     fn survey(&self, scope: Scope<'_>, depth: Depth) -> Result<Survey, MuxError>;
     fn screen(&self, pane: &PaneId, request: ScreenRequest) -> Result<Screen, MuxError>;
     fn process(&self, pane: &PaneId) -> Result<PaneProcess, MuxError>;

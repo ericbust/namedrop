@@ -1,4 +1,6 @@
 //! Direct, read-only JSON-RPC adapter for the Herdr app's core.
+mod act;
+pub(crate) mod events;
 pub(crate) mod local;
 mod read;
 pub(crate) mod rpc;
@@ -46,17 +48,17 @@ fn unavailable() -> MuxError {
     MuxError::Unavailable("Herdr app input and actions are not built yet".into())
 }
 impl MuxAct for HcMux {
-    fn apply(&self, _: &Effect) -> Result<Applied, MuxError> {
-        Err(unavailable())
+    fn apply(&self, effect: &Effect) -> Result<Applied, MuxError> {
+        act::apply(self, effect)
     }
-    fn open_space(&self, _: &str, _: &str) -> Result<NewSpace, MuxError> {
-        Err(unavailable())
+    fn open_space(&self, cwd: &str, label: &str) -> Result<NewSpace, MuxError> {
+        act::open_space(self, cwd, label)
     }
-    fn open_tab(&self, _: &crate::SpaceId, _: &str, _: &str) -> Result<NewTab, MuxError> {
-        Err(unavailable())
+    fn open_tab(&self, space: &crate::SpaceId, cwd: &str, label: &str) -> Result<NewTab, MuxError> {
+        act::open_tab(self, space, cwd, label)
     }
-    fn close(&self, _: &Closing) -> Result<(), MuxError> {
-        Err(unavailable())
+    fn close(&self, closing: &Closing) -> Result<(), MuxError> {
+        act::close(self, closing)
     }
 }
 impl MuxInput for HcMux {

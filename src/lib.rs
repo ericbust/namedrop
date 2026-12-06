@@ -38,6 +38,7 @@ mod pane_effects;
 mod pointer;
 mod relay;
 pub use relay::{accept as relay_accept, run_worker as relay_worker};
+pub mod hc_bridge;
 #[doc(hidden)]
 pub mod reminder;
 pub mod rex_bridge;

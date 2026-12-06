@@ -313,6 +313,9 @@ impl Cli {
                 | Command::Rex {
                     command: RexCommand::Bridge | RexCommand::Ensure { .. }
                 }
+                | Command::Hc {
+                    command: HcCommand::Bridge | HcCommand::Ensure
+                }
                 | Command::Relay {
                     command: RelayCommand::Worker { .. }
                 }
@@ -504,13 +507,16 @@ impl Cli {
         Ok(())
     }
 
-    pub fn hc_unbuilt(&self) -> bool {
-        matches!(
-            self.command,
+    pub fn hc_bridge(&self) -> Option<bool> {
+        match self.command {
             Command::Hc {
-                command: HcCommand::Bridge | HcCommand::Ensure,
-            }
-        )
+                command: HcCommand::Bridge,
+            } => Some(false),
+            Command::Hc {
+                command: HcCommand::Ensure,
+            } => Some(true),
+            _ => None,
+        }
     }
 
     pub fn rex_ensure_from_server(&self) -> bool {

@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
-import { terminals, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify, props, shared } from "herdr";
+import { terminals, terminalRows, focused, spaces, theme, run, exec, appHome, readTextFile, checking, nextCommand, notify, props, shared } from "herdr";
 import { actionLabels, actions, addressRows, roster, Notices, rosterFailure } from "./model.js";
 
 function shownSpace() {
@@ -12,6 +12,7 @@ export default class Namedrop extends View {
     this.closed = false;
     this.overlay = props()?.overlay;
     this.docked = !this.overlay;
+    this.popups = new Map();
     this.records = [];
     this.notices = new Notices();
     this.generation = 0;
@@ -41,6 +42,15 @@ export default class Namedrop extends View {
         const command = await nextCommand();
         if (this.closed) return;
         if (command === "ping") continue;
+        if (command.startsWith("toast:")) {
+          try {
+            const notice = JSON.parse(command.slice(6));
+            if (typeof notice.title === "string" && notice.title.length <= 160 && typeof notice.body === "string" && notice.body.length <= 1024) {
+              this.toast({ title: notice.title, body: notice.body, level: "info" }, cx);
+            }
+          } catch {}
+          continue;
+        }
         if (actions.includes(command)) this.command(command, cx);
       }
     });
@@ -113,7 +123,32 @@ export default class Namedrop extends View {
     });
   }
 
+  watchPopups(cx) {
+    if (this.closed || checking() || this.popupTimer) return;
+    const owned = terminals().filter((terminal) => terminal.state === "live"
+      && !terminal.address.includes("/") && terminal.labels?.["namedrop.popup"] === "true");
+    const live = new Set(owned.map((terminal) => terminal.address));
+    for (const address of this.popups.keys()) if (!live.has(address)) this.popups.delete(address);
+    for (const { address } of owned) {
+      if (!this.popups.has(address)) this.popups.set(address, { seen: false, deadline: Date.now() + 5000 });
+    }
+    if (!this.popups.size) return;
+    this.popupTimer = cx.timer.after(250, (cx) => {
+      this.popupTimer = null;
+      if (this.closed) return;
+      const live = new Set(terminals().filter((terminal) => terminal.state === "live"
+        && terminal.labels?.["namedrop.popup"] === "true").map((terminal) => terminal.address));
+      for (const [terminal, owner] of this.popups) {
+        if (!live.has(terminal)) continue;
+        if (terminalRows(terminal, 0, 0) !== null) owner.seen = true;
+        else if (owner.seen || Date.now() >= owner.deadline) run("terminal.kill", { terminal });
+      }
+      this.watchPopups(cx);
+    });
+  }
+
   changed(cx) {
+    this.watchPopups(cx);
     if (this.closed || !this.settings) return;
     const focus = focused();
     const space = shownSpace();
@@ -230,6 +265,7 @@ export default class Namedrop extends View {
     this.commands?.cancel();
     this.readTimer?.cancel();
     this.toastTimer?.cancel();
+    this.popupTimer?.cancel();
     this.notices.pending = [];
     this.notices.overflow.clear();
   }
