@@ -121,3 +121,5 @@ Tested on macOS on 2026-11-14 at commit `3c18cb9`: Herdr 0.9.5 as the program of
 | Herdr app with local herdr-core | Core 0.1.23 or newer; app 0.1.20 spike | Socket/version and app API fixtures: `src/mux/hc/fixtures/`. Installer and Doctor live evidence: `experimental/hc/lanes/c-live.md`. Full agent, popup, and bridge verification is pending integration. Remote machines are unsupported. |
 
 Earlier cores copy the starter's environment into terminals. Update with `hc update` before using Namedrop. See [Run Namedrop on Herdr app](herdr-app.md).
+
+Herdr, Rex, and Herdr app can share Herdr's Namedrop runtime. Herdr app adoption requires a Herdr activation that publishes the app mod source and a runtime reporting `hc_ui: 1` in `--capabilities`. Scratch-host regression tests in `tests/hc_coexist.py` cover adoption, update repair, and removal with the installed binary. These checks do not replace the pending live agent verification above.

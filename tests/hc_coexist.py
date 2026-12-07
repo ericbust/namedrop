@@ -14,6 +14,9 @@ import time
 
 REPO = Path(__file__).resolve().parent.parent
 BINARY = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else REPO / 'target/debug/namedrop'
+spec = importlib.util.spec_from_file_location('runtime_activation', REPO / 'tests/runtime_activation.py')
+runtime_activation = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runtime_activation)
 spec = importlib.util.spec_from_file_location('scripted_rex', REPO / 'tests/support/scripted_rex.py')
 scripted_rex = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scripted_rex)
@@ -38,6 +41,105 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     (tools / 'uname').write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
     (tools / 'uname').chmod(0o700)
     (tools / 'python3').symlink_to(sys.executable)
+    place = root / 'herdr-owned'
+    place.mkdir()
+    env = {key: value for key, value in runtime_activation.environment(place).items()
+           if not key.startswith('HC_')}
+    env.update(HERDR_APP_HOME=str(place / 'app'), HC_SOCKET=str(place / 'absent-core.sock'),
+               HC_SESSION='lane-h', PATH=f'{tools}:{env["PATH"]}', SHELL='/bin/none')
+    registry = place / 'home/.config/herdr/plugins.json'
+    registry.parent.mkdir(parents=True)
+    registry.write_text('[{"plugin_id":"namedrop"}]')
+    state = place / 'state'
+    launcher = state / 'runtime/namedrop'
+
+    def activate():
+        result = runtime_activation.invoke(release, env)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert 'Warning:' not in result.stderr, result.stderr
+        assert json.loads(result.stdout)['data']['activated'] is True
+        return result
+
+    activate()
+    source = state / 'runtime/herdr-app/namedrop'
+    assert (source / 'main.js').read_bytes() == (release / 'integrations/herdr-app/mods/namedrop/main.js').read_bytes()
+    assert not (place / 'home/.config/namedrop/hc.json').exists(), 'Herdr-only activation installed the app'
+    packages = place / 'home/.agents/skills/namedrop'
+    package_bytes = {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()}
+    runtime_before = {str(p.relative_to(state / 'runtime')): p.read_bytes()
+                      for p in (state / 'runtime').rglob('*') if p.is_file() and not p.name.endswith('.lock')}
+    result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--yes', '--host', 'hc'],
+                            env=env, cwd=release, capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert 'This archive publishes no runtime.' in result.stdout
+    assert not (place / 'home/.local/state/namedrop').exists()
+    assert (state / 'runtime/owner').read_text() == 'herdr\n'
+    assert {str(p.relative_to(state / 'runtime')): p.read_bytes()
+            for p in (state / 'runtime').rglob('*') if p.is_file() and not p.name.endswith('.lock')} == runtime_before
+    module = place / 'app/mods/namedrop'
+    assert json.loads((module / 'config.json').read_text())['namedrop'] == str(launcher)
+    assert {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()} == package_bytes
+    removed = subprocess.run([str(launcher), '--plugin-state', str(state), '--json', 'hc', 'install',
+                              '--remove', '--input-json', '{"confirmed":true}'],
+                             env=env, cwd=release, capture_output=True, text=True, timeout=45)
+    assert removed.returncode == 0, (removed.stdout, removed.stderr)
+    assert json.loads(removed.stdout)['data']['packages_removed'] is False
+    assert not (state / 'runtime/retired.json').exists(), 'app-only removal retired Herdr'
+    assert (state / 'runtime/owner').read_text() == 'herdr\n'
+    assert {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()} == package_bytes
+    result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--yes', '--herdr-app'],
+                            env=env, cwd=release, capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    config = place / 'home/.config/rex/init.lua'
+    config.parent.mkdir(parents=True)
+    config.write_text('-- personal Rex config\n')
+    server = scripted_rex.InstallServer(place, config)
+    env['REX_SERVER'] = 'unix://' + str(server.socket)
+    try:
+        result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--yes', '--host', 'rex'],
+                                env=env, cwd=release, capture_output=True, text=True, timeout=45)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        rex_record = place / 'home/.config/namedrop/rex.json'
+        rex_before = rex_record.read_bytes(), config.read_bytes(), config.with_name('namedrop.lua').read_bytes()
+        assert json.loads(rex_record.read_text())['state'] == str(state)
+        keys = place / 'app/keys.json'
+        key_value = json.loads(keys.read_text())
+        key_value['global']['alt-shift-m'] = 'personal.command'
+        key_value['global']['ctrl-k'] = 'personal.other'
+        keys.write_text(json.dumps(key_value))
+        main = release / 'integrations/herdr-app/mods/namedrop/main.js'
+        original = main.read_bytes()
+        try:
+            main.write_bytes(original + b'\n// lane H update fixture\n')
+            (module / 'main.js').write_text('stale app copy')
+            changed_env = dict(env, HERDR_APP_HOME=str(place / 'other-app'))
+            previous_env, env = env, changed_env
+            try:
+                activate()
+            finally:
+                env = previous_env
+            assert (module / 'main.js').read_bytes() == main.read_bytes(), 'Herdr update left the app mod stale'
+            assert (source / 'main.js').read_bytes() == main.read_bytes(), 'Doctor source was not refreshed'
+            assert not (place / 'other-app').exists(), 'update ignored the recorded app home'
+            assert json.loads(keys.read_text()) == key_value, 'Herdr update changed personal keys'
+            assert (state / 'runtime/owner').read_text() == 'herdr\n'
+            assert (rex_record.read_bytes(), config.read_bytes(), config.with_name('namedrop.lua').read_bytes()) == rex_before
+        finally:
+            main.write_bytes(original)
+        removed = subprocess.run([str(launcher), '--plugin-state', str(state), '--json', 'hc', 'install',
+                                  '--remove', '--input-json', '{"confirmed":true}'],
+                                 env=env, cwd=release, capture_output=True, text=True, timeout=45)
+        assert removed.returncode == 0, (removed.stdout, removed.stderr)
+        assert json.loads(removed.stdout)['data']['packages_removed'] is False
+        assert not module.exists() and not (place / 'home/.config/namedrop/hc.json').exists()
+        assert (state / 'runtime/owner').read_text() == 'herdr\n'
+        assert not (state / 'runtime/retired.json').exists()
+        assert {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()} == package_bytes
+        assert (rex_record.read_bytes(), config.read_bytes(), config.with_name('namedrop.lua').read_bytes()) == rex_before
+        activate()
+        assert not module.exists(), 'Herdr activation resurrected the removed app'
+    finally:
+        server.close()
     for setting in ('HERDR_APP_HOME', 'XDG_CONFIG_HOME', 'cleanup-fails', 'mod-cleanup-fails'):
         place = root / setting
         home, old, new = place / 'home', place / 'A', place / 'B'
@@ -323,4 +425,4 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             if bridge_server is not None:
                 bridge_server.close()
             server.close()
-print('same-state binary installs, both removal orders, Rex shell repair, and final-host retirement passed')
+print('Herdr adoption, three-host update/removal, standalone removal orders, Rex repair, and final-host retirement passed')

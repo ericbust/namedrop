@@ -66,7 +66,7 @@ fn retirement_precedes_every_dispatch_form_and_all_cached_hook_forms() {
                 capabilities.status.code(),
                 &*String::from_utf8_lossy(&capabilities.stdout)
             ),
-            (Some(0), "{\"rex_ui\":1}\n"),
+            (Some(0), "{\"rex_ui\":1,\"hc_ui\":1}\n"),
             "{reason}: --capabilities answers a retired state's install.sh: {capabilities:?}"
         );
         for args in [

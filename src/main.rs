@@ -61,7 +61,7 @@ fn main() -> ExitCode {
     // install.sh asks it of a Herdr runtime before adopting it. A new
     // capability adds a key here. Releases before 1.12.0 exit 64 on the flag.
     if env::args_os().skip(1).eq(["--capabilities"]) {
-        println!(r#"{{"rex_ui":1}}"#);
+        println!(r#"{{"rex_ui":1,"hc_ui":1}}"#);
         return ExitCode::SUCCESS;
     }
     // install.sh asks this before its confirmation. Like the contract query,

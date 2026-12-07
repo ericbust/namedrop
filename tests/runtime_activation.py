@@ -195,6 +195,7 @@ def invoke(root, env, *, explicit=True):
 
 
 def fixture_release(root, *, number=1, state_schema=8, failure=False):
+    shutil.copytree(REPO / 'integrations/herdr-app', root / 'integrations/herdr-app', dirs_exist_ok=True)
     (root / 'bin').mkdir(exist_ok=True)
     contract = dict(json.loads((REPO / 'runtime.json').read_text()), state_schema=state_schema,
                     command_gate=0, live_migrate_from=[])
@@ -218,6 +219,25 @@ else:
 
 
 class ActivationChecks(unittest.TestCase):
+    def test_failed_herdr_activation_restores_app_source_with_runtime(self):
+        with tempfile.TemporaryDirectory(prefix='namedrop-u4-app-') as directory:
+            base = Path(directory)
+            env = environment(base)
+            root = base / 'checkout'
+            shutil.copytree(REPO / 'scripts', root / 'scripts')
+            fixture_release(root)
+            self.assertEqual(invoke(root, env).returncode, 0)
+            runtime_dir = base / 'state/runtime'
+            selected = os.readlink(runtime_dir / 'current')
+            source = runtime_dir / 'herdr-app/namedrop/main.js'
+            previous = source.read_bytes()
+            fixture_release(root, number=2, failure=True)
+            (root / 'integrations/herdr-app/mods/namedrop/main.js').write_text('new app source')
+            failed = invoke(root, env)
+            self.assertEqual(failed.returncode, 7, failed.stderr)
+            self.assertEqual(os.readlink(runtime_dir / 'current'), selected)
+            self.assertEqual(source.read_bytes(), previous)
+
     def test_explicit_state_and_owner(self):
         with tempfile.TemporaryDirectory(prefix='namedrop-u4-') as directory:
             base = Path(directory)
@@ -659,6 +679,10 @@ class ActivationChecks(unittest.TestCase):
                     self.assertEqual(result.returncode, 7 if failure else 0, result.stderr)
                     files = {}
                     for path in sorted((fixture / 'state').rglob('*')):
+                        if path.is_relative_to(fixture / 'state/runtime/herdr-app'):
+                            if source is REPO and path.is_file():
+                                self.assertEqual(path.read_bytes(), (root / 'integrations/herdr-app/mods' / path.relative_to(fixture / 'state/runtime/herdr-app')).read_bytes())
+                            continue
                         if path.is_symlink():
                             contents = os.readlink(path)
                         elif path.is_file():

@@ -737,6 +737,7 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         "scripts/setup.sh",
         "scripts/install.sh",
         "scripts/hc_install.py",
+        "scripts/runtime_adoption.py",
         "scripts/update.sh",
         "scripts/update.py",
         "scripts/run.sh",
