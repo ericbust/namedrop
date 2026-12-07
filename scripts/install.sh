@@ -49,6 +49,12 @@ SELECT
       printf '%s\n' 'No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.' >&2
       exit 69
     fi
+    if [ "$yes" = yes ]; then
+      case "$host" in
+        rex) printf '%s\n' 'Auto-detected host: Rex (beta). Use --host rex to choose it explicitly.' ;;
+        hc) printf '%s\n' 'Auto-detected host: Herdr app (beta). Use --host hc to choose it explicitly.' ;;
+      esac
+    fi
   fi
 fi
 if [ "$host" = hc ]; then

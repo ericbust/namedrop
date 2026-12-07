@@ -1,4 +1,5 @@
 /target/
+.audit/
 /bin/
 /.scratch/
 __pycache__/

@@ -39,7 +39,7 @@ impl Retirement {
             ),
             Self::Removed { host, .. } => match host {
                 RemovedHost::Rex => "Namedrop was removed from Rex. Run sh scripts/install.sh to install it again.".into(),
-                RemovedHost::Hc => "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc, then namedrop hc install --input-json '{\"confirmed\":true}' to install it again.".into(),
+                RemovedHost::Hc => "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc to install it again.".into(),
             },
         }
     }

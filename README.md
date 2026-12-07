@@ -107,7 +107,9 @@ The rest of this page describes Namedrop in either terminal. In Rex, a workspace
 
 ## Herdr app (beta)
 
-Namedrop also runs in Herdr app terminals on a local machine with herdr-core 0.1.23 or newer. Run `sh scripts/install.sh --host hc`, dock the Namedrop mod, and follow the agent hook setup report. Existing key bindings are preserved. See [Run Namedrop on Herdr app](docs/herdr-app.md) for installation, keys, the optional `notes = false` setting, and beta limits.
+Herdr app support is beta and under active development. Namedrop runs in its local terminals with herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. Run `sh scripts/install.sh --host hc` and follow the agent hook setup report. Open **Namedrop: Open panel**, click **Dock on the right**, and confirm the note, or run `namedrop hc dock`. `namedrop hc dock --undock` removes the panel added by docking. Keep the panel shown for keys and notices. Existing key bindings are preserved.
+
+Name Claude Code and Codex panes, then send `@mentions` in either direction. When an agent has finished its turn, a short safe note starts its next turn; the message itself arrives through Namedrop's hook. Doctor's `ND-HC-001` through `ND-HC-007` check the core, mod, keys, and bridge, and **ask an agent to help** sends the report to the invoking pane's agent. See [Run Namedrop on Herdr app](docs/herdr-app.md) for the code list, keys, the optional `notes = false` setting, and beta limits. Maintainers use the isolated [testbed hc lane](testbed/README.md#the-herdr-app-lane).
 
 ## Keyboard shortcuts
 
