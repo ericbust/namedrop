@@ -612,6 +612,60 @@ class ClaudeHookEvidence(unittest.TestCase):
             hc_live.delivery_turn(self.lane, self.transcript([self.body, self.body]), self.hop)
 
 
+class InstallDoctor(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(temporary.cleanup)
+        self.lane = SimpleNamespace(root=Path(temporary.name), endpoint='hc:fixture',
+            app_status=lambda: {'errors': []}, app=lambda _: {'ok': True}, pane_command=mock.Mock())
+        heartbeat = self.lane.root / 'state/namedrop/hc-bridge' / (hc_live.hashlib_sha(self.lane.endpoint) + '.json')
+        heartbeat.parent.mkdir(parents=True)
+        heartbeat.write_text('{"connected": true}')
+
+    def test_info_model_and_hc_entries_pass_and_are_printed(self):
+        self.lane.pane_command.return_value = {'data': {'issues': [
+            {'code': 'ND-MODEL-002', 'severity': 'info', 'summary': 'model information'},
+            {'code': 'ND-HC-001', 'severity': 'info', 'summary': 'reachable'}]}}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            hc_live.install_check(self.lane)
+        self.assertIn('info ND-MODEL-002: model information', output.getvalue())
+        self.assertIn('info ND-HC-001: reachable', output.getvalue())
+
+    def test_non_info_or_missing_severity_fails_for_every_code(self):
+        for code in ('ND-MODEL-002', 'ND-HC-003', 'ND-SETUP-002'):
+            for severity in ('notice', 'blocked', None):
+                with self.subTest(code=code, severity=severity):
+                    issue = {'code': code}
+                    if severity is not None:
+                        issue['severity'] = severity
+                    self.lane.pane_command.return_value = {'data': {'issues': [issue]}}
+                    with self.assertRaisesRegex(RuntimeError, code):
+                        hc_live.install_check(self.lane)
+
+    def test_run_names_agents_before_install_doctor(self):
+        named = False
+        def naming(lane):
+            nonlocal named
+            named = True
+        self.lane.pane_command.side_effect = lambda *_: {'data': {'issues': [] if named else [
+            {'code': 'ND-SETUP-002', 'severity': 'blocked'}]}}
+        marker = self.lane.root / 'marker'
+        marker.touch()
+        self.lane.profile = SimpleNamespace(marker=marker)
+        self.lane.recorder = self.lane.rpc = None
+        self.lane.state = {}
+        (self.lane.root / 'safety-before.json').write_text('{}')
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(hc_live, 'up', return_value=self.lane))
+            stack.enter_context(mock.patch.object(hc_live, 'naming_check', side_effect=naming))
+            for action in ('exchange_check', 'popups_check', 'toast_check', 'backlog_check', 'down', 'safety_check'):
+                stack.enter_context(mock.patch.object(hc_live, action))
+            stack.enter_context(mock.patch.object(testbed, 'testbed_home', return_value=self.lane.root))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.assertTrue(hc_live.run(REPO, 'hc-doctor'))
+
+
 class SafetyAttribution(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir='/tmp')
@@ -1043,16 +1097,48 @@ class RoundFiveSafety(unittest.TestCase):
                 self.assertIn({'path': str(path), 'reason': 'protected path changed'}, report['attributable'])
                 path.unlink()
 
-    def test_snapshot_deletions_truncations_and_mode_changes_fail_without_content_markers(self):
+    def test_protected_deletions_truncations_and_mode_changes_fail_without_content_markers(self):
         for operation in ('delete', 'truncate', 'chmod'):
             with self.subTest(operation=operation):
-                path = self.write('.claude/skills/fixture/SKILL.md', 'before content')
+                path = self.write('.local/state/herdr/plugins/namedrop/runtime/current/namedrop', 'before content')
                 (self.root / 'safety-before.json').write_text(json.dumps(hc_lane.snapshot()))
                 if operation == 'delete': path.unlink()
                 elif operation == 'truncate': path.write_text('')
                 else: path.chmod(0o700)
                 report = self.check(fail=True)
                 self.assertIn(str(path), [row['path'] for row in report['attributable']])
+
+    def test_unmarked_subagent_deletion_truncation_and_mode_change_are_information(self):
+        for operation in ('delete', 'truncate', 'chmod'):
+            with self.subTest(operation=operation):
+                path = self.write('.local/state/herdr/plugins/namedrop/subagents/v1/digest/lifecycle', 'personal session')
+                (self.root / 'safety-before.json').write_text(json.dumps(hc_lane.snapshot()))
+                if operation == 'delete': path.unlink()
+                elif operation == 'truncate': path.write_text('')
+                else: path.chmod(0o700)
+                report = self.check()
+                self.assertEqual(report['attributable'], [])
+                self.assertIn(str(path), report['other_changed'])
+
+    def test_deleted_path_containing_lane_root_still_fails(self):
+        path = self.write('.config/herdr/logs' + str(self.root) + '/receipt', 'neutral content')
+        (self.root / 'safety-before.json').write_text(json.dumps(hc_lane.snapshot()))
+        path.unlink()
+        self.assertIn({'path': str(path), 'reason': 'lane marker in path'}, self.check(fail=True)['attributable'])
+
+    def test_removed_content_marker_still_fails_without_saving_personal_content(self):
+        for operation in ('delete', 'truncate', 'replace'):
+            with self.subTest(operation=operation):
+                path = self.write('.config/herdr/logs/receipt', 'private fixture ' + str(self.root))
+                snapshot = hc_lane.snapshot(hc_live.safety_markers(self.lane))
+                self.assertTrue(snapshot[str(path)]['lane_marker'])
+                self.assertNotIn('private fixture', json.dumps(snapshot))
+                (self.root / 'safety-before.json').write_text(json.dumps(snapshot))
+                if operation == 'delete': path.unlink()
+                elif operation == 'truncate': path.write_text('')
+                else: path.write_text('neutral replacement')
+                self.assertIn({'path': str(path), 'reason': 'lane marker in pre-run content'},
+                              self.check(fail=True)['attributable'])
 
     def test_auth_snapshot_hashes_only_and_reports_refresh_as_information(self):
         auth = self.write('.config/agent-accounts/codex-personal/auth.json', 'fixture secret')

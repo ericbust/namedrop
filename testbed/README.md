@@ -470,9 +470,11 @@ receives Down then Enter to select "Trust all and continue". The driver parks
 and kills that terminal, restarts Codex in a new tab, and records
 `codex-trust-restart.json`. A second hook review fails instead of looping.
 
-`test` checks the loaded mod, pane Doctor and fresh bridge heartbeat, names
-both agents with `namedrop name`, and requires both registered sessions in
-`address list`. It sends the CHECKLIST `pong` and `ping` mentions both ways,
+`test` names both agents with `namedrop name` and requires both registered
+sessions in `address list`, then checks the loaded mod, pane Doctor and fresh
+bridge heartbeat. Doctor entries at severity `info` print as information; any
+other severity fails, including `ND-HC-*`. It sends the CHECKLIST `pong` and
+`ping` mentions both ways,
 checks one delivery/attempt/ack/reply, no retry, settled claims and the real
 Stop hook's final-message reply. The reverse hop must hit a `done` Claude;
 its shell-inert note must get exactly one body from the actual prompt hook.
@@ -497,8 +499,10 @@ New personal Claude trust keys naming the lane also fail. Any change under
 the default hc socket, or `~/.local/bin` fails regardless of attribution.
 The same applies to `~/.local/state/herdr/plugins/namedrop/runtime/`, Herdr's
 `plugins.json`, `~/.claude/settings.json`, `~/.codex/config.toml`, and the
-codex-personal `config.toml`. Deletion, truncation, or a mode change anywhere in
-the protected snapshot fails, apart from the informational auth-file exception.
+codex-personal `config.toml`. Deletions, truncations and mode changes in this
+always-protected set fail. Other snapshot paths require a lane marker, including
+deleted paths and files whose pre-run content carried a marker. The pre-run
+snapshot retains only a boolean for a content match, never the content.
 The snapshot also hashes files under `~/.claude/skills` and `~/.agents/skills`,
 and immediate files in `~/.claude/projects` and `~/.local/share/claude`; the latter
 two directories are shallow snapshots. Personal file contents are never saved.

@@ -96,8 +96,9 @@ def protected_paths():
     return paths
 
 
-def snapshot():
+def snapshot(markers=()):
     result = {}
+    needles = [value.encode() for value in markers]
     shallow = [REAL_HOME / name for name in ('.claude/projects', '.local/share/claude')]
     for base in protected_paths() + shallow:
         paths = [base]
@@ -122,6 +123,8 @@ def snapshot():
                 except FileNotFoundError:
                     continue  # Concurrent personal sessions can retire their own files.
                 entry['sha256'] = hashlib.sha256(content).hexdigest()
+                if any(marker in content for marker in needles):
+                    entry['lane_marker'] = True
                 if path.name == '.claude.json':
                     try:
                         entry['projects'] = sorted(json.loads(content).get('projects', {}))

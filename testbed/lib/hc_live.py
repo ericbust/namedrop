@@ -327,7 +327,7 @@ def _up(lane, found, link, profile, fresh, yes):
     lane.state.pop('notification_hops', None)
     baseline = lane.root / 'safety-before.json'
     if not baseline.exists():
-        baseline.write_text(json.dumps(hc_lane.snapshot(), indent=2))
+        baseline.write_text(json.dumps(hc_lane.snapshot(safety_markers(lane)), indent=2))
         (lane.root / 'claude-link-before.txt').write_text(hc_lane.claude_link())
     try:
         lane.setup()
@@ -389,13 +389,16 @@ def install_check(lane):
     require(lane.app('namedrop.ping').get('ok'), 'mod did not load')
     doctor = lane.pane_command(['doctor'], 'doctor-install')
     issues = doctor.get('data', {}).get('issues', [])
-    require(not [i for i in issues if i.get('code', '').startswith('ND-HC-') and i.get('severity') != 'info'],
-            f'Herdr app Doctor issues: {issues}')
+    for issue in issues:
+        if issue.get('severity') == 'info':
+            print(f'info {issue.get("code")}: {issue.get("summary", "")}', flush=True)
+    failures = [issue for issue in issues if issue.get('severity') != 'info']
+    require(not failures, f'Herdr app Doctor issues: {failures}')
     heartbeat = lane.root / 'state/namedrop/hc-bridge' / (hashlib_sha(lane.endpoint) + '.json')
     value = json.loads(heartbeat.read_text())
     age = time.time() - heartbeat.stat().st_mtime
     require(value['connected'] and age < 35, f'bridge heartbeat stale: {value}, age={age}')
-    return f'mod loaded; pane Doctor has no ND-HC issue; ND-HC-007 clean; heartbeat age {age:.1f}s'
+    return f'mod loaded; pane Doctor has no non-info issue; ND-HC-007 clean; heartbeat age {age:.1f}s'
 
 
 def hashlib_sha(value):
@@ -645,8 +648,8 @@ def safety_markers(lane):
 def attribute_changes(before, after, markers):
     """Changed paths split into attributable violations and unrelated information.
 
-    Snapshots retain hashes and trust keys, never personal file bodies or tokens.
-    Only changed files are scanned for markers; matches retain the reason alone.
+    Snapshots retain hashes, trust keys and a baseline marker flag, never bodies
+    or tokens. Changed files are scanned again; matches retain the reason alone.
     """
     always = [hc_lane.REAL_HOME / name for name in
               ('.config/herdr-app', '.local/state/herdr-core', '.config/herdr-core', '.local/bin',
@@ -673,11 +676,10 @@ def attribute_changes(before, after, markers):
             continue
         if any(path == base or path.is_relative_to(base) for base in always):
             reason = 'protected path changed'
-        elif previous and (not current or current.get('mode') != previous.get('mode')
-                           or current.get('size', 0) < previous.get('size', 0)):
-            reason = 'protected snapshot path deleted, truncated or mode changed'
         elif any(marker in name for marker in markers):
             reason = 'lane marker in path'
+        elif previous.get('lane_marker'):
+            reason = 'lane marker in pre-run content'
         else:
             projects = set(current.get('projects', [])) - set(previous.get('projects', []))
             if any(marker in project for project in projects for marker in markers):
@@ -709,7 +711,7 @@ def attribute_changes(before, after, markers):
 
 def safety_check(lane):
     before = json.loads((lane.root / 'safety-before.json').read_text())
-    after = hc_lane.snapshot()
+    after = hc_lane.snapshot(safety_markers(lane))
     changed = [path for path in sorted(set(before) | set(after)) if before.get(path) != after.get(path)]
     (lane.root / 'safety-after.json').write_text(json.dumps(after, indent=2))
     (lane.root / 'safety-changed.json').write_text(json.dumps(changed, indent=2))
@@ -789,7 +791,7 @@ def _run(link, profile, fresh=False, yes=False):
         ready = check('startup', setup)
         if not ready:
             lane = Lane(profile_named(profile), link)
-        checks = [('install', install_check), ('naming', naming_check),
+        checks = [('naming', naming_check), ('install', install_check),
                   ('claude-codex', lambda l: exchange_check(l, 'claude', 'codex', 'pong')),
                   ('codex-claude', lambda l: exchange_check(l, 'codex', 'claude', 'ping')),
                   ('popups', popups_check),
