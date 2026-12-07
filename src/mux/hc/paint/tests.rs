@@ -34,13 +34,12 @@ fn styled_and_identical_unstyled_text_remain_distinct() {
 }
 
 #[test]
-fn titles_cannot_complete_a_partial_paint() {
+fn malformed_titles_cannot_complete_a_partial_paint() {
     let bytes = b"\x18\x1b[!p\x1b]2;fake \x1b[?9001l\x07text";
-    assert!(decode(bytes).unwrap().is_none());
+    assert!(decode(bytes).is_err());
     let mut complete = bytes.to_vec();
     complete.extend(b"\x1b[?9001l");
-    let rows = decode(&complete).unwrap().unwrap();
-    assert_eq!(rows, "text\x1b[0m\n");
+    assert!(decode(&complete).is_err());
 }
 
 #[test]
@@ -175,6 +174,25 @@ fn osc_escape_before_bell_does_not_swallow_a_draft() {
             decode(&bytes[..prefix]).unwrap().is_none(),
             "prefix {prefix}"
         );
+    }
+}
+
+#[test]
+fn osc_bare_escape_cannot_swallow_a_draft() {
+    let bytes = paint("\x1b]2;t\x1b7 › my draft\r\n\r\n  GPT\x1b]7;file:///x\x1b\\");
+    let result = decode(&bytes);
+    assert!(result.is_err(), "bare OSC escape decoded as {result:?}");
+}
+
+#[test]
+fn osc_bare_escape_fails_closed_before_paint_is_complete() {
+    let prefix = b"\x18\x1b[!p\x1b]2;t\x1b";
+    assert!(decode(prefix).unwrap().is_none());
+    for next in ["7", "[", "]", "\x1b", "é"] {
+        let mut bytes = prefix.to_vec();
+        bytes.extend_from_slice(next.as_bytes());
+        let result = decode(&bytes);
+        assert!(result.is_err(), "OSC escape before {next:?}: {result:?}");
     }
 }
 
