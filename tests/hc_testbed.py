@@ -1053,34 +1053,36 @@ class ReplyNotifications(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(dir='/tmp')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.hops = [{'exchange': word, 'message_id': 'reply-' + word, 'sender': sender,
-                      'recipient': 'codex' if sender == 'claude' else 'claude',
-                      'body': word, 'recorded_at_ms': 1000 + offset, 'settled': True}
-                     for word, sender, offset in [('ping', 'claude', 0), ('pong', 'codex', 1000)]]
-        self.lane = SimpleNamespace(root=self.root, state={'notification_hops': self.hops})
+        self.reply = dict(message_id='reply-toast', body='toast', recorded_at_ms=2000,
+                          settled=True, reply_mode='return_to_source')
+        self.lane = SimpleNamespace(root=self.root, state={'typed_mention_reply': self.reply})
 
     def notices(self, rows):
         (self.root / 'reply-notifications.jsonl').write_text('\n'.join(json.dumps(dict(
-            boundary='herdr-app do', response={'ok': True}, returncode=0, **row)) for row in rows))
+            boundary='herdr-app do', response={'ok': True}, returncode=0,
+            command='namedrop.toast:{"title":"@codex replied","body":"toast"}', **row)) for row in rows))
 
     def test_unrelated_early_and_overlay_only_notices_fail(self):
-        for notice in ({'overlay': 'toast', 'observed_at': 9000},
-                       {'kind': 'notify', 'content': '@claude ping @codex pong', 'observed_at_ms': 999},
-                       {'kind': 'notify', 'content': 'unrelated startup', 'observed_at_ms': 9000}):
+        for notice in ({'overlay': 'toast', 'observed_at_ms': 9000},
+                       {'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2000},
+                       {'kind': 'notify', 'content': 'unrelated startup', 'observed_at_ms': 9000},
+                       {'kind': 'notify', 'content': '@codex replied\npong', 'observed_at_ms': 9000},
+                       {'kind': 'notify', 'content': '@claude replied\ntoast', 'observed_at_ms': 9000},
+                       {'kind': 'notify', 'content': '@codex replied-extra\ntoast', 'observed_at_ms': 9000}):
             self.notices([notice])
             with self.assertRaisesRegex(RuntimeError, 'no reply notification'):
-                hc_live.toast_check(self.lane)
+                hc_live.reply_toast_check(self.lane)
 
-    def test_each_settled_reply_requires_later_content_and_failed_exchanges_cannot_pass(self):
-        self.notices([{'kind': 'notify', 'content': '@claude replied', 'observed_at_ms': 1001}])
-        with self.assertRaisesRegex(RuntimeError, 'reply-pong'):
-            hc_live.toast_check(self.lane)
-        self.notices([{'kind': 'notify', 'content': '@claude replied', 'observed_at_ms': 1001},
-                      {'kind': 'notify', 'content': 'pong', 'observed_at_ms': 2001}])
-        self.assertIn('2 settled replies', hc_live.toast_check(self.lane))
-        self.lane.state['notification_hops'] = []
-        with self.assertRaisesRegex(RuntimeError, 'both settled'):
-            hc_live.toast_check(self.lane)
+    def test_only_a_settled_return_to_source_reply_can_pass(self):
+        self.notices([{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2001}])
+        self.assertIn('return_to_source reply', hc_live.reply_toast_check(self.lane))
+        for change in ({'reply_mode': 'agent_thread'}, {'settled': False}):
+            self.lane.state['typed_mention_reply'] = dict(self.reply, **change)
+            with self.assertRaisesRegex(RuntimeError, 'settled typed-mention return_to_source'):
+                hc_live.reply_toast_check(self.lane)
+        self.lane.state = {'notification_hops': [{'exchange': 'ping'}, {'exchange': 'pong'}]}
+        with self.assertRaisesRegex(RuntimeError, 'settled typed-mention return_to_source'):
+            hc_live.reply_toast_check(self.lane)
 
     def app_fixture(self):
         mod = self.root / 'app-home/mods/namedrop/main.js'
@@ -1122,15 +1124,15 @@ sys.exit(reply['code'])
     def test_observer_survives_shipped_mod_reload_and_records_accepted_product_effect(self):
         mod, original = self.app_fixture()
         self.app_call('namedrop.ping')
-        for title, body in [('@claude replied', 'ping'), ('@codex replied', 'pong')]:
+        for title, body in [('@claude replied', 'ping'), ('@codex replied', 'toast')]:
             mod.write_bytes(original)
             hc_live.observe_notifications(self.lane)
             notices = self.app_call('namedrop.toast:' + json.dumps({'title': title, 'body': body}))
         self.assertEqual(mod.read_bytes(), original)
-        self.assertEqual([n['content'] for n in notices], ['@claude replied\nping', '@codex replied\npong'])
+        self.assertEqual([n['content'] for n in notices], ['@claude replied\nping', '@codex replied\ntoast'])
         self.assertTrue(all(n['boundary'] == 'herdr-app do' and n['response'] == {'ok': True}
                             and n['observed_at_ms'] > 2000 for n in notices))
-        self.assertIn('2 settled replies', hc_live.toast_check(self.lane))
+        self.assertIn('return_to_source reply', hc_live.reply_toast_check(self.lane))
 
     def test_observer_preserves_refusals_and_does_not_accept_failed_or_invalid_toasts(self):
         self.app_fixture()
@@ -1164,22 +1166,189 @@ sys.exit(reply['code'])
         self.assertEqual((self.root / 'reply-notifications.jsonl').read_text(), '')
 
     def test_native_observer_rows_without_accepted_app_response_cannot_pass(self):
-        rows = [{'kind': 'notify', 'content': '@claude ping @codex pong', 'observed_at_ms': 9000}]
+        rows = [{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 9000}]
         (self.root / 'reply-notifications.jsonl').write_text(json.dumps(rows[0]) + '\n')
         with self.assertRaisesRegex(RuntimeError, 'no reply notification'):
-            hc_live.toast_check(self.lane)
+            hc_live.reply_toast_check(self.lane)
 
-    def test_missing_direction_quotes_available_notifications_and_expected_reply(self):
-        self.notices([{'kind': 'notify', 'content': '@claude replied', 'observed_at_ms': 1001}])
+    def test_missing_toast_quotes_available_notifications_and_expected_reply(self):
+        self.notices([{'kind': 'notify', 'content': '@claude replied\nping', 'observed_at_ms': 2001}])
         with self.assertRaises(RuntimeError) as raised:
-            hc_live.toast_check(self.lane)
+            hc_live.reply_toast_check(self.lane)
         detail = str(raised.exception)
-        for text in ('codex -> claude', 'reply-pong', 'pong', '@claude replied',
+        for text in ('return_to_source', 'reply-toast', 'toast', '@codex replied', '@claude replied',
                      'reply-notifications.jsonl', 'app-notification-calls.jsonl'):
             self.assertIn(text, detail)
         evidence = json.loads((self.root / 'reply-notification-matches.json').read_text())
-        self.assertEqual([row['hop']['message_id'] for row in evidence], ['reply-ping', 'reply-pong'])
-        self.assertEqual(evidence[1]['notices'], [])
+        self.assertEqual(evidence[0]['hop']['message_id'], 'reply-toast')
+        self.assertEqual(evidence[0]['notices'], [])
+
+
+class TypedMentionNotifications(unittest.TestCase):
+    notices = ReplyNotifications.notices
+
+    def setUp(self):
+        ReplyNotifications.setUp(self)
+        self.lane.endpoint = 'hc:fixture'
+        self.lane.state.update(space='sp1', terminals={'claude': 't2', 'codex': 't3'})
+        self.lane.profile = mock.Mock()
+        self.lane.pane_command = mock.Mock(return_value={'data': {'status': 'healthy', 'issues': []}})
+        self.lane.rpc = mock.Mock()
+        self.lane.rpc.ok.side_effect = self.rpc
+        self.prompt = '@codex reply with the single word toast'
+        self.input = ''
+        self.rewind = False
+        self.escape_count = 0
+        self.deliver = True
+        self.notify = True
+        self.mutation = None
+        self.sent = []
+        self.keys = []
+        self.path = self.root / 'state/namedrop/namedrop.sqlite3'
+        self.path.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            for table, columns in {
+                'collaboration_messages': 'session_socket_id, worktree_id, message_id, thread_id, thread_order, '
+                    'author_alias_snapshot, in_reply_to, body, author_kind, grammar_version, authored_source, created_at_ms',
+                'message_recipients': 'session_socket_id, worktree_id, message_id, alias_snapshot, recipient_order',
+                'mailbox_deliveries': 'session_socket_id, worktree_id, message_id, delivery_id, state',
+                'delivery_attempts': 'session_socket_id, worktree_id, delivery_id, attempt_id, retry_of_attempt_id, created_at_ms',
+                'delivery_attempt_state': 'session_socket_id, worktree_id, attempt_id, state, active, pointer_nonce',
+                'delivery_acknowledgements': 'session_socket_id, worktree_id, attempt_id',
+                'delivery_dispositions': 'session_socket_id, worktree_id, attempt_id, disposition_kind',
+                'attention_items': 'session_socket_id, worktree_id, resolved_at_ms',
+            }.items():
+                db.execute(f'CREATE TABLE {table} ({columns})')
+
+    def rpc(self, method, params):
+        self.assertNotIn('caller', params)
+        if method == 'terminal.get':
+            return {'address': params['terminal'], 'reported': True, 'status': {'state': 'done'},
+                    'cols': 120, 'rows': 40}
+        if method == 'terminal.send':
+            self.sent.append(params)
+            self.input = self.prompt
+            self.escape_count = 0
+            if self.deliver:
+                self.seed()
+            return {'started': True}
+        if method == 'terminal.keys':
+            self.keys.append(params)
+            self.escape_count += 1
+            if self.rewind:
+                self.rewind = False
+            elif self.input and self.escape_count == 2:
+                self.input = ''
+            elif not self.input and self.escape_count == 2:
+                self.rewind = True
+            return {}
+        if method == 'terminal.read':
+            return {'text': ('Restore the code and/or conversation' if self.rewind
+                             else 'old prompt @codex\n────────\n❯ ' + self.input + '\n────────\nshortcuts')}
+        self.fail(method)
+
+    def seed(self):
+        with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            for mid, author, recipient, parent, kind, grammar, body, at in (
+                    ('ask', 'claude', 'codex', None, 'human', 'mention-hook/v1', self.prompt, 1001),
+                    ('reply', 'codex', 'claude', 'ask', 'agent_session', 'mention-return/v1', 'toast', 2000)):
+                db.execute('INSERT INTO collaboration_messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                    ('hc:fixture', 'sp1', mid, 'thread', at, author, parent, body, kind, grammar, body, at))
+                scope = ('hc:fixture', 'sp1')
+                db.execute('INSERT INTO message_recipients VALUES (?,?,?,?,?)', scope + (mid, recipient, 0))
+                db.execute('INSERT INTO mailbox_deliveries VALUES (?,?,?,?,?)', scope + (mid, mid, 'settled'))
+                db.execute('INSERT INTO delivery_attempts VALUES (?,?,?,?,?,?)', scope + (mid, mid, None, at))
+                db.execute('INSERT INTO delivery_attempt_state VALUES (?,?,?,?,?,?)', scope + (mid, 'settled', 0, mid))
+                db.execute('INSERT INTO delivery_acknowledgements VALUES (?,?,?)', scope + (mid,))
+                db.execute('INSERT INTO delivery_dispositions VALUES (?,?,?,?)',
+                    scope + (mid, 'reply' if mid == 'ask' else 'no_reply'))
+            if self.mutation:
+                db.execute(self.mutation)
+        if self.notify:
+            self.notices([{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2001}])
+
+    def run_check(self, on_sleep=None):
+        import itertools
+        with mock.patch.object(hc_live.livetest, 'now_ms', return_value=1000), \
+             mock.patch.object(hc_live.time, 'monotonic', side_effect=itertools.count()), \
+             mock.patch.object(hc_live.time, 'sleep', side_effect=on_sleep):
+            return hc_live.toast_check(self.lane)
+
+    def test_person_prompt_stored_once_toasts_and_clears_input_with_empty_backlog(self):
+        self.assertIn('one request/reply, 0 retries after 45s', self.run_check())
+        self.assertEqual(self.sent, [{'terminal': 't2', 'text': self.prompt}])
+        self.assertEqual(self.lane.state['typed_mention_reply']['reply_mode'], 'return_to_source')
+        self.assertEqual(hc_live.store(self.lane).backlog(), livetest.Backlog(0, 0, 0))
+        self.assertIn('awaiting=0; attention=0; active=0', hc_live.backlog_check(self.lane))
+        self.assertEqual(self.input, '')
+        self.assertFalse(self.rewind)
+        self.assertEqual(len(self.keys), 2)
+
+    def test_missing_return_to_source_toast_fails_with_receipts_and_cleans_input(self):
+        self.notify = False
+        with self.assertRaisesRegex(RuntimeError, 'after stored reply reply.*accepted toast evidence'):
+            self.run_check()
+        self.assertEqual(self.input, '')
+        self.assertTrue((self.root / 'typed-mention.json').exists())
+        self.assertTrue((self.root / 'reply-notification-matches.json').exists())
+
+    def test_unsent_mention_fails_and_cleans_input(self):
+        self.deliver = False
+        with self.assertRaisesRegex(RuntimeError, 'did not settle'):
+            self.run_check()
+        self.assertEqual(self.input, '')
+
+    def test_reply_and_toast_can_arrive_after_the_send_returns(self):
+        self.deliver = False
+        seeded = False
+        def deliver(_seconds):
+            nonlocal seeded
+            if not seeded:
+                self.seed()
+                seeded = True
+        self.assertIn('return_to_source reply', self.run_check(deliver))
+
+    def test_toast_can_arrive_after_settlement(self):
+        self.notify = False
+        def notify(_seconds):
+            self.notices([{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2001}])
+        self.assertIn('return_to_source reply', self.run_check(notify))
+
+    def test_late_duplicate_during_watch_fails_and_cleans_input(self):
+        def duplicate(_seconds):
+            with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+                db.execute("INSERT INTO collaboration_messages SELECT * FROM collaboration_messages WHERE message_id='ask'")
+        with self.assertRaisesRegex(RuntimeError, 'duplicate messages'):
+            self.run_check(duplicate)
+        self.assertEqual(self.input, '')
+
+    def test_wrong_mode_duplicate_messages_attempts_and_reply_body_fail(self):
+        mutations = (
+            "UPDATE collaboration_messages SET grammar_version='delegated/v1' WHERE message_id='ask'",
+            "UPDATE collaboration_messages SET author_kind='agent_session' WHERE message_id='ask'",
+            "UPDATE collaboration_messages SET grammar_version='mention/v1' WHERE message_id='reply'",
+            "UPDATE collaboration_messages SET body='pong' WHERE message_id='reply'",
+            "INSERT INTO collaboration_messages SELECT * FROM collaboration_messages WHERE message_id='ask'",
+            "INSERT INTO mailbox_deliveries SELECT * FROM mailbox_deliveries WHERE message_id='ask'",
+            "INSERT INTO delivery_attempts SELECT * FROM delivery_attempts WHERE attempt_id='ask'",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                self.mutation = mutation
+                with self.assertRaises(RuntimeError):
+                    self.run_check()
+                self.assertEqual(self.input, '')
+                with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+                    for table, in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                        db.execute(f'DELETE FROM {table}')
+
+    def test_input_cleanup_dismisses_rewind_and_rejects_leftover_input(self):
+        hc_live.clear_claude_input(self.lane)
+        self.assertEqual(len(self.keys), 3)
+        self.assertFalse(self.rewind)
+        self.lane.rpc.ok.side_effect = lambda method, params: {'text': '❯ @codex leftover\n────────'}
+        with self.assertRaisesRegex(RuntimeError, 'input is not empty'):
+            hc_live.clear_claude_input(self.lane)
 
 
 class RoundFiveHookEvidence(unittest.TestCase):

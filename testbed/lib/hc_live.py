@@ -343,6 +343,7 @@ def _up(lane, found, link, profile, fresh, yes):
     (lane.root / 'reply-notifications.jsonl').write_text('')
     (lane.root / 'app-notification-calls.jsonl').write_text('')
     lane.state.pop('notification_hops', None)
+    lane.state.pop('typed_mention_reply', None)
     try:
         lane.setup()
         observe_notifications(lane)
@@ -632,38 +633,23 @@ def exchange_check(lane, sender, target, word):
     while time.monotonic() < deadline:
         require(database.exchange(sender, since) == latest, 'message or retry appeared after settlement')
         time.sleep(.5)
-    rows = database._rows('SELECT created_at_ms FROM collaboration_messages WHERE session_socket_id = ? '
-                          'AND worktree_id = ? AND message_id = ?',
-                          (lane.endpoint, lane.state['space'], reply.message_id))
-    require(len(rows) == 1, 'reply creation time unavailable')
-    lane.state.setdefault('notification_hops', []).append({
-        'exchange': word, 'message_id': reply.message_id, 'sender': reply.author, 'recipient': sender,
-        'body': reply.body, 'recorded_at_ms': rows[0][0], 'settled': True})
-    lane.profile.save()
     return f'{sender} -> {target}: {word}; request/reply once, settled, 0 retries; real Stop/final-message claims verified'
 
 
-def toast_check(lane):
+def reply_toast_check(lane):
     path = lane.root / 'reply-notifications.jsonl'
     notices = list(livetest.json_lines(path.read_text().splitlines())) if path.exists() else []
-    hops = lane.state.get('notification_hops', [])
-    require({hop['exchange'] for hop in hops} == {'ping', 'pong'} and len(hops) == 2,
-            'notifications require both settled reply exchanges')
-    matches, failures = [], []
-    for hop in hops:
-        matched = [notice for notice in notices if notice.get('kind') == 'notify'
-                   and notice.get('boundary') == 'herdr-app do'
-                   and notice.get('returncode') == 0 and notice.get('response') == {'ok': True}
-                   and notice.get('observed_at_ms', 0) > hop['recorded_at_ms']
-                   and (re.search(r'@' + re.escape(hop['sender']) + r'(?![A-Za-z0-9_.-])', notice.get('content', ''))
-                        or (hop['body'] and hop['body'] in notice.get('content', '')))]
-        matches.append({'hop': hop, 'notices': matched})
-        if not hop['settled'] or not matched:
-            failures.append(f"{hop['sender']} -> {hop['recipient']} ({hop['exchange']}): "
-                            f"no reply notification after stored reply {hop['message_id']}; "
-                            f"expected @{hop['sender']} or body {json.dumps(hop['body'])} "
-                            f"after {hop['recorded_at_ms']} ms")
-    (lane.root / 'reply-notification-matches.json').write_text(json.dumps(matches, indent=2))
+    hop = lane.state.get('typed_mention_reply')
+    require(hop and hop['reply_mode'] == 'return_to_source' and hop['settled'],
+            'notifications require a settled typed-mention return_to_source reply')
+    matched = [notice for notice in notices if notice.get('kind') == 'notify'
+               and notice.get('boundary') == 'herdr-app do'
+               and notice.get('returncode') == 0 and notice.get('response') == {'ok': True}
+               and notice.get('observed_at_ms', 0) > hop['recorded_at_ms']
+               and notice.get('command', '').startswith('namedrop.toast:')
+               and notice.get('content') == f"@codex replied\n{hop['body']}"]
+    (lane.root / 'reply-notification-matches.json').write_text(json.dumps(
+        [{'hop': hop, 'notices': matched}], indent=2))
     evidence = [{'observed_at_ms': n.get('observed_at_ms'), 'content': n.get('content')}
                 for n in notices]
     calls = lane.root / 'app-notification-calls.jsonl'
@@ -675,10 +661,113 @@ def toast_check(lane):
               and call.get('returncode') == 0 and call.get('response') == {'ok': True}]
     observer = (f'accepted ping evidence {json.dumps(health)}' if health
                 else 'observer has no accepted ping receipt; lane observation is unverified')
-    require(not failures, '; '.join(failures) + f'; accepted toast evidence {json.dumps(evidence)}; '
+    require(matched, f"codex -> person in Claude (return_to_source): no reply notification after stored reply "
+            f"{hop['message_id']}; expected title @codex replied and body {json.dumps(hop['body'])} "
+            f"after {hop['recorded_at_ms']} ms; accepted toast evidence {json.dumps(evidence)}; "
             f'refused toast evidence {json.dumps(refused)}; {observer}; receipts {path}; app calls {calls}; '
             f"observer {lane.root / 'notification-observer.json'}")
-    return f'{len(matches)} settled replies have matching accepted app toast requests after recording; {path.name}'
+    return f'typed mention return_to_source reply has matching accepted app toast after recording; {path.name}'
+
+
+def typed_mention_snapshot(lane, since):
+    database = store(lane)
+    exchange = database.exchange('claude', since)
+    rows = database._rows('SELECT message_id, author_kind, grammar_version, authored_source, created_at_ms '
+                          'FROM collaboration_messages WHERE session_socket_id = ? AND worktree_id = ? '
+                          'AND created_at_ms >= ? ORDER BY created_at_ms, thread_order',
+                          (lane.endpoint, lane.state['space'], since))
+    return {'root_count': exchange.root_count, 'hops': [h._asdict() for h in exchange.hops],
+            'messages': [dict(zip(('message_id', 'author_kind', 'grammar_version', 'source', 'at_ms'), row))
+                         for row in rows]}
+
+
+def clear_claude_input(lane):
+    address = lane.state['terminals']['claude']
+    for _ in range(2):
+        lane.rpc.ok('terminal.keys', {'terminal': address, 'keys': ['esc']})
+    time.sleep(1)
+    text = screen(lane, address)
+    if 'Restore the code and/or conversation' in text:
+        lane.rpc.ok('terminal.keys', {'terminal': address, 'keys': ['esc']})
+        time.sleep(1)
+    text = screen(lane, address)
+    (lane.root / 'typed-mention-input.txt').write_text(text)
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith('❯')]
+    require(starts, 'Claude composer not visible after typed mention; see typed-mention-input.txt')
+    composer = [lines[starts[-1]][1:]]
+    for line in lines[starts[-1] + 1:]:
+        if line.startswith('─'):
+            break
+        composer.append(line)
+    require(not ''.join(composer).strip(),
+            'Claude input is not empty after typed mention; see typed-mention-input.txt')
+
+
+def toast_check(lane):
+    prompt = '@codex reply with the single word toast'
+    lane.state.pop('typed_mention_reply', None)
+    wait(lambda: [status(lane, a) for a in ('claude', 'codex')],
+         lambda states: all(s in ('idle', 'done') for s in states), 90)
+    since = livetest.now_ms()
+    evidence = lane.root / 'typed-mention.json'
+
+    def snapshot():
+        latest = typed_mention_snapshot(lane, since)
+        evidence.write_text(json.dumps(latest, indent=2))
+        require(latest['root_count'] <= 1 and len(latest['messages']) <= 2,
+                f'typed mention produced duplicate messages: {latest}; {evidence}')
+        return latest
+
+    try:
+        send(lane, 'claude', prompt)
+        deadline = time.monotonic() + 300
+        while True:
+            latest = snapshot()
+            hops = latest['hops']
+            if len(hops) == 2 and all(h['state'] == 'settled' and h['active'] == 0 for h in hops):
+                break
+            require(time.monotonic() < deadline, f'typed mention did not settle: {latest}; {evidence}')
+            for agent in ('claude', 'codex'):
+                require(status(lane, agent) != 'blocked', f'{agent} blocked during typed mention; {evidence}')
+            time.sleep(.5)
+        request, reply = hops
+        messages = {row['message_id']: row for row in latest['messages']}
+        # mention-hook selects ReturnToSource; its returned answer is stored as mention-return.
+        require(latest['root_count'] == 1 and len(messages) == 2
+                and messages[request['message_id']]['author_kind'] == 'human'
+                and messages[request['message_id']]['grammar_version'] == 'mention-hook/v1'
+                and messages[request['message_id']]['source'] == prompt
+                and messages[reply['message_id']]['author_kind'] == 'agent_session'
+                and messages[reply['message_id']]['grammar_version'] == 'mention-return/v1',
+                f'typed mention lacks human return_to_source provenance: {latest}; {evidence}')
+        for hop, author, recipient, parent, disposition in (
+                (request, 'claude', 'codex', None, 'reply'),
+                (reply, 'codex', 'claude', request['message_id'], 'no_reply')):
+            require((hop['author'], hop['recipient'], hop['in_reply_to'], hop['deliveries'],
+                     hop['attempts'], hop['acks'], hop['retries'], hop['disposition'])
+                    == (author, recipient, parent, 1, 1, 1, 0, disposition),
+                    f'typed mention must be sent and replied to once: {latest}; {evidence}')
+        require(reply['body'].strip() == 'toast', f'typed mention reply is not toast: {latest}; {evidence}')
+        lane.state['typed_mention_reply'] = dict(message_id=reply['message_id'], body='toast',
+            recorded_at_ms=messages[reply['message_id']]['at_ms'], reply_mode='return_to_source', settled=True)
+        lane.profile.save()
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                result = reply_toast_check(lane)
+                break
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.5)
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            require(snapshot() == latest, f'message or retry appeared after typed mention settlement; {evidence}')
+            time.sleep(.5)
+        return result + '; one request/reply, 0 retries after 45s'
+    finally:
+        clear_claude_input(lane)
 
 
 def popups_check(lane):
@@ -880,7 +969,7 @@ def _run(link, profile, fresh=False, yes=False):
                   ('notifications', toast_check), ('backlog', backlog_check)]
         named = False
         for name, action in checks:
-            needs_names = name in ('claude-codex', 'codex-claude', 'backlog')
+            needs_names = name in ('claude-codex', 'codex-claude', 'notifications', 'backlog')
             if ready and not interrupted and (not needs_names or named):
                 passed = check(name, lambda action=action: action(lane))
                 if name == 'naming':
