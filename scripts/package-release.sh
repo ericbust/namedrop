@@ -66,7 +66,7 @@ mkdir -p "$package/bin" "$package/scripts" "$package/docs"
 cp "$binary" "$package/bin/namedrop"
 cp "$namedrop_root/README.md" "$namedrop_root/CHANGELOG.md" "$namedrop_root/CONTRIBUTING.md" "$namedrop_root/LICENSE" "$package/"
 cp "$namedrop_root/scripts/setup.sh" "$package/scripts/"
-cp "$namedrop_root/scripts/install.sh" "$namedrop_root/scripts/hc_install.py" "$package/scripts/"
+cp "$namedrop_root/scripts/install.sh" "$namedrop_root/scripts/hc_install.py" "$namedrop_root/scripts/runtime_adoption.py" "$package/scripts/"
 cp "$namedrop_root/scripts/update.sh" "$namedrop_root/scripts/update.py" "$package/scripts/"
 cp "$namedrop_root/scripts/run.sh" "$namedrop_root/scripts/runtime.py" "$namedrop_root/scripts/runtime_install.py" "$package/scripts/"
 cp "$namedrop_root/scripts/check-linux-prerequisites.sh" "$package/scripts/"
@@ -90,7 +90,7 @@ awk -v platform="$platform" '
 ' "$namedrop_root/herdr-plugin.toml" > "$package/herdr-plugin.toml"
 (
   cd "$package"
-  sha256 bin/namedrop herdr-plugin.toml runtime.json README.md CHANGELOG.md CONTRIBUTING.md LICENSE scripts/setup.sh scripts/install.sh scripts/hc_install.py scripts/update.sh scripts/update.py scripts/run.sh scripts/runtime.py scripts/runtime_install.py scripts/check-linux-prerequisites.sh docs/*.md > SHA256SUMS
+  sha256 bin/namedrop herdr-plugin.toml runtime.json README.md CHANGELOG.md CONTRIBUTING.md LICENSE scripts/setup.sh scripts/install.sh scripts/hc_install.py scripts/runtime_adoption.py scripts/update.sh scripts/update.py scripts/run.sh scripts/runtime.py scripts/runtime_install.py scripts/check-linux-prerequisites.sh docs/*.md > SHA256SUMS
   if [ -d integrations/herdr-app/mods/namedrop ]; then
     sha256 integrations/herdr-app/mods/namedrop/* >> SHA256SUMS
   fi

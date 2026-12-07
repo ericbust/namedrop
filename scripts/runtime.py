@@ -1105,10 +1105,11 @@ def mod_snapshot(path):
 def activate(root, args, *, verify='activate'):
     state = Path(os.environ['HERDR_PLUGIN_STATE_DIR'])
     require(state.is_absolute() and state.is_dir(), ('Installation' if verify == 'install' else 'Activation') + ' needs an absolute, existing state directory.')
+    from runtime_install import Install, HcInstall, installed_hosts
     installation = None
     install_host = None
+    repair_hosts = set(installed_hosts(state)) & {'hc'}
     if verify == 'install':
-        from runtime_install import Install, HcInstall, installed_hosts
         app_install = args[:2] == ['--host', 'hc']
         install_host = 'hc' if app_install else 'rex'
         if app_install:
@@ -1184,8 +1185,18 @@ def activate(root, args, *, verify='activate'):
         else:
             switch(runtime, target)
         payload = None
+        mod_backup = None
+        mod_postimage = None
+        staged_mod = runtime / 'herdr-app/namedrop'
         def restore_install():
             restore(runtime, previous, incoming)
+            if mod_backup is not None and previous is not None and current(runtime) == previous:
+                with lock(runtime, 'packages.lock'):
+                    if mod_snapshot(staged_mod) == mod_postimage:
+                        if staged_mod.exists():
+                            shutil.rmtree(staged_mod)
+                        if mod_backup.exists():
+                            shutil.copytree(mod_backup, staged_mod, symlinks=True)
         def record_source():
             if installation and current(runtime) == target:
                 with lock(runtime, 'packages.lock'):
@@ -1193,8 +1204,34 @@ def activate(root, args, *, verify='activate'):
         try:
             with lock(runtime, 'packages.lock'):
                 write_owned(runtime / 'owner', 'standalone\n' if installation else 'herdr\n', 0o600)
-                if installation and install_host == 'hc':
-                    HcInstall(root, state, built_executable(root)).prepare_mod()
+                if not installation or install_host == 'hc':
+                    try:
+                        if not installation:
+                            temporary = window.enter_context(tempfile.TemporaryDirectory(prefix='.app-source-', dir=runtime))
+                            mod_backup = Path(temporary) / 'mod'
+                            require(not staged_mod.parent.is_symlink() and not staged_mod.is_symlink(),
+                                    f'Unexpected mod directory: {staged_mod}')
+                            if staged_mod.exists():
+                                shutil.copytree(staged_mod, mod_backup, symlinks=True)
+                        try:
+                            HcInstall(root, state, built_executable(root)).prepare_mod()
+                        finally:
+                            mod_postimage = mod_snapshot(staged_mod)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        if installation:
+                            raise
+                        try:
+                            if mod_backup is not None and mod_postimage is not None:
+                                if mod_snapshot(staged_mod) == mod_postimage:
+                                    shutil.rmtree(staged_mod)
+                                    if mod_backup.exists():
+                                        shutil.copytree(mod_backup, staged_mod, symlinks=True)
+                        except (OSError, RuntimeError) as rollback:
+                            print(f'Warning: Herdr app source could not be restored: {rollback}', file=sys.stderr)
+                        mod_backup = mod_postimage = None
+                        print(f'Warning: Herdr app source could not be staged: {error} '
+                              'Herdr activation will continue. Update and activate Namedrop before installing it in the Herdr app.',
+                              file=sys.stderr)
             result = subprocess.run([str(launcher), *args], capture_output=True, text=True)
             if result.returncode == 0:
                 payload = json.loads(result.stdout)
@@ -1227,7 +1264,7 @@ def activate(root, args, *, verify='activate'):
                     return value
                 payload, result.returncode = activate_codex_plugin(payload, refresh)
                 data = payload['data']
-                if installation and result.returncode == 0:
+                if result.returncode == 0:
                     for host in sorted(repair_hosts - {install_host}):
                         policy = (HcInstall if host == 'hc' else Install)(root, state, built_executable(root))
                         command = [str(launcher), '--plugin-state', str(state), '--json',
@@ -1243,7 +1280,12 @@ def activate(root, args, *, verify='activate'):
                                     module = Path(record['module'])
                                     require(module.is_absolute() and module.parts[-2:] == ('mods', 'namedrop'),
                                             'Invalid recorded Herdr app mod path.')
-                                    environment['HERDR_APP_HOME'] = str(module.parent.parent)
+                                    app_home = module.parent.parent
+                                    if not app_home.exists():
+                                        print(f'Warning: Herdr app home {app_home} is gone; run sh scripts/install.sh --host hc again. '
+                                              'If you moved it, set HERDR_APP_HOME to its new path before reinstalling.', file=sys.stderr)
+                                        continue
+                                    environment['HERDR_APP_HOME'] = str(app_home)
                                 postimage = None
                                 prepared = False
                                 try:
@@ -1280,7 +1322,10 @@ def activate(root, args, *, verify='activate'):
                             name = 'Herdr app' if host == 'hc' else 'Rex'
                             print(f'Warning: {name} repair did not complete: {error} '
                                   f'Run sh scripts/install.sh --host {host} to repair it. '
-                                  'The requested installation and new runtime remain installed.', file=sys.stderr)
+                                  + ('Namedrop stays installed for ' + ('the Herdr app' if install_host == 'hc' else 'Rex')
+                                     + '; the updated runtime and agent packages stay installed.' if installation else
+                                     'Herdr activation succeeded; the updated Namedrop runtime and agent packages stay installed.'),
+                                  file=sys.stderr)
                 migration = json.loads((runtime/'legacy-sessions.json').read_text())
                 if result.returncode == 0 and (not migration['packages_ready'] or not migration['codex_ready']):
                     # Freeze Codex's cutoff only after its enabled host cache is

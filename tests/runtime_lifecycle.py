@@ -289,6 +289,7 @@ def main():
         def release(name, *, failure=False, epoch=1, activated=True, schema=5, codex_ready=True, path='bin/namedrop'):
             root = base / name
             (root / path).parent.mkdir(parents=True)
+            shutil.copytree(REPO / 'integrations/herdr-app', root / 'integrations/herdr-app')
             value = dict(declared, live_upgrade_epoch=epoch, state_schema=schema)
             value['live_migrate_from'] = [n for n in value.get('live_migrate_from', []) if n < schema]
             (root / 'runtime.json').write_text(json.dumps(value))

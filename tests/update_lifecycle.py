@@ -145,7 +145,7 @@ def case(mode, answer=b'yes\n', ref='main', subdir=None, interactive=True, choic
         new = base/'new root'/(subdir or '')
         for root in (old, new):
             (root/'scripts').mkdir(parents=True)
-            for name in ('update.sh', 'update.py', 'setup.sh', 'run.sh', 'runtime.py'):
+            for name in ('update.sh', 'update.py', 'setup.sh', 'run.sh', 'runtime.py', 'runtime_install.py'):
                 shutil.copyfile(REPO/'scripts'/name, root/'scripts'/name)
         (base/'bin').mkdir()
         host = base/'bin/herdr'

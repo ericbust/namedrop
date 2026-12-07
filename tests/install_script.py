@@ -61,7 +61,7 @@ if args == ['--version']:
 elif args == ['--runtime-info']:
     print({contract!r})
 elif args == ['--capabilities']:
-    print('{{"rex_ui":1}}')
+    print('{{"rex_ui":1,"hc_ui":1}}')
 elif args == ['--install-preview']:
     if mode == 'no-server':
         print('Namedrop found no running Rex server: could not reach Rex. Start Rex, or set REX_SERVER to its '
@@ -617,7 +617,7 @@ class Installer(unittest.TestCase):
                     self.assertEqual(result.stderr,
                         'Warning: Rex repair did not complete: Start Rex to repair its installation. '
                         'Run sh scripts/install.sh --host rex to repair it. '
-                        'The requested installation and new runtime remain installed.\n')
+                        'Namedrop stays installed for the Herdr app; the updated runtime and agent packages stay installed.\n')
                 self.assertNotEqual((state / 'runtime/current').readlink(), old_revision)
                 self.assertEqual(secondary_record.read_bytes(), before_record)
                 self.assertEqual(self.snapshot(secondary_home), before_files)
@@ -733,6 +733,62 @@ class Installer(unittest.TestCase):
         installs = [call for call in self.calls() if 'install' in call]
         self.assertEqual(installs, [[str(state / 'runtime/namedrop'), '--plugin-state', str(state),
                                     '--json', 'install', '--input-json', '{"confirmed":true}']])
+
+    def test_app_adopts_herdr_source_without_publishing_or_changing_rex(self):
+        state = self.record('herdr')
+        self.env['NAMEDROP_STATE_DIR'] = str(self.root / 'unused-state')
+        source = state / 'runtime/herdr-app/namedrop'
+        shutil.copytree(self.checkout / 'integrations/herdr-app/mods/namedrop', source)
+        (source / 'main.js').write_text('Herdr owns this source')
+        before = self.snapshot(state)
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        (self.tools / 'rex').unlink()
+        package = self.archive()
+        for args in (('--host', 'hc'), ('--herdr-app',), ()):
+            with self.subTest(args=args):
+                self.assertIn('This archive publishes no runtime.', self.ok(self.run_install('--yes', *args, package=package)))
+                self.assertEqual(self.snapshot(state), before)
+                self.assertEqual((self.home / '.config/herdr-app/mods/namedrop/main.js').read_text(),
+                                 'Herdr owns this source')
+                record = json.loads((self.home / '.config/namedrop/hc.json').read_text())
+                self.assertEqual(record['state'], str(state))
+                self.assertEqual(record['launcher'], str(state / 'runtime/namedrop'))
+                self.assertFalse((self.home / '.local/state/namedrop').exists())
+                self.assertFalse((self.root / 'unused-state').exists())
+
+    def test_app_refuses_old_or_unlisted_herdr_without_writes(self):
+        state = self.record('herdr')
+        launcher = state / 'runtime/namedrop'
+        capable = launcher.read_text()
+        source = state / 'runtime/herdr-app/namedrop'
+        for scenario in ('old-binary', 'old-capability', 'missing-source', 'unlisted'):
+            with self.subTest(scenario=scenario):
+                launcher.write_text(OLD_LAUNCHER if scenario == 'old-binary' else
+                                    capable.replace('"hc_ui":1', '"hc_ui":0') if scenario == 'old-capability' else capable)
+                if source.exists():
+                    shutil.rmtree(source)
+                if scenario != 'missing-source':
+                    shutil.copytree(self.checkout / 'integrations/herdr-app/mods/namedrop', source)
+                if scenario == 'unlisted':
+                    (self.home / '.config/herdr/plugins.json').write_text('[]')
+                before = self.snapshot(self.root)
+                result = self.run_install('--yes', '--host', 'hc')
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('does not name Namedrop' if scenario == 'unlisted' else
+                              'Update Namedrop in Herdr and run Activate Namedrop first', result.stderr)
+                self.unchanged(before)
+
+    def test_app_without_record_requires_herdr_activation(self):
+        state = self.record('herdr', state=self.home / '.local/state/herdr/plugins/namedrop')
+        source = state / 'runtime/herdr-app/namedrop'
+        shutil.copytree(self.checkout / 'integrations/herdr-app/mods/namedrop', source)
+        (self.home / '.config/namedrop/state-directory').unlink()
+        before = self.snapshot(self.root)
+        result = self.run_install('--yes', '--host', 'hc')
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('Namedrop is already installed in Herdr', result.stderr)
+        self.assertIn('Run Activate Namedrop in Herdr first', result.stderr)
+        self.unchanged(before)
 
     def test_report_is_validated_and_manual_config_is_printed(self):
         self.record('herdr')

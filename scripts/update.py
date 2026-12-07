@@ -330,7 +330,7 @@ def rex_server_check(endpoint):
     return None
 
 
-def rex_session_panes(*, all_endpoints=False, check_endpoint=None):
+def rex_session_panes(*, all_endpoints=False, check_endpoint=None, endpoint_prefix='rex:'):
     """The Rex-bound agent sessions in the store, which Herdr's survey cannot
     see; the stopped Rex servers whose sessions were left out; and the Rex
     servers that could not be checked, with why, whose sessions are counted.
@@ -360,9 +360,9 @@ def rex_session_panes(*, all_endpoints=False, check_endpoint=None):
                 FROM pane_bindings b JOIN pane_addresses a
                 USING (session_socket_id, worktree_id, address_id)
                 WHERE b.active=1 AND a.retired=0
-                    {'' if all_endpoints else "AND b.session_socket_id LIKE 'rex:%'"})
+                    AND b.session_socket_id LIKE ?)
             WHERE session != ''
-            ORDER BY endpoint, space, pane""").fetchall()
+            ORDER BY endpoint, space, pane""", ('%' if all_endpoints else endpoint_prefix + '%',)).fetchall()
     probe = check_endpoint or rex_server_check
     checked = {endpoint: probe(endpoint) for endpoint in sorted({row[0] for row in rows})}
     # Herdr's names for the agent kinds the integration registers.
@@ -381,8 +381,16 @@ def preflight(live=False):
                 and p.get("workspace_id") == os.environ["HERDR_WORKSPACE_ID"]
                 and p['_socket'] == current_socket for p in panes),
             "The source pane/workspace is not present on this server.")
+    from runtime_install import HcInstall, installed_hosts
     rex_panes, stopped, unchecked = rex_session_panes()
     panes.extend(rex_panes)
+    if 'hc' in installed_hosts(Path(os.environ['HERDR_PLUGIN_STATE_DIR'])):
+        hc_panes, hc_stopped, hc_unchecked = rex_session_panes(
+            endpoint_prefix='hc:', check_endpoint=HcInstall.socket_check)
+        panes.extend(hc_panes)
+        stopped.extend(hc_stopped)
+        unchecked.extend(hc_unchecked)
+        unverified.extend(endpoint for endpoint, _ in hc_unchecked if endpoint not in unverified)
     return preflight_panes(panes, unverified, stopped, unchecked, live)
 
 
@@ -424,7 +432,7 @@ def labels(panes):
     # Labels are cosmetic; unavailable metadata must not hide an open session.
     labels = {}
     sockets = {os.environ['HERDR_SOCKET_PATH']} | {
-        p['_socket'] for p in panes if not p['_socket'].startswith('rex:')}
+        p['_socket'] for p in panes if not p['_socket'].startswith(('rex:', 'hc:'))}
     for kind, plural in (("workspace", "workspaces"), ("tab", "tabs")):
         labels[kind] = {}
         for socket in sorted(sockets):
@@ -452,17 +460,19 @@ def show_agents(panes, metadata):
                 f" → tab {tab.get('number') or pane.get('tab_id', '?')} {tab.get('label', '')}"
                 f" → {name} ({agent}, {pane.get('agent_status') or 'unknown'}; {pane['pane_id']})")
         if pane['_socket'] != os.environ['HERDR_SOCKET_PATH']:
-            host = 'Rex' if pane['_socket'].startswith('rex:') else 'Herdr'
+            host = ('Herdr app' if pane['_socket'].startswith('hc:') else
+                    'Rex' if pane['_socket'].startswith('rex:') else 'Herdr')
             line += f" [{host}: {pane['_socket']}]"
         # Do not let terminal titles inject control sequences into the prompt.
         print(safe(line))
 
 
 def rex_notices(state):
-    """What the preflight did with each Rex server that accepted no connection."""
-    return ([f"Not counted: the Rex server at {safe(server)} is not running, so its sessions have ended."
+    def host(server):
+        return 'Herdr app' if server.startswith('hc:') else 'Rex'
+    return ([f"Not counted: the {host(server)} server at {safe(server)} is not running, so its sessions have ended."
              for server in state['stopped_rex_servers']] +
-            [f"Counted: could not check the Rex server at {safe(server)} ({safe(why)}), so its sessions count as open."
+            [f"Counted: could not check the {host(server)} server at {safe(server)} ({safe(why)}), so its sessions count as open."
              for server, why in state['unchecked_rex_servers']])
 
 
@@ -518,7 +528,8 @@ def confirm_when_ready(before, live=False):
                     print(f"  - {safe(workspace)} / @{safe(recipient)}: {safe(title)} ({status})")
                 print("  Held or uncertain handoffs need review in handoff status/inbox.")
             for server in state['other_servers']:
-                print("  Could not check another Herdr session: " + safe(server))
+                if not server.startswith('hc:'):
+                    print("  Could not check another Herdr session: " + safe(server))
             for notice in rex_notices(state):
                 print("  " + notice)
             if live:

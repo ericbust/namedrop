@@ -586,11 +586,7 @@ fn prepare_integration_package(
     let package = integration_package(runtime);
     let kind = crate::installed_runtime::packages::prose_kind(root, state_directory)
         .unwrap_or(MuxKind::Herdr);
-    let hosts = if crate::installed_runtime::standalone(state_directory).unwrap_or(false) {
-        crate::installed_runtime::packages::hosts(root, state_directory)
-    } else {
-        crate::installed_runtime::packages::Hosts::default()
-    };
+    let hosts = crate::installed_runtime::packages::hosts(root, state_directory);
     let instructions = installed_instructions(
         package.instructions,
         runtime,
@@ -881,13 +877,31 @@ fn installed_instructions(
     kind: MuxKind,
     hosts: crate::installed_runtime::packages::Hosts,
 ) -> Result<String, String> {
-    let instructions = if hosts.rex && hosts.hc {
+    let herdr_owned = match kind {
+        MuxKind::Herdr => true,
+        MuxKind::Rex | MuxKind::Hc => false,
+    };
+    let instructions = if herdr_owned && hosts.hc {
+        let description = if hosts.rex {
+            "agents or terminals in Herdr, Rex or the Herdr app"
+        } else {
+            "agents or terminals in Herdr or the Herdr app"
+        };
+        format!("{}{}", instructions, crate::integration::hc_skill_notes())
+            .replace("agents or terminals in Herdr", description)
+    } else if hosts.rex && hosts.hc {
         let description = "agents or terminals in Rex or the Herdr app";
         format!("{}{}", instructions, crate::integration::hc_skill_notes())
             .replace("agents or terminals in Herdr", description)
     } else {
         match kind {
-            MuxKind::Herdr | MuxKind::Rex => instructions.to_owned(),
+            MuxKind::Herdr | MuxKind::Rex => {
+                if hosts.hc {
+                    format!("{}{}", instructions, crate::integration::hc_skill_notes())
+                } else {
+                    instructions.to_owned()
+                }
+            }
             MuxKind::Hc => format!("{}{}", instructions, crate::integration::hc_skill_notes()),
         }
     };
@@ -941,7 +955,13 @@ fn installed_instructions(
     let body = format!(
         "{body}\n## Invocation\n\n{invocation} Keep operation tokens and flags as shown; single-quote literal values. For long JSON, write and verify a file in a separate tool call, then use `--input-json-file <absolute-path>` instead of `--input-json`; retain all bound fields. Use no environment prefix, shell substitution, pipes or wrappers. An OS sandbox access error is not an approval decision: request normal host approval for this exact invocation. If approval policy rejects it, report the blocker and keep the reply pending; do not broaden permissions or relay around the denial.\n"
     );
-    let transport = if hosts.rex && hosts.hc {
+    let transport = if herdr_owned && hosts.hc {
+        if hosts.rex {
+            "Herdr, Rex or the Herdr app"
+        } else {
+            "Herdr or the Herdr app"
+        }
+    } else if hosts.rex && hosts.hc {
         "Rex or the Herdr app"
     } else {
         kind.text("Herdr", "Rex", "the Herdr app")
@@ -1857,7 +1877,7 @@ mod permission_tests {
     use crate::StateNamespace;
 
     #[test]
-    fn installed_packages_use_only_standalone_host_records() {
+    fn installed_packages_use_recorded_hosts_independently_of_owner() {
         let root =
             std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1870,7 +1890,19 @@ mod permission_tests {
             let mut herdr = None;
             for (owner, rex, hc, expected) in [
                 ("herdr", false, false, "agents or terminals in Herdr;"),
-                ("herdr", false, true, "agents or terminals in Herdr;"),
+                ("herdr", true, false, "agents or terminals in Herdr;"),
+                (
+                    "herdr",
+                    false,
+                    true,
+                    "agents or terminals in Herdr or the Herdr app;",
+                ),
+                (
+                    "herdr",
+                    true,
+                    true,
+                    "agents or terminals in Herdr, Rex or the Herdr app;",
+                ),
                 ("standalone", false, false, "agents or terminals in Rex;"),
                 ("standalone", true, false, "agents or terminals in Rex;"),
                 (
@@ -1912,7 +1944,35 @@ mod permission_tests {
                     .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
                     .unwrap()
                     .1;
-                assert!(instructions.contains(expected), "{owner}/{rex}/{hc}");
+                assert!(
+                    instructions.contains(expected),
+                    "{owner}/{rex}/{hc}: expected {expected:?}; got {:?}",
+                    instructions.lines().find(|line| line.contains("agents or"))
+                );
+                if owner == "herdr" && hc && runtime == AgentRuntime::Codex {
+                    let transport = if rex {
+                        "Herdr, Rex or the Herdr app"
+                    } else {
+                        "Herdr or the Herdr app"
+                    };
+                    assert!(instructions.contains(&format!("If the sandbox blocks {transport},")));
+                }
+                assert_eq!(
+                    instructions.contains(crate::integration::hc_skill_notes().trim()),
+                    hc,
+                    "{owner}/{rex}/{hc} app instructions"
+                );
+                let session_start = &package
+                    .files
+                    .iter()
+                    .find(|(name, _, _)| *name == SESSION_START_SCRIPT_FILE)
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    session_start.contains("Herdr app pane"),
+                    hc && runtime == AgentRuntime::Codex,
+                    "{owner}/{rex}/{hc} app-server notice"
+                );
                 match (owner, rex, hc) {
                     ("standalone", false, false) => legacy = Some(package.files),
                     ("standalone", true, false) => {
@@ -1923,6 +1983,7 @@ mod permission_tests {
                         assert!(instructions.contains(crate::integration::hc_skill_notes().trim()))
                     }
                     ("herdr", false, false) => herdr = Some(package.files),
+                    ("herdr", _, true) => {}
                     _ => assert_eq!(herdr.as_ref().unwrap(), &package.files),
                 }
             }

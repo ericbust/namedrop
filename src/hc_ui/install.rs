@@ -202,13 +202,6 @@ pub fn run_install(
     if remove {
         return uninstall(home, state, &app, directories);
     }
-    match installed_runtime::packages::owner(state)? {
-        Some(installed_runtime::packages::Owner::Herdr) => return Err(
-            "Herdr owns this runtime. Install Herdr app support in a standalone state directory."
-                .into(),
-        ),
-        Some(installed_runtime::packages::Owner::Standalone) | None => {}
-    }
     let source = state.join("runtime/herdr-app/namedrop");
     install_files(home, state, &app, &launcher, &source, directories)
 }
@@ -300,12 +293,14 @@ fn install_files_inner(
     directory(app)?;
     directory(&app.join("mods"))?;
     directory(&state.join("runtime"))?;
-    crate::install::replace_if_changed(
-        &lease,
-        &state.join("runtime/owner"),
-        "standalone\n",
-        Some(0o600),
-    )?;
+    if installed_runtime::packages::owner(state)?.is_none() {
+        crate::install::replace_if_changed(
+            &lease,
+            &state.join("runtime/owner"),
+            "standalone\n",
+            Some(0o600),
+        )?;
+    }
     installed_runtime::retirement::atomic_json(
         &record_file,
         &json!({"module":module,"state":state,"launcher":launcher,"inserted_keys":applied,"pending_keys":owned}),
@@ -457,8 +452,8 @@ fn uninstall(
         crate::install::remove_all(&lease, home, state, directories.agent_config())?;
     }
     installed_runtime::packages::remove_host_record(&path, &record, || {
-        if installed_runtime::packages::hosts(home, state).rex
-            && installed_runtime::standalone(state)?
+        if (!installed_runtime::standalone(state)?
+            || installed_runtime::packages::hosts(home, state).rex)
             && record_owner
                 .as_deref()
                 .is_none_or(|r| installed_runtime::packages::same(r, state))

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import runtime
 from runtime_install import HcInstall, Install, hc_socket, installed_hosts
+from runtime_adoption import supports_hc
 
 spec = importlib.util.spec_from_file_location('check_update', ROOT / 'scripts/check-update.py')
 check_update = importlib.util.module_from_spec(spec)
@@ -21,6 +22,24 @@ spec.loader.exec_module(check_update)
 
 
 class AppInstall(unittest.TestCase):
+    def test_adoption_requires_app_capability_and_published_source(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            source = state / 'runtime/herdr-app/namedrop'
+            source.mkdir(parents=True)
+            with mock.patch('runtime_adoption.subprocess.run') as invoke:
+                invoke.return_value = SimpleNamespace(returncode=0, stdout='{"rex_ui":1,"hc_ui":1}')
+                self.assertFalse(supports_hc(state))
+                (source / 'main.js').write_text('main')
+                (source / 'mod.json').write_text('{}')
+                self.assertTrue(supports_hc(state))
+                for code, text in [(64, ''), (0, '{"rex_ui":1}'), (0, '{}'), (0, '[]'), (0, 'invalid')]:
+                    invoke.return_value = SimpleNamespace(returncode=code, stdout=text)
+                    self.assertFalse(supports_hc(state), (code, text))
+                invoke.side_effect = FileNotFoundError('old launcher')
+                self.assertFalse(supports_hc(state))
+
     def test_failed_app_reinstall_names_the_removed_host(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -201,7 +220,9 @@ class AppInstall(unittest.TestCase):
                 if docked and exit_code == 0 and not missing:
                     self.assertEqual(output.getvalue().count('Namedrop is docked in layout my-layout. To undock, run namedrop hc dock --undock.'), 1)
 
-    def test_explicit_state_overrides_recorded_herdr_state(self):
+    def test_stale_record_does_not_override_explicit_state(self):
+        import contextlib
+        import io
         import hc_install
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -213,9 +234,12 @@ class AppInstall(unittest.TestCase):
             (herdr / 'runtime/namedrop').touch()
             record.write_text(str(herdr))
             explicit = home / 'explicit'
+            output = io.StringIO()
             with mock.patch.dict(os.environ, dict(HOME=tmp, NAMEDROP_STATE_DIR=str(explicit)), clear=True), \
-                    mock.patch('sys.stdin.readline', return_value='n\n'):
+                    mock.patch('sys.stdin.readline', return_value='n\n'), contextlib.redirect_stdout(output):
                 self.assertEqual(hc_install.main(ROOT, False), 0)
+            self.assertIn(f'State directory: {explicit}\n', output.getvalue())
+            self.assertNotIn(f'State directory: {herdr}\n', output.getvalue())
             self.assertFalse(explicit.exists())
 
 
