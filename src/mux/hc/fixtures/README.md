@@ -77,3 +77,30 @@ Capture a real idle composer on an already running scratch core with
 starts a program or core and checks that observer attach preserves dimensions.
 Real idle-agent captures and the full delivery acceptance run remain with the
 coordinator; commands and limits are in `BLOCKED.md`.
+
+## Lane R decoder tolerance
+
+The round-6 decoder tests preserve the round-5 recordings and exercise the
+formatter's explicit control list. Keyboard, mouse, focus, cursor-shape,
+protection, palette, title, directory, and hyperlink controls retain cell text
+and intensity. Insert mode permits formatter appends and its final-cell
+reprint; an insertion that would shift existing cells holds the read. Newline
+mode resets the column on LF. Unknown modes and OSC commands fail closed.
+
+Scroll margins and charset restoration are accepted after cell content. Later
+text or line erasure that depends on these unmodeled settings fails closed.
+Origin mode, disabled autowrap, grapheme mode, and cursor restoration also hold
+if later text depends on them. DECSTR resets this restriction when the core
+paints its alternate screen. These are compatibility limits, including a
+pending-wrap reprint after restored margins.
+
+`tests/hc_dispatch.rs` exercises Claude and Codex bindings in idle and done,
+including normal-intensity drafts, dim hints, and OSC strings containing an
+ESC immediately before BEL. Refused framing and a never-finished first paint
+hold without any send or delivery attempt within a bounded observation call.
+Kind 7 is explicitly refused before reading its payload; the 8 MiB adapter
+limit governs observer frames.
+
+These new protocol tests use synthetic controls and existing recordings.
+Genuine live Claude and Codex paints for empty, hinted, and typed composers
+are still missing; shell replays do not satisfy that evidence requirement.

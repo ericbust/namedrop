@@ -1,7 +1,6 @@
 use super::*;
 
 const HEADER_LEN: usize = 9;
-const PROTOCOL_FRAME_LIMIT: usize = 16 * 1024 * 1024;
 
 struct Frame {
     channel: u32,
@@ -125,7 +124,7 @@ impl Connection {
         payload: &[u8],
         limits: &Limits<'_>,
     ) -> Result<(), MuxError> {
-        if payload.len() > FRAME_LIMIT.min(PROTOCOL_FRAME_LIMIT) {
+        if payload.len() > FRAME_LIMIT {
             return Err(MuxError::TooLarge(
                 "Herdr app observer request exceeded frame limit".into(),
             ));
@@ -167,7 +166,7 @@ impl Connection {
                 let channel = u32::from_le_bytes(self.buffer[..4].try_into().unwrap());
                 let kind = self.buffer[4];
                 let len = u32::from_le_bytes(self.buffer[5..9].try_into().unwrap()) as usize;
-                if len > PROTOCOL_FRAME_LIMIT.min(FRAME_LIMIT).min(limit)
+                if len > FRAME_LIMIT.min(limit)
                     || len.saturating_add(HEADER_LEN)
                         > limit.saturating_sub(self.received_bytes - self.buffer.len())
                 {
@@ -175,11 +174,10 @@ impl Connection {
                         "Herdr app observer exceeded frame limit".into(),
                     ));
                 }
-                if kind > 7
+                if kind > 6
                     || (kind == 1 && len != 4)
                     || (kind == 3 && len != 4)
                     || (kind == 4 && len != 1)
-                    || (kind == 7 && len != 5)
                 {
                     return Err(MuxError::Protocol("Invalid observer frame header".into()));
                 }
@@ -362,7 +360,7 @@ mod tests {
             Err(MuxError::Timeout(_))
         ));
         let mut header = bytes(7, 0, b"");
-        header[5..9].copy_from_slice(&(PROTOCOL_FRAME_LIMIT as u32 + 1).to_le_bytes());
+        header[5..9].copy_from_slice(&(FRAME_LIMIT as u32 + 1).to_le_bytes());
         peer.write_all(&header).unwrap();
         assert!(matches!(
             connection.read_frame(&limits(&stop), FRAME_LIMIT),
@@ -373,6 +371,20 @@ mod tests {
         assert!(matches!(
             connection.read_frame(&limits(&stop), FRAME_LIMIT),
             Err(MuxError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn kind_seven_is_refused_without_waiting_for_a_payload() {
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        let mut connection = connection(socket);
+        let stop = AtomicBool::new(false);
+        let mut header = bytes(7, 7, b"");
+        header[5..9].copy_from_slice(&5u32.to_le_bytes());
+        peer.write_all(&header).unwrap();
+        assert!(matches!(
+            connection.read_frame(&limits(&stop), 100),
+            Err(MuxError::Protocol(_))
         ));
     }
 

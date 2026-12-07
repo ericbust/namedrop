@@ -162,3 +162,145 @@ fn recorded_composers_keep_original_dimensions_and_visual_cells() {
         );
     }
 }
+
+#[test]
+fn osc_escape_before_bell_does_not_swallow_a_draft() {
+    let bytes = paint("\x1b]2;t\x1b\x07› draft\r\n\r\n\x1b]2;u\x07");
+    assert_eq!(
+        decode(&bytes).unwrap(),
+        decode(&paint("› draft\r\n\r\n")).unwrap()
+    );
+    for prefix in 0..bytes.len() {
+        assert!(
+            decode(&bytes[..prefix]).unwrap().is_none(),
+            "prefix {prefix}"
+        );
+    }
+}
+
+#[test]
+fn formatter_replay_suffixes_preserve_cells() {
+    let text = "› \x1b[2mHint\x1b[0m\r\n\r\n";
+    let expected = decode(&paint(text)).unwrap();
+    for control in [
+        "\x1b[2;20r",
+        "\x1b[3;70s",
+        "\x1b[2h",
+        "\x1b[4h",
+        "\x1b[12l",
+        "\x1b[20h",
+        "\x1b[1\"q",
+        "\x1b[=31;1u",
+        "\x1b[6 q",
+        "\x1b(B",
+        "\x1b)A",
+        "\x1b*0",
+        "\x1b+B",
+        "\x0e",
+        "\x1bn",
+        "\x1bo",
+        "\x1b~",
+        "\x1b|",
+    ] {
+        assert_eq!(
+            decode(&paint(&format!("{text}{control}"))).unwrap(),
+            expected,
+            "{control:?}"
+        );
+    }
+}
+
+#[test]
+fn known_noncell_controls_allow_later_text() {
+    for control in [
+        "\x1b[4h",
+        "\x1b[20h",
+        "\x1b[2h",
+        "\x1b[12l",
+        "\x1b[?1000h",
+        "\x1b[?2004h",
+        "\x1b[1\"q",
+        "\x1b[=31;1u",
+        "\x1b[6 q",
+    ] {
+        assert_eq!(
+            decode(&paint(&format!("{control}› draft"))).unwrap(),
+            decode(&paint("› draft")).unwrap(),
+            "{control:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_replay_controls_and_state_affecting_later_cells_fail_closed() {
+    for body in [
+        "\x1b[?9999h",
+        "\x1b[?25;9999l",
+        "\x1b[999h",
+        "\x1b[=999;1u",
+        "\x1b[=1;2u",
+        "\x1b[99 q",
+        "\x1b[99\"q",
+        "\x1b[2;1r",
+        "\x1b[1;99999s",
+        "\x1b(Z",
+        "\x1b[?3h",
+        "abc\x1b[H\x1b[4hX",
+        "\x1b[?6h› draft",
+        "\x1b[2;20r› draft",
+        "\x1b[3;70s› draft",
+        "\x1b(0› draft",
+        "\x1b)A\x0e#",
+        "\x1bntext",
+        "\x1b[?2027htext",
+    ] {
+        assert!(decode(&paint(body)).is_err(), "{body:?}");
+    }
+}
+
+#[test]
+fn alternate_screen_reset_clears_trailing_replay_state() {
+    assert_eq!(
+        decode(&paint(
+            "hidden\x1b[2;20r\x1b(0\x1b[?1049h\x1b[!p\x1b[H› draft"
+        ))
+        .unwrap(),
+        decode(&paint("› draft")).unwrap()
+    );
+}
+
+#[test]
+fn formatter_insert_mode_allows_pending_wrap_cell_reprint() {
+    assert_eq!(
+        decode(&paint("\x1b[4h› draft\x1b[1;7Ht")).unwrap(),
+        decode(&paint("› draft")).unwrap()
+    );
+}
+
+#[test]
+fn unknown_osc_commands_fail_closed() {
+    for body in ["\x1b]999;text\x07", "\x1b]1337;File=data\x07"] {
+        assert!(decode(&paint(body)).is_err(), "{body:?}");
+    }
+}
+
+#[test]
+fn formatter_osc_commands_preserve_following_cells() {
+    for command in [
+        "0;title",
+        "1;icon",
+        "2;title",
+        "4;0;rgb:ab/cd/ef",
+        "7;file:///tmp",
+        "8;;https://example.com",
+        "10;rgb:ab/cd/ef",
+        "11;rgb:ab/cd/ef",
+    ] {
+        for terminator in ["\x07", "\x1b\\"] {
+            assert_eq!(
+                decode(&paint(&format!("\x1b]{command}{terminator}› draft"))).unwrap(),
+                decode(&paint("› draft")).unwrap()
+            );
+        }
+    }
+}

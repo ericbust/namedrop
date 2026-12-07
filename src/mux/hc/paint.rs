@@ -77,11 +77,15 @@ struct Grid {
     column: usize,
     style: Arc<String>,
     cells: usize,
+    // Restored state is safe to discard only while no later cells depend on it.
+    replay_only: bool,
+    insert: bool,
+    newline: bool,
 }
 
 impl Grid {
     fn write(&mut self, character: char) -> Result<(), MuxError> {
-        if self.row >= MAX_ROWS || self.column >= MAX_COLUMNS {
+        if self.replay_only || self.row >= MAX_ROWS || self.column >= MAX_COLUMNS {
             return Err(invalid());
         }
         let width = character.width().ok_or_else(invalid)?;
@@ -91,6 +95,14 @@ impl Grid {
         self.rows
             .resize_with(self.rows.len().max(self.row + 1), Vec::new);
         let row = &mut self.rows[self.row];
+        // Insertion into existing cells needs the real screen width. Formatter
+        // content appends to cleared rows; pending-wrap replay repeats the last cell.
+        if self.insert
+            && self.column < row.len()
+            && !(self.column + width == row.len() && row[self.column].text == character.to_string())
+        {
+            return Err(invalid());
+        }
         if width == 0 {
             if self.column == 0 || self.column > row.len() {
                 return Err(invalid());
@@ -136,7 +148,12 @@ impl Grid {
                 .collect()
         };
         match (parameters, final_byte) {
-            ("!", 'p') => self.style = Arc::default(),
+            ("!", 'p') => {
+                self.style = Arc::default();
+                self.replay_only = false;
+                self.insert = false;
+                self.newline = false;
+            }
             // Ghostty restores modifyOtherKeys separately from visual SGR.
             (">4;2", 'm') => (),
             (_, 'm')
@@ -181,28 +198,67 @@ impl Grid {
             }
             ("3", 'J') => (), // Scrollback is outside this history-free paint.
             ("0" | "", 'K') => {
+                if self.replay_only {
+                    return Err(invalid());
+                }
                 if let Some(row) = self.rows.get_mut(self.row) {
                     self.cells -= row.len().saturating_sub(self.column);
                     row.truncate(self.column);
                 }
             }
             ("3", 'g') => (),
-            (_, 'h' | 'l')
-                if parameters.starts_with('?')
-                    && parameters[1..]
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || b == b';') =>
-            {
-                // Ghostty paints the primary screen before its active alternate screen.
-                if final_byte == 'h' && matches!(parameters, "?47" | "?1047" | "?1049") {
-                    self.rows.clear();
-                    self.row = 0;
-                    self.column = 0;
-                    self.cells = 0;
+            (_, 'r' | 's') => {
+                let values = numbers()?;
+                let [start, end] = values.as_slice() else {
+                    return Err(invalid());
+                };
+                let limit = if final_byte == 'r' {
+                    MAX_ROWS
+                } else {
+                    MAX_COLUMNS
+                };
+                if *start == 0 || start >= end || *end > limit {
+                    return Err(invalid());
+                }
+                self.replay_only = true;
+            }
+            (_, 'h' | 'l') => {
+                // TerminalFormatter emits individual mode numbers, never arbitrary lists.
+                let enabled = final_byte == 'h';
+                match parameters {
+                    "2" | "12" => (), // Keyboard lock and local echo.
+                    "4" => self.insert = enabled,
+                    "20" => self.newline = enabled,
+                    "?1" | "?4" | "?5" | "?8" | "?9" | "?12" | "?25" | "?40" | "?45" | "?66"
+                    | "?67" | "?69" | "?1000" | "?1001" | "?1002" | "?1003" | "?1004" | "?1005"
+                    | "?1006" | "?1007" | "?1015" | "?1016" | "?1035" | "?1036" | "?1039"
+                    | "?1045" | "?2004" | "?2026" | "?2031" | "?2033" | "?2048" | "?5522" => (),
+                    "?6" | "?2027" => self.replay_only |= enabled,
+                    "?7" => self.replay_only |= !enabled,
+                    "?1048" => self.replay_only |= !enabled,
+                    "?47" | "?1047" | "?1049" if enabled => {
+                        self.rows.clear();
+                        self.row = 0;
+                        self.column = 0;
+                        self.cells = 0;
+                    }
+                    "?47" | "?1047" | "?1049" if self.rows.is_empty() => (),
+                    _ => return Err(invalid()),
                 }
             }
-            (_, 'u') if parameters.starts_with('=') => (),
-            (_, 'q') if parameters.ends_with(' ') => (),
+            (_, 'u') if parameters.starts_with('=') => {
+                let Some(flags) = parameters[1..].strip_suffix(";1") else {
+                    return Err(invalid());
+                };
+                if flags.is_empty()
+                    || !flags.bytes().all(|b| b.is_ascii_digit())
+                    || flags.parse::<u8>().map_err(|_| invalid())? > 31
+                {
+                    return Err(invalid());
+                }
+            }
+            ("0 " | "1 " | "2 " | "3 " | "4 " | "5 " | "6 ", 'q') => (),
+            ("1\"", 'q') => (), // DECSCA changes protection, not text or SGR.
             _ => return Err(invalid()),
         }
         if self.row >= MAX_ROWS || self.column >= MAX_COLUMNS {
@@ -240,13 +296,16 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Option<String>, MuxError> {
         return Err(invalid());
     }
     let text = std::str::from_utf8(&bytes[..end]).map_err(|_| invalid())?;
-    let mut characters = text.chars();
+    let mut characters = text.chars().peekable();
     let mut grid = Grid::default();
     while let Some(character) = characters.next() {
         match character {
             '\x18' => (),
             '\r' => grid.column = 0,
             '\n' => {
+                if grid.newline {
+                    grid.column = 0;
+                }
                 grid.row += 1;
                 if grid.row >= MAX_ROWS {
                     return Err(invalid());
@@ -264,16 +323,46 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Option<String>, MuxError> {
                         parameters.push(next);
                     }
                 }
-                ']' => loop {
-                    match characters.next().ok_or_else(invalid)? {
-                        '\x07' => break,
-                        '\x1b' if characters.next() == Some('\\') => break,
-                        _ => (),
+                ']' => {
+                    let mut command = String::new();
+                    loop {
+                        let next = characters.next().ok_or_else(invalid)?;
+                        if next == ';' {
+                            break;
+                        }
+                        if !next.is_ascii_digit() || command.len() == 2 {
+                            return Err(invalid());
+                        }
+                        command.push(next);
                     }
-                },
+                    if !matches!(
+                        command.as_str(),
+                        "0" | "1" | "2" | "4" | "7" | "8" | "10" | "11"
+                    ) {
+                        return Err(invalid());
+                    }
+                    loop {
+                        match characters.next().ok_or_else(invalid)? {
+                            '\x07' => break,
+                            '\x1b' if characters.peek() == Some(&'\\') => {
+                                characters.next();
+                                break;
+                            }
+                            _ => (),
+                        }
+                    }
+                }
                 'H' => (), // Tab-stop setup in a Ghostty first paint.
+                '(' | ')' | '*' | '+' => {
+                    if !matches!(characters.next(), Some('B' | 'A' | '0')) {
+                        return Err(invalid());
+                    }
+                    grid.replay_only = true;
+                }
+                'n' | 'o' | '~' | '|' => grid.replay_only = true,
                 _ => return Err(invalid()),
             },
+            '\x0e' => grid.replay_only = true,
             control if control.is_control() => return Err(invalid()),
             character => grid.write(character)?,
         }

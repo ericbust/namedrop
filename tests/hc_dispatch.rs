@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const BODY: &str = "HC_DISPATCH_PRIVATE_BODY";
@@ -62,6 +62,13 @@ fn frame(stream: &mut UnixStream, channel: u32, payload: &[u8]) {
     stream.write_all(payload).unwrap();
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Observer {
+    Complete,
+    RefuseFramed,
+    Incomplete,
+}
+
 struct Peer {
     root: PathBuf,
     stop: Arc<AtomicBool>,
@@ -75,6 +82,7 @@ impl Peer {
         unread: bool,
         agent: AgentRuntime,
         paint: Option<String>,
+        observer: Observer,
     ) -> Self {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = PathBuf::from(format!(
@@ -118,9 +126,14 @@ impl Peer {
                     writeln!(
                         stream,
                         "{}",
-                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"framed":true}})
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":{"framed":!matches!(observer, Observer::RefuseFramed)}})
                     )
                     .unwrap();
+                    if matches!(observer, Observer::RefuseFramed) {
+                        let mut extra = [0];
+                        assert_eq!(stream.read(&mut extra).unwrap(), 0);
+                        continue;
+                    }
                     let mut header = [0u8; 9];
                     stream.read_exact(&mut header).unwrap();
                     assert_eq!(&header[..5], &[0, 0, 0, 0, 0]);
@@ -142,10 +155,19 @@ impl Peer {
                         let paint = paint.clone().unwrap_or_else(|| format!(
                             "\x18\x1b[!p\x1b[H\x1b[2J› {held}\r\n\r\n  GPT-6.2-Sol\r\n ⚠ 2 warnings\x1b[?9001l"
                         ));
+                        let paint = if matches!(observer, Observer::Incomplete) {
+                            paint.strip_suffix("\x1b[?9001l").unwrap().to_owned()
+                        } else {
+                            paint
+                        };
                         frame(&mut stream, 1, paint.as_bytes());
                         let mut credit = [0u8; 13];
                         stream.read_exact(&mut credit).unwrap();
                         assert_eq!(credit[4], 1);
+                        if matches!(observer, Observer::Incomplete) {
+                            let mut extra = [0];
+                            assert_eq!(stream.read(&mut extra).unwrap(), 0);
+                        }
                     }
                     continue;
                 }
@@ -207,14 +229,41 @@ fn dispatch_composer(
     agent: AgentRuntime,
     paint: Option<String>,
 ) {
-    let peer = Peer::start(status, draft, unread, agent, paint);
+    dispatch_observer(
+        status,
+        draft,
+        unread,
+        expected,
+        agent,
+        paint,
+        Observer::Complete,
+    );
+}
+
+fn dispatch_observer(
+    status: &'static str,
+    draft: Option<&'static str>,
+    unread: bool,
+    expected: bool,
+    agent: AgentRuntime,
+    paint: Option<String>,
+    observer: Observer,
+) {
+    let peer = Peer::start(status, draft, unread, agent, paint, observer);
     let state = peer.root.join("state");
     let home = peer.root.join("home");
     let cwd = peer.root.join("work");
     let mux = mux::connect(
         &state,
         &Endpoint::parse(&format!("hc:{}", peer.root.join("rpc.sock").display())),
-        Budget::ADAPTER_DEFAULT,
+        if matches!(observer, Observer::Complete) {
+            Budget::ADAPTER_DEFAULT
+        } else {
+            Budget {
+                timeout: Duration::from_millis(200),
+                ..Budget::ADAPTER_DEFAULT
+            }
+        },
         Arc::default(),
     )
     .unwrap();
@@ -267,9 +316,19 @@ fn dispatch_composer(
         current_pane_id: None,
         ..runtime
     };
+    let started = Instant::now();
     let receipt =
         send_operator_message("request", &format!("@reviewer {BODY}"), None, &operator).unwrap();
     drain_mailboxes(&operator).unwrap();
+    if matches!(observer, Observer::Incomplete) {
+        assert!(started.elapsed() >= Duration::from_millis(200));
+    }
+    if !matches!(observer, Observer::Complete) {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{observer:?} did not hold within the bounded observation calls"
+        );
+    }
     let db = rusqlite::Connection::open(state.join("namedrop.sqlite3")).unwrap();
     let attempts: i64 = db
         .query_row("SELECT count(*) FROM delivery_attempts", [], |row| {
@@ -334,6 +393,53 @@ fn blocked_holds() {
 #[test]
 fn unread_styled_screen_holds() {
     dispatch("idle", None, true, false);
+}
+
+#[test]
+fn claude_idle_done_and_real_draft_dispatch() {
+    for status in ["idle", "done"] {
+        for draft in [None, Some("my unsent draft")] {
+            let held = draft.unwrap_or("\x1b[2mTry asking a question\x1b[0m");
+            let paint = format!(
+                "\x18\x1b[!p\x1b[H\x1b[2J────────────────────\r\n❯ {held}\r\n────────────────────\x1b[?9001l"
+            );
+            dispatch_composer(
+                status,
+                draft,
+                false,
+                draft.is_none(),
+                AgentRuntime::ClaudeCode,
+                Some(paint),
+            );
+        }
+    }
+}
+
+#[test]
+fn refused_framing_and_incomplete_paint_hold_both_agents_within_budget() {
+    for agent in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+        for observer in [Observer::RefuseFramed, Observer::Incomplete] {
+            dispatch_observer("idle", None, false, false, agent, None, observer);
+        }
+    }
+}
+
+#[test]
+fn osc_embedded_escape_keeps_both_agent_drafts_held() {
+    for status in ["idle", "done"] {
+        for agent in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+            let composer = match agent {
+                AgentRuntime::ClaudeCode => {
+                    "────────────────────\r\n❯ unsent draft\r\n────────────────────"
+                }
+                AgentRuntime::Codex => "› unsent draft\r\n\r\n  GPT-6.2-Sol",
+            };
+            let paint = format!(
+                "\x18\x1b[!p\x1b[H\x1b[2J\x1b]2;t\x1b\x07{composer}\x1b]2;u\x07\x1b[?9001l"
+            );
+            dispatch_composer(status, None, false, false, agent, Some(paint));
+        }
+    }
 }
 
 #[test]

@@ -2191,12 +2191,12 @@
       "file": "src/mux/hc/rpc/observe.rs",
       "reason": "The framed Herdr app observer transport is reached only by hc ANSI screen reads; Rex and Herdr do not use this transport.",
       "literals": [
-        [32, "Herdr app did not enable framed mode"],
-        [103, "Herdr app RPC exceeded notification limit"],
-        [113, "Invalid Herdr app RPC envelope"],
-        [130, "Herdr app observer request exceeded frame limit"],
-        [163, "Herdr app observer exceeded total response limit"],
-        [175, "Herdr app observer exceeded frame limit"]
+        [31, "Herdr app did not enable framed mode"],
+        [102, "Herdr app RPC exceeded notification limit"],
+        [112, "Invalid Herdr app RPC envelope"],
+        [129, "Herdr app observer request exceeded frame limit"],
+        [162, "Herdr app observer exceeded total response limit"],
+        [174, "Herdr app observer exceeded frame limit"]
       ]
     }
   ],
