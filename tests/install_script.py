@@ -697,6 +697,29 @@ class Installer(unittest.TestCase):
         self.assertIn('--host rex', result.stderr)
         self.assertIn('--host hc', result.stderr)
 
+    def test_yes_announces_detected_rex_before_installing(self):
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        notice = 'Auto-detected host: Rex (beta). Use --host rex to choose it explicitly.'
+        self.assertNotIn('Auto-detected host:', self.ok(self.run_install(answer='n\n')))
+        output = self.ok(self.run_install('--yes'))
+        self.assertLess(output.index(notice), output.index('Namedrop Rex install:'))
+        self.assertNotIn('Auto-detected host:', self.ok(self.run_install('--host', 'rex', '--yes')))
+        self.assertNotIn('Auto-detected host:', self.ok(self.run_install('--yes')))
+
+    def test_yes_announces_detected_app_before_installing(self):
+        (self.tools / 'rex').unlink()
+        self.script('herdr-app', '#!/bin/sh\nexit 98\n')
+        notice = 'Auto-detected host: Herdr app (beta). Use --host hc to choose it explicitly.'
+        script = self.checkout / 'scripts/hc_install.py'
+        script.write_text("print('App installer reached')\n")
+        self.assertEqual(self.ok(self.run_install('--yes')), notice + '\nApp installer reached\n')
+        for args in ((), ('--host', 'hc', '--yes'), ('--herdr-app', '--yes')):
+            with self.subTest(args=args):
+                self.assertEqual(self.ok(self.run_install(*args)), 'App installer reached\n')
+        state = self.record()
+        (self.home / '.config/namedrop/hc.json').write_text(json.dumps(dict(state=str(state))))
+        self.assertEqual(self.ok(self.run_install('--yes')), 'App installer reached\n')
+
     def test_existing_host_records_select_only_matching_state(self):
         state = self.record()
         records = self.home / '.config/namedrop'

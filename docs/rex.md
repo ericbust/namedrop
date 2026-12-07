@@ -37,12 +37,12 @@ Do these steps on each machine that runs agents.
 3. Run the installer:
 
 	```sh
-	sh scripts/install.sh
+	sh scripts/install.sh --host rex
 	```
 
 	It prints `Namedrop Rex install:` with `new`, `update`, or `adopt`, then the state directory, the launcher, the Rex server, a line that says Rex support is beta, and each file it will install or update. It changes nothing before you answer.
 
-4. Check the `Rex server:` line. It must name the socket of the Rex server you use. Then answer `y` to `Install Namedrop for Rex? [y/N]`. To skip the question, run `sh scripts/install.sh --yes`.
+4. Check the `Rex server:` line. It must name the socket of the Rex server you use. Then answer `y` to `Install Namedrop for Rex? [y/N]`. To skip the question, run `sh scripts/install.sh --yes --host rex`.
 5. Read the report. It lists the module and the `init.lua` line, what it installed, each key and whether it is in effect, the `namedrop` shell command, and the agent steps. It ends with `In the Rex palette, run Activate Namedrop, then Name this pane. Start new agent sessions.`
 6. If the report says to put `pcall(require, "namedrop");` on its own line in `init.lua`, do that, then reload Rex's configuration:
 
@@ -53,6 +53,8 @@ Do these steps on each machine that runs agents.
 	The installer prints the line instead of editing `init.lua` when the file is a symbolic link, when it cannot edit the file, or when you removed the line that it inserted before.
 
 7. Open a new Rex pane, so that `~/.local/bin/namedrop` is on your `PATH`.
+
+Use `--host rex` to select Rex explicitly. `--host hc`, or its alias `--herdr-app`, selects the Herdr app instead. Without a host flag, the installer uses integrations recorded for the selected state directory. With only an app record, it installs or repairs app support and does not add Rex. With no recorded integration, it tries `rex` on `PATH`, then `$REX_BIN_DIR/rex`, then `herdr-app` on `PATH`. If neither host is found, it stops with `No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.` With `--yes`, an automatically detected host is printed before the installer writes. See [install.sh](rex-reference.md#installsh) for the full selection rules.
 
 Namedrop runs from its own copy of the runtime in the state directory, not from the directory you installed from. [What the install writes](rex-reference.md#what-the-install-writes) lists every file. If the installer stops, its message says why and what to do. [install.sh messages](rex-reference.md#installsh-messages) lists them.
 
@@ -140,7 +142,7 @@ Run **Namedrop Doctor** from the palette, press `alt+shift+cmd+h`, or run `named
 | Doctor reports | What to do |
 |---|---|
 | `ND-SETUP-001`, Namedrop is not active in this Rex session | Run **Activate Namedrop** |
-| `ND-REX-001`, the Rex module is not confirmed | If an older module is still loaded, run `rex config reload`. Otherwise run `sh scripts/install.sh` again. Then run Doctor again |
+| `ND-REX-001`, the Rex module is not confirmed | If an older module is still loaded, run `rex config reload`. Otherwise run `sh scripts/install.sh --host rex` again. Then run Doctor again |
 | `ND-SESSION-002`, no session identity for a pane | Send the agent a prompt. If it still has none after a turn, run **Activate Namedrop** again and restart the agent |
 | `ND-SESSION-003`, a Codex session runs through Codex's shared app-server | Start Codex as `codex --no-daemon`, or follow [the shared app-server fix](compatibility.md#codex-0162-and-later-the-shared-app-server) |
 | `ND-SESSION-004`, Namedrop refused to bind the agent session | Start the agent as the pane's own program, at its shell, then send it one prompt |
@@ -153,7 +155,7 @@ Other problems:
 
 - **The palette lists no Namedrop actions.** Rex has not loaded the module. Check that `init.lua` has `pcall(require, "namedrop");` on its own line, run `rex config reload`, then run `namedrop doctor` and read `ND-REX-001`.
 - **A key does nothing.** Another binding holds it. Run the action from the palette or with `rex do`, and see [Open Namedrop's screens](#open-namedrops-screens).
-- **An action fails.** `Namedrop's launcher <path> is missing. Run sh scripts/install.sh again.` means what it says. `<title> did not finish within 25 s, so Rex stopped it.` usually means an update is running, so try again when it is done. [Palette actions and keys](rex-reference.md#palette-actions-and-keys) lists every action error.
+- **An action fails.** `Namedrop's launcher <path> is missing. Run sh scripts/install.sh again.` means the launcher is gone. Run `sh scripts/install.sh --host rex` to restore Rex support. `<title> did not finish within 25 s, so Rex stopped it.` usually means an update is running, so try again when it is done. [Palette actions and keys](rex-reference.md#palette-actions-and-keys) lists every action error.
 - **The `namedrop` command is not found.** Open a new Rex pane. The installer adds `~/.local/bin` to `PATH` in your zsh or bash startup files only. For another shell, add `~/.local/bin` to `PATH` yourself.
 - **The installer stops.** Its message says why and what to do. [install.sh messages](rex-reference.md#installsh-messages) lists them.
 - **The palette does not work at all.** Use the shell commands in [Activate Namedrop and name your panes](#activate-namedrop-and-name-your-panes).
@@ -174,7 +176,7 @@ To update:
 
 1. Close any Namedrop screen that is open in Rex, such as the tour or Doctor.
 2. Get the new version. In a checkout, run `git pull`, then `sh scripts/build.sh`. For a release archive, download and extract the new release, as in [Install Namedrop for Rex](#install-namedrop-for-rex).
-3. Run `sh scripts/install.sh` from the checkout or the new directory. It prints `Namedrop Rex install: update`, and keeps your names and messages.
+3. Run `sh scripts/install.sh --host rex` from the checkout or the new directory. It prints `Namedrop Rex install: update`, and keeps your names and messages.
 4. Start new agent sessions.
 
 To turn off the check, create `~/.config/namedrop/settings.json` with this content. If Herdr owns your Namedrop install, as it does after [Herdr first, then Rex](#herdr-first-then-rex), Namedrop reads Herdr's settings file instead: `$XDG_CONFIG_HOME/herdr/plugins/config/namedrop/settings.json`, else `~/.config/herdr/plugins/config/namedrop/settings.json`. Put every setting in that file.
@@ -204,7 +206,7 @@ If Herdr owns your Namedrop install, as it does after [Herdr first, then Rex](#h
 	namedrop install --remove --input-json '{"confirmed":true}'
 	```
 
-For an install that `install.sh` made, removal deletes the Rex configuration, the agent packages, and the `namedrop` shell command, and prints `Namedrop was removed from Rex. Its state directory was preserved.` It keeps the state directory with your names and messages, the newest `init.lua` backup, and the `PATH` lines in your shell startup files. [namedrop install](rex-reference.md#namedrop-install) lists what removal deletes. To install again, run `sh scripts/install.sh`. An install into the same state directory brings back your names.
+For an install that `install.sh` made, removal deletes the Rex configuration, the agent packages, and the `namedrop` shell command, and prints `Namedrop was removed from Rex. Its state directory was preserved.` It keeps the state directory with your names and messages, the newest `init.lua` backup, and the `PATH` lines in your shell startup files. [namedrop install](rex-reference.md#namedrop-install) lists what removal deletes. To install again, run `sh scripts/install.sh --host rex`. An install into the same state directory brings back your names.
 
 If Herdr owns the install, removal deletes only the Rex module and the `init.lua` line, and prints `Removed only the Rex configuration. The shared packages and install record belong to another owner.` To remove Namedrop from Herdr too, follow [Uninstall from Herdr](herdr.md#uninstall).
 
@@ -218,7 +220,7 @@ You can run Herdr as the program of a Rex pane and use Namedrop in Herdr's panes
 
 ### Herdr first, then Rex
 
-Run `sh scripts/install.sh` as in [Install Namedrop for Rex](#install-namedrop-for-rex). It finds Herdr's install and prints `Namedrop Rex install: adopt` with Herdr's state directory. It installs the Rex module with Herdr's runtime, and publishes no runtime of its own. Herdr's updates then update Namedrop for both Herdr and Rex.
+Run `sh scripts/install.sh --host rex` as in [Install Namedrop for Rex](#install-namedrop-for-rex). It finds Herdr's install and prints `Namedrop Rex install: adopt` with Herdr's state directory. It installs the Rex module with Herdr's runtime, and publishes no runtime of its own. Herdr's updates then update Namedrop for both Herdr and Rex.
 
 The installer adopts Herdr's install only while Herdr lists Namedrop as an installed plugin. If the plugin list it reads does not name Namedrop, the installer stops with this message:
 

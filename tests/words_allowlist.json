@@ -64,9 +64,9 @@
       ],
       "sources": [
         {"file": "src/installed_runtime/packages.rs", "line": 199, "source": "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in {}. Run Activate Namedrop in Herdr to update them."},
-        {"file": "scripts/install.sh", "line": 115, "source": "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "},
+        {"file": "scripts/install.sh", "line": 121, "source": "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "},
         {"file": "scripts/runtime_install.py", "line": 99, "source": "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in "},
-        {"file": "scripts/install.sh", "line": 116, "source": "{state}. Run Activate Namedrop in Herdr to update them."},
+        {"file": "scripts/install.sh", "line": 122, "source": "{state}. Run Activate Namedrop in Herdr to update them."},
         {"file": "scripts/runtime_install.py", "line": 100, "source": "{self.state}. Run Activate Namedrop in Herdr to update them."}
       ],
       "reason": "ND-INSTALL-002's Herdr form: a Rex install's writer refuses packages that Herdr's install owns. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
@@ -130,7 +130,7 @@
       ],
       "sources": [
         {"file": "scripts/runtime.py", "line": 891, "source": "Namedrop is moving to Herdr. Run Activate Namedrop in Herdr again."},
-        {"file": "scripts/install.sh", "line": 111, "source": "Namedrop is moving to Herdr. Run Activate Namedrop in Herdr again."}
+        {"file": "scripts/install.sh", "line": 117, "source": "Namedrop is moving to Herdr. Run Activate Namedrop in Herdr again."}
       ],
       "reason": "A Rex state that Herdr is taking over refuses the install. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -152,8 +152,8 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 133, "source": "Namedrop is already installed in Herdr ({herdr}). "},
-        {"file": "scripts/install.sh", "line": 134, "source": "Update Namedrop in Herdr first, then run sh scripts/install.sh again."}
+        {"file": "scripts/install.sh", "line": 139, "source": "Namedrop is already installed in Herdr ({herdr}). "},
+        {"file": "scripts/install.sh", "line": 140, "source": "Update Namedrop in Herdr first, then run sh scripts/install.sh again."}
       ],
       "reason": "A Herdr release from before step 6 owns this HOME's Namedrop. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -164,8 +164,8 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 131, "source": "Namedrop is already installed in Herdr ({herdr}). "},
-        {"file": "scripts/install.sh", "line": 132, "source": "Run Activate Namedrop in Herdr first, then run sh scripts/install.sh again."}
+        {"file": "scripts/install.sh", "line": 137, "source": "Namedrop is already installed in Herdr ({herdr}). "},
+        {"file": "scripts/install.sh", "line": 138, "source": "Run Activate Namedrop in Herdr first, then run sh scripts/install.sh again."}
       ],
       "reason": "A current Herdr release owns this HOME's Namedrop and lost its install record, which its activation writes again. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -210,8 +210,8 @@
         {"file": "scripts/runtime_adoption.py", "line": 51, "source": " If Herdr uses another config directory, run sh scripts/install.sh again with "},
         {"file": "scripts/runtime_adoption.py", "line": 52, "source": "Herdr's XDG_CONFIG_HOME."},
         {"file": "scripts/runtime_adoption.py", "line": 58, "source": "Herdr's plugin list in {registry} does not name Namedrop.{elsewhere}"},
-        {"file": "scripts/install.sh", "line": 142, "source": "Namedrop's install record names Herdr's Namedrop state ({state}), but {unlisted} "},
-        {"file": "scripts/install.sh", "line": 143, "source": "Otherwise install Namedrop in Herdr again, or move that state directory away, "}
+        {"file": "scripts/install.sh", "line": 148, "source": "Namedrop's install record names Herdr's Namedrop state ({state}), but {unlisted} "},
+        {"file": "scripts/install.sh", "line": 149, "source": "Otherwise install Namedrop in Herdr again, or move that state directory away, "}
       ],
       "reason": "The install record names Herdr's Namedrop state after `herdr plugin uninstall`, which keeps both, so install.sh adopts that state only while Herdr's plugin list names Namedrop. It names the list it read, and first the way out for a Herdr that reads another one (round C's review, F2). It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -226,8 +226,8 @@
         {"file": "scripts/runtime_adoption.py", "line": 51, "source": " If Herdr uses another config directory, run sh scripts/install.sh again with "},
         {"file": "scripts/runtime_adoption.py", "line": 52, "source": "Herdr's XDG_CONFIG_HOME."},
         {"file": "scripts/runtime_adoption.py", "line": 58, "source": "Herdr's plugin list in {registry} does not name Namedrop.{elsewhere}"},
-        {"file": "scripts/install.sh", "line": 142, "source": "Namedrop's install record names Herdr's Namedrop state ({state}), but {unlisted} "},
-        {"file": "scripts/install.sh", "line": 143, "source": "Otherwise install Namedrop in Herdr again, or move that state directory away, "}
+        {"file": "scripts/install.sh", "line": 148, "source": "Namedrop's install record names Herdr's Namedrop state ({state}), but {unlisted} "},
+        {"file": "scripts/install.sh", "line": 149, "source": "Otherwise install Namedrop in Herdr again, or move that state directory away, "}
       ],
       "reason": "The install record names Herdr's Namedrop state after `herdr plugin uninstall`, which keeps both, so install.sh adopts that state only while Herdr's plugin list names Namedrop. It names the list it read, and first the way out for a Herdr that reads another one (round C's review, F2). Here XDG_CONFIG_HOME is relative, and Herdr reads it from its own working directory. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -238,7 +238,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 127, "source": "Herdr's Namedrop state"}
+        {"file": "scripts/install.sh", "line": 133, "source": "Herdr's Namedrop state"}
       ],
       "reason": "Herdr's Namedrop state still listed by Herdr, with an owner file install.sh cannot read. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -249,7 +249,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 145, "source": "Update Namedrop in Herdr first, then run sh scripts/install.sh again."}
+        {"file": "scripts/install.sh", "line": 151, "source": "Update Namedrop in Herdr first, then run sh scripts/install.sh again."}
       ],
       "reason": "Herdr's runtime cannot install the Rex module yet. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -260,7 +260,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 165, "source": "Herdr keeps its runtime and updates it. This archive publishes no runtime."}
+        {"file": "scripts/install.sh", "line": 171, "source": "Herdr keeps its runtime and updates it. This archive publishes no runtime."}
       ],
       "reason": "install.sh adopts Herdr's runtime. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -271,7 +271,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 181, "source": "Installing the Rex module and agent packages with Herdr's runtime…"}
+        {"file": "scripts/install.sh", "line": 187, "source": "Installing the Rex module and agent packages with Herdr's runtime…"}
       ],
       "reason": "install.sh adopts Herdr's runtime. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -497,7 +497,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/install.sh", "line": 169, "source": "Existing Herdr app support in this state directory will also be repaired."}
+        {"file": "scripts/install.sh", "line": 175, "source": "Existing Herdr app support in this state directory will also be repaired."}
       ],
       "reason": "The no-host installer reports that both recorded standalone integrations will be repaired with one confirmation."
     },
@@ -533,6 +533,17 @@
         {"file": "scripts/runtime.py", "line": 1322, "source": "Herdr app"}
       ],
       "reason": "A Rex-requested install reports a failed secondary Herdr app repair while retaining the requested install and new runtime."
+    },
+    {
+      "kind": "shared-home",
+      "text": "Auto-detected host: Herdr app (beta). Use --host hc to choose it explicitly.",
+      "surfaces": [
+        "install.sh"
+      ],
+      "sources": [
+        {"file": "scripts/install.sh", "line": 55, "source": "Auto-detected host: Herdr app (beta). Use --host hc to choose it explicitly."}
+      ],
+      "reason": "With --yes and no recorded integration, the installer announces app support only when auto-detection selects the Herdr app."
     },
     {
       "kind": "shared-home",
@@ -631,7 +642,7 @@
       "file": "scripts/install.sh",
       "reason": "A file or directory name of the agent packages, read and written, never printed as text.",
       "literals": [
-        [125, "herdr/plugins/namedrop"]
+        [131, "herdr/plugins/namedrop"]
       ]
     },
     {
@@ -657,10 +668,10 @@
       "file": "scripts/install.sh",
       "reason": "Stable persisted host and legacy owner enum values distinguish Herdr-owned packages from standalone installs. These protocol values are read or written, never shown as Rex host prose.",
       "literals": [
-        [111, "herdr_handoff"],
-        [114, "herdr"],
-        [127, "herdr"],
-        [136, "herdr"]
+        [117, "herdr_handoff"],
+        [120, "herdr"],
+        [133, "herdr"],
+        [142, "herdr"]
       ]
     },
     {
@@ -2043,7 +2054,7 @@
       "file": "src/installed_runtime/retirement.rs",
       "reason": "App removal names the removed integration; shared busy wording requires both install records.",
       "literals": [
-        [42, "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc, then namedrop hc install --input-json '{\"confirmed\":true}' to install it again."],
+        [42, "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc to install it again."],
         [165, "Namedrop on Rex or the Herdr app is busy. Close any Namedrop screen that is open in Rex or the Herdr app, such as the tour, then run {operation} again."]
       ]
     },

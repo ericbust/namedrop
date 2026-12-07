@@ -185,6 +185,69 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
         assert not module.exists(), 'Herdr activation resurrected the removed app'
     finally:
         server.close()
+    place = root / 'standalone-to-herdr'
+    place.mkdir()
+    herdr_env = {key: value for key, value in runtime_activation.environment(place).items()
+                 if not key.startswith('HC_')}
+    old = place / 'standalone'
+    state = place / 'state'
+    herdr_env.update(HERDR_APP_HOME=str(place / 'app'), HC_SOCKET=str(place / 'absent-core.sock'),
+                     HC_SESSION='lane-g', PATH=f'{tools}:{herdr_env["PATH"]}', SHELL='/bin/none')
+    standalone_env = {key: value for key, value in herdr_env.items() if not key.startswith('HERDR_')}
+    standalone_env['HERDR_APP_HOME'] = herdr_env['HERDR_APP_HOME']
+    standalone_env['NAMEDROP_STATE_DIR'] = str(old)
+    config = place / 'home/.config/rex/init.lua'
+    config.parent.mkdir(parents=True)
+    config.write_text('-- personal Rex config\n')
+    server = scripted_rex.InstallServer(place, config)
+    standalone_env['REX_SERVER'] = herdr_env['REX_SERVER'] = 'unix://' + str(server.socket)
+    registry = place / 'home/.config/herdr/plugins.json'
+    registry.parent.mkdir(parents=True)
+    registry.write_text('[{"plugin_id":"namedrop"}]')
+    records = place / 'home/.config/namedrop'
+
+    def archive_install(host):
+        result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--yes', '--host', host],
+                                env=standalone_env, cwd=release, capture_output=True, text=True, timeout=45)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return result
+
+    try:
+        archive_install('rex')
+        archive_install('hc')
+        assert (old / 'runtime/owner').read_text() == 'standalone\n'
+        refused = runtime_activation.invoke(release, herdr_env)
+        assert refused.returncode != 0, (refused.stdout, refused.stderr)
+        assert 'ND-INSTALL-002' in refused.stdout + refused.stderr, (refused.stdout, refused.stderr)
+        assert (records / 'state-directory').read_text().strip() == str(old)
+        removed = subprocess.run([str(old / 'runtime/namedrop'), 'hc', 'install', '--remove', '--json',
+                                  '--input-json', '{"confirmed":true}'], env=standalone_env, cwd=release,
+                                 capture_output=True, text=True, timeout=45)
+        assert removed.returncode == 0, (removed.stdout, removed.stderr)
+        assert json.loads(removed.stdout)['data']['packages_removed'] is False
+        assert not (records / 'hc.json').exists()
+        assert not (place / 'app/mods/namedrop').exists()
+        assert not (old / 'runtime/retired.json').exists(), 'app removal retired the Rex survivor'
+        activated = runtime_activation.invoke(release, herdr_env)
+        assert activated.returncode == 0, (activated.stdout, activated.stderr)
+        assert 'Warning:' not in activated.stderr, activated.stderr
+        assert json.loads(activated.stdout)['data']['activated'] is True
+        assert (state / 'runtime/owner').read_text() == 'herdr\n'
+        assert (records / 'state-directory').read_text().strip() == str(state)
+        marker = json.loads((old / 'runtime/retired.json').read_text())
+        assert marker['reason'] == 'herdr_handoff' and marker['successor'] == str(state), marker
+        assert json.loads((records / 'rex.json').read_text())['state'] == str(state)
+        assert str(state / 'runtime/namedrop') in config.with_name('namedrop.lua').read_text()
+        adopted = archive_install('hc')
+        assert 'This archive publishes no runtime.' in adopted.stdout, adopted.stdout
+        app = json.loads((records / 'hc.json').read_text())
+        assert app['state'] == str(state) and app['launcher'] == str(state / 'runtime/namedrop'), app
+        assert json.loads((place / 'app/mods/namedrop/config.json').read_text())['namedrop'] == app['launcher']
+        assert (state / 'runtime/owner').read_text() == 'herdr\n'
+        assert json.loads((old / 'runtime/retired.json').read_text()) == marker
+        print('Scratch takeover passed: standalone Rex + app refusal, app removal, Herdr activation, app adoption')
+    finally:
+        server.close()
     for setting in ('HERDR_APP_HOME', 'XDG_CONFIG_HOME', 'cleanup-fails', 'mod-cleanup-fails'):
         place = root / setting
         home, old, new = place / 'home', place / 'A', place / 'B'
@@ -455,8 +518,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             if last == 'rex':
                 assert message.strip() == 'Namedrop was removed from Rex. Run sh scripts/install.sh to install it again.', message
             else:
-                assert '--host hc' in message, message
-                assert "namedrop hc install --input-json '{\"confirmed\":true}'" in message, message
+                assert message.strip() == 'Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc to install it again.', message
             assert config.read_text() == '-- personal Rex config\n'
             command([], shell=last)
             assert not marker.exists(), 'shell reinstall left the state retired'
