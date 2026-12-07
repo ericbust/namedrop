@@ -47,3 +47,33 @@ preserves SGR intensity, unlike `terminal.read`, and ends with the core's
 `CSI ?9001l` marker. `paint/tests.rs` checks the recording and every partial
 prefix; `tests/hc_dispatch.rs` checks Codex done/idle dispatch and draft holds
 through a fake framed RPC peer.
+
+## Lane R keyboard-control regression
+
+`composers.json` contains eight shell replays recorded on scratch core 0.1.23.
+The composer excerpts come from the existing Herdr ANSI fixtures for Claude
+2.1.322 and Codex 0.167.0. Each synthetic variant is labeled. The shell enables
+ModifyOtherKeys as the saved Claude 2.1.337 snapshot does. These are not live
+Claude or Codex idle captures. The cases cover empty boxes, dim hints, typed
+placeholder text, and typed drafts followed by dim hints in both programs.
+Each observer requests 80x24 while the terminal stays 120x40 before attach,
+in the attach reply, and after detach.
+
+`claude-shutdown.json` reconstructs a core paint from the stopped evidence
+snapshot in `/private/tmp/ndhd-uvlqiugg`. It retains the shutdown SIGHUP warning
+in the composer and must not be treated as an idle fixture. Its `reference_ansi`
+uses Herdr's styled formatter options. Core paint includes `CSI >4;2m` to
+restore ModifyOtherKeys; Herdr's styled selection excludes keyboard extras.
+The decoder skips that nonvisual control while retaining visual SGR.
+
+`paint/tests.rs` compares the replayed cells, faint attributes, and reverse
+attributes with the Herdr reference through the actual draft parser's cell
+reader. `tests/hc_dispatch.rs` checks dispatch or holds for every replay in
+idle and done, plus malformed paints and the round-4 Codex cases.
+
+Capture a real idle composer on an already running scratch core with
+`experimental/hc/spike/capture_composer.py --root <scratch-root> --terminal tX
+--agent claude-code --out <capture.json>` (or `--agent codex`). The probe never
+starts a program or core and checks that observer attach preserves dimensions.
+Real idle-agent captures and the full delivery acceptance run remain with the
+coordinator; commands and limits are in `BLOCKED.md`.

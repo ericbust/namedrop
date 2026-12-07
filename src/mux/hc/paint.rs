@@ -137,6 +137,8 @@ impl Grid {
         };
         match (parameters, final_byte) {
             ("!", 'p') => self.style = Arc::default(),
+            // Ghostty restores modifyOtherKeys separately from visual SGR.
+            (">4;2", 'm') => (),
             (_, 'm')
                 if parameters
                     .bytes()

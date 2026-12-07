@@ -69,7 +69,13 @@ struct Peer {
     sends: Arc<Mutex<Vec<Value>>>,
 }
 impl Peer {
-    fn start(status: &'static str, draft: Option<&'static str>, unread: bool) -> Self {
+    fn start(
+        status: &'static str,
+        draft: Option<&'static str>,
+        unread: bool,
+        agent: AgentRuntime,
+        paint: Option<String>,
+    ) -> Self {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = PathBuf::from(format!(
             "/tmp/nd-hcd-{}-{}",
@@ -83,8 +89,9 @@ impl Peer {
         let sends = Arc::new(Mutex::new(Vec::new()));
         let recorded = sends.clone();
         let program = incarnation();
-        let binding = json!({"endpoint":"hc:test","terminal":"t7","created_ms":42,"program":10,"foreground":program,"agent":program,"runtime":"codex","session":"codex-session"});
-        let terminal = json!({"address":"t7","state":"live","labels":{"herdr.space":"sp1","herdr.tab":"tb1","namedrop.session":binding.to_string()},"cwd":root.join("work"),"created_ms":42,"pid":10,"foreground":{"pid":std::process::id()},"reported":true,"rows":24,"cols":120,"status":{"app":"codex","state":status}});
+        let agent = agent.as_str();
+        let binding = json!({"endpoint":"hc:test","terminal":"t7","created_ms":42,"program":10,"foreground":program,"agent":program,"runtime":agent,"session":"fixture-session"});
+        let terminal = json!({"address":"t7","state":"live","labels":{"herdr.space":"sp1","herdr.tab":"tb1","namedrop.session":binding.to_string()},"cwd":root.join("work"),"created_ms":42,"pid":10,"foreground":{"pid":std::process::id()},"reported":true,"rows":24,"cols":120,"status":{"app":agent,"state":status}});
         let folder = root.join("work");
         let worker = thread::spawn(move || {
             for connection in listener.incoming() {
@@ -132,9 +139,9 @@ impl Peer {
                         let held = draft
                             .map(str::to_owned)
                             .unwrap_or_else(|| format!("\x1b[2m{PLACEHOLDER}\x1b[0m"));
-                        let paint = format!(
+                        let paint = paint.clone().unwrap_or_else(|| format!(
                             "\x18\x1b[!p\x1b[H\x1b[2J› {held}\r\n\r\n  GPT-6.2-Sol\r\n ⚠ 2 warnings\x1b[?9001l"
-                        );
+                        ));
                         frame(&mut stream, 1, paint.as_bytes());
                         let mut credit = [0u8; 13];
                         stream.read_exact(&mut credit).unwrap();
@@ -189,7 +196,18 @@ impl Drop for Peer {
 }
 
 fn dispatch(status: &'static str, draft: Option<&'static str>, unread: bool, expected: bool) {
-    let peer = Peer::start(status, draft, unread);
+    dispatch_composer(status, draft, unread, expected, AgentRuntime::Codex, None);
+}
+
+fn dispatch_composer(
+    status: &'static str,
+    draft: Option<&'static str>,
+    unread: bool,
+    expected: bool,
+    agent: AgentRuntime,
+    paint: Option<String>,
+) {
+    let peer = Peer::start(status, draft, unread, agent, paint);
     let state = peer.root.join("state");
     let home = peer.root.join("home");
     let cwd = peer.root.join("work");
@@ -236,15 +254,15 @@ fn dispatch(status: &'static str, draft: Option<&'static str>, unread: bool, exp
                 &ns,
                 "observation",
                 &address,
-                &AgentSessionId::new("codex-session"),
+                &AgentSessionId::new("fixture-session"),
                 status,
                 &by,
             )?;
             tx.complete_reconciliation(&ns)
         })
         .unwrap();
-    let challenge = issue_registration_challenge(&address, AgentRuntime::Codex, &runtime).unwrap();
-    execute_integration_operation("register",json!({"runtime":"codex","protocol_version":"collab/v1","nonce":challenge.nonce,"capabilities":complete_capability_profile()}),&runtime).unwrap();
+    let challenge = issue_registration_challenge(&address, agent, &runtime).unwrap();
+    execute_integration_operation("register",json!({"runtime":agent.as_str(),"protocol_version":"collab/v1","nonce":challenge.nonce,"capabilities":complete_capability_profile()}),&runtime).unwrap();
     let operator = LifecycleRuntime {
         current_pane_id: None,
         ..runtime
@@ -316,6 +334,40 @@ fn blocked_holds() {
 #[test]
 fn unread_styled_screen_holds() {
     dispatch("idle", None, true, false);
+}
+
+#[test]
+fn composer_fixtures_dispatch_empty_and_hold_typed_text() {
+    let fixtures: Value =
+        serde_json::from_str(include_str!("../src/mux/hc/fixtures/composers.json")).unwrap();
+    for fixture in fixtures["cases"].as_array().unwrap() {
+        let agent: AgentRuntime = serde_json::from_value(fixture["agent"].clone()).unwrap();
+        for status in ["idle", "done"] {
+            eprintln!("{} {status}", fixture["name"]);
+            dispatch_composer(
+                status,
+                None,
+                false,
+                !fixture["draft"].as_bool().unwrap(),
+                agent,
+                Some(fixture["paint"].as_str().unwrap().to_owned()),
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_composer_paints_hold_both_agents() {
+    for agent in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+        dispatch_composer(
+            "idle",
+            None,
+            false,
+            false,
+            agent,
+            Some("\x18\x1b[!p\x1b[H\x1b[2J\x1b[8P\x1b[?9001l".into()),
+        );
+    }
 }
 
 #[test]

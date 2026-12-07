@@ -74,3 +74,91 @@ fn clearing_scrollback_does_not_erase_visible_draft() {
     let rows = decode(&paint("› my draft\x1b[3J")).unwrap().unwrap();
     assert_eq!(rows, "› my draft\x1b[0m\n");
 }
+
+#[test]
+fn keyboard_protocol_setting_does_not_change_cells_or_style() {
+    let text = "› \x1b[2mAsk Codex to do anything\x1b[0m\r\n\r\n";
+    let expected = decode(&paint(text)).unwrap().unwrap();
+    for body in [
+        format!("{text}\x1b[>4;2m"),
+        "› \x1b[2mAsk \x1b[>4;2mCodex to do anything\x1b[0m\r\n\r\n".into(),
+    ] {
+        assert_eq!(decode(&paint(&body)).unwrap().unwrap(), expected);
+    }
+    let draft = "› my unsent draft\r\n\r\n";
+    assert_eq!(
+        decode(&paint(&format!("{draft}\x1b[>4;2m")))
+            .unwrap()
+            .unwrap(),
+        decode(&paint(draft)).unwrap().unwrap()
+    );
+}
+
+#[test]
+fn unknown_or_malformed_keyboard_controls_fail_closed() {
+    for parameters in [">4", ">4;", ">4;0", ">4;1", ">4;3", ">4;2;0", ">5;2"] {
+        assert!(decode(&paint(&format!("› draft\x1b[{parameters}m"))).is_err());
+    }
+}
+
+#[test]
+fn restored_claude_keyboard_setting_is_nonvisual() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/claude-shutdown.json")).unwrap();
+    let paint = fixture["paint"].as_str().unwrap();
+    assert!(paint.contains("\x1b[>4;2m"));
+    let decoded = decode(paint.as_bytes()).unwrap().unwrap();
+    let without_keyboard = paint.replace("\x1b[>4;2m", "");
+    assert_eq!(
+        decoded,
+        decode(without_keyboard.as_bytes()).unwrap().unwrap()
+    );
+    assert!(decoded.contains("❯\u{a0}zsh: warning: 1 jobs SIGHUPed"));
+}
+
+#[test]
+fn recorded_composers_keep_original_dimensions_and_visual_cells() {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/composers.json")).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../experimental/hc/research/hc-0.1.23.openrpc.json"
+    ))
+    .unwrap();
+    let attach = schema["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|method| method["name"] == "terminal.attach")
+        .unwrap();
+    let observe = attach["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|param| param["name"] == "observe")
+        .unwrap();
+    assert_eq!(observe["description"], "Watch only: never type or resize.");
+    for fixture in fixtures["cases"].as_array().unwrap() {
+        let observer = &fixture["observer"];
+        assert_eq!(observer["request"]["cols"], 80);
+        assert_eq!(observer["request"]["rows"], 24);
+        assert_eq!(observer["request"]["observe"], true);
+        assert!(observer["request"].get("caller").is_none());
+        for key in ["before_size", "attached_size", "after_size"] {
+            assert_eq!(observer[key], serde_json::json!([120, 40]));
+        }
+        let paint = fixture["paint"].as_str().unwrap();
+        let decoded = decode(paint.as_bytes()).unwrap().unwrap();
+        assert_eq!(
+            crate::delivery::prompt_cells_for_test(&decoded),
+            crate::delivery::prompt_cells_for_test(fixture["reference_ansi"].as_str().unwrap()),
+            "{} differs from its Herdr styled read",
+            fixture["name"]
+        );
+        let without_keyboard = paint.replace("\x1b[>4;2m", "");
+        assert_ne!(paint, without_keyboard);
+        assert_eq!(
+            decode(paint.as_bytes()).unwrap(),
+            decode(without_keyboard.as_bytes()).unwrap()
+        );
+    }
+}
