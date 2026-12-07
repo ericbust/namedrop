@@ -180,6 +180,26 @@ print(json.dumps({"home": os.environ["HOME"], "config": str(config), "sqlite": s
             result = hc_live.codex_environment(self.lane)
         home = Path(result['HOME'])
         wrapper_config = home / '.config/agent-accounts/codex-personal'
+        config = wrapper_config / 'config.toml'
+        for existing in ('', '[plugins.namedrop]\nenabled = true\n'):
+            with self.subTest(existing=existing):
+                config.write_text(existing)
+                with mock.patch.object(hc_lane, 'REAL_HOME', account), \
+                     mock.patch.object(self.lane, 'environment', return_value=environment):
+                    hc_live.codex_environment(self.lane)
+                content = config.read_text()
+                root = content.split('[', 1)[0]
+                self.assertEqual(dict(testbed.CODEX_SETTINGS), {
+                    'approvals_reviewer': 'auto_review', 'model': 'gpt-6-sol',
+                    'model_reasoning_effort': 'high'})
+                for key, value in testbed.CODEX_SETTINGS:
+                    self.assertIn(f'{key} = "{value}"\n', root)
+                self.assertIn(existing, content)
+                self.assertIn('trust_level = "trusted"', content)
+                with mock.patch.object(hc_lane, 'REAL_HOME', account), \
+                     mock.patch.object(self.lane, 'environment', return_value=environment):
+                    hc_live.codex_environment(self.lane)
+                self.assertEqual(config.read_text(), content)
         self.assertEqual(wrapper_config.resolve(), self.lane.codex_home)
         self.assertFalse(wrapper_config.is_symlink())
         self.assertTrue(wrapper_config.is_dir())
@@ -473,6 +493,18 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
                       mock.patch.object(self.lane, 'namedrop', return_value=SimpleNamespace(returncode=0, stdout='', stderr=''))):
             self.enterContext(patch)
         return launches, keys
+
+    def test_agent_instructions_match_herdr_seed_and_warm_up_stays_neutral(self):
+        self.agent_start_fixture()
+        hc_live.start_agents(self.lane)
+        for name in ('AGENTS.md', 'CLAUDE.md'):
+            content = (self.lane.root / 'work' / name).read_bytes()
+            self.assertEqual(content, (testbed.KIT / 'seed' / name).read_bytes())
+            self.assertNotRegex(content.decode(), r'(?i)\b(?:never|do not|don\x27t)\b[^\n]*\b(?:send|reply|complete)\b')
+        prompts = [c.args[1]['text'] for c in self.lane.rpc.ok.call_args_list
+                   if c.args[0] == 'terminal.send']
+        self.assertEqual(prompts, [livetest.WARM_UP_PROMPT] * 2)
+        self.assertEqual(livetest.WARM_UP_PROMPT, 'hi')
 
     def test_hook_review_uses_down_enter_and_restarts_in_new_wide_tab_before_prompt(self):
         launches, keys = self.agent_start_fixture()

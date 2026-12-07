@@ -228,6 +228,7 @@ def codex_environment(lane):
                        NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state['space'])
     require((home / '.codex').resolve().is_relative_to(lane.root), 'Codex SQLite home escapes root')
     config = personal / 'config.toml'
+    testbed.ensure_codex_settings(config)
     testbed.write_if_changed(config, livetest.codex_trust_seed(
         config.read_text() if config.exists() else '', str((lane.root / 'work').resolve())))
     (lane.root / 'codex-isolation.json').write_text(json.dumps({
@@ -255,9 +256,7 @@ def start_agents(lane):
         return
     work = lane.root / 'work'
     for name in ('AGENTS.md', 'CLAUDE.md'):
-        (work / name).write_text('This is an isolated Namedrop messaging test. Reply briefly. '
-                                'Do not edit files. Use the final answer to reply to a Namedrop message. '
-                                'Never send an explicit reply or complete command.\n')
+        testbed.write_if_changed(work / name, (testbed.KIT / 'seed' / name).read_text())
     try:
         created = lane.app('space.new', name='Namedrop hc testbed', folder=str(work), tab='shell')
     finally:
@@ -303,7 +302,7 @@ def start_agents(lane):
     # agent reporting. Codex also runs SessionStart from its first prompt.
     for agent in ('claude', 'codex'):
         before_turn = terminal(lane, agent).get('turn', 0)
-        send(lane, agent, 'hi')
+        send(lane, agent, livetest.WARM_UP_PROMPT)
         wait(lambda: terminal(lane, agent), lambda t: (t.get('status') or {}).get('state') in ('done', 'idle')
              and t.get('turn', 0) > before_turn, 120)
     lane.app('overlay.close', id='terminal-peek')
