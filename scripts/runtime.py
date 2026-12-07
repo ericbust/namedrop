@@ -1218,7 +1218,7 @@ def activate(root, args, *, verify='activate'):
                         finally:
                             mod_postimage = mod_snapshot(staged_mod)
                     except (OSError, ValueError, RuntimeError) as error:
-                        if installation or 'hc' in repair_hosts:
+                        if installation:
                             raise
                         try:
                             if mod_backup is not None and mod_postimage is not None:

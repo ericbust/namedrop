@@ -219,6 +219,67 @@ else:
 
 
 class ActivationChecks(unittest.TestCase):
+    def test_standalone_app_staging_failure_is_fatal(self):
+        with tempfile.TemporaryDirectory(prefix='nd-app-stage-') as directory:
+            base = Path(directory)
+            env = environment(base)
+            root = base / 'checkout'
+            shutil.copytree(REPO / 'scripts', root / 'scripts')
+            shutil.copyfile(REPO / 'herdr-plugin.toml', root / 'herdr-plugin.toml')
+            fixture_release(root)
+            schema(base / 'state/namedrop.sqlite3')
+            shutil.rmtree(root / 'integrations/herdr-app/mods/namedrop')
+            result = subprocess.run(
+                [sys.executable, str(root / 'scripts/runtime.py'), str(root),
+                 '--state-dir', env['HERDR_PLUGIN_STATE_DIR'], '--verify', 'install', '--host', 'hc'],
+                env=env, cwd=base, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(result.stdout, '')
+            self.assertEqual(result.stderr,
+                             'Namedrop runtime installation stopped: The release is missing the Namedrop mod.\n')
+
+    def test_failed_app_staging_keeps_new_herdr_runtime_selected(self):
+        for damage in ('stray directory', 'missing source', 'staged symlink'):
+            with self.subTest(damage=damage), tempfile.TemporaryDirectory(prefix='nd-app-stage-') as directory:
+                base = Path(directory)
+                env = environment(base)
+                root = base / 'checkout'
+                shutil.copytree(REPO / 'scripts', root / 'scripts')
+                fixture_release(root)
+                self.assertEqual(invoke(root, env).returncode, 0)
+                runtime_dir = base / 'state/runtime'
+                previous = os.readlink(runtime_dir / 'current')
+                module = base / 'app/mods/namedrop'
+                module.mkdir(parents=True)
+                (module / 'main.js').write_text('old app mod')
+                keys = base / 'app/keys.json'
+                keys.write_text('{"global":{"ctrl-k":"personal"}}')
+                record = base / 'home/.config/namedrop/hc.json'
+                record.parent.mkdir(parents=True)
+                membership = json.dumps(dict(state=str(base / 'state'), module=str(module)))
+                record.write_text(membership)
+                fixture_release(root, number=2)
+                source = root / 'integrations/herdr-app/mods/namedrop'
+                if damage == 'stray directory':
+                    (source / 'unexpected').mkdir()
+                elif damage == 'missing source':
+                    shutil.rmtree(source)
+                else:
+                    staged = runtime_dir / 'herdr-app/namedrop'
+                    shutil.rmtree(staged)
+                    staged.symlink_to(module, target_is_directory=True)
+                result = invoke(root, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)['data']['activated'])
+                self.assertIn('Herdr app repair did not complete:', result.stderr)
+                self.assertIn('Run sh scripts/install.sh --host hc to repair it.', result.stderr)
+                self.assertIn('Herdr activation succeeded; the updated Namedrop runtime and agent packages stay installed.', result.stderr)
+                self.assertNotEqual(os.readlink(runtime_dir / 'current'), previous)
+                self.assertEqual((runtime_dir / 'owner').read_text(), 'herdr\n')
+                self.assertEqual((module / 'main.js').read_text(), 'old app mod')
+                self.assertEqual(keys.read_text(), '{"global":{"ctrl-k":"personal"}}')
+                self.assertEqual(record.read_text(), membership)
+
     def test_failed_app_repair_keeps_new_herdr_runtime_selected(self):
         with tempfile.TemporaryDirectory(prefix='nd-app-repair-') as directory:
             base = Path(directory)

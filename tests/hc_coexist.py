@@ -111,6 +111,10 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
         rex_record = place / 'home/.config/namedrop/rex.json'
         rex_before = rex_record.read_bytes(), config.read_bytes(), config.with_name('namedrop.lua').read_bytes()
         assert json.loads(rex_record.read_text())['state'] == str(state)
+        for package in (packages, place / 'home/.claude/skills/namedrop'):
+            instructions = (package / 'SKILL.md').read_text()
+            assert 'agents or terminals in Herdr, Rex or the Herdr app;' in instructions, instructions
+        assert 'If the sandbox blocks Herdr, Rex or the Herdr app,' in (packages / 'SKILL.md').read_text()
         keys = place / 'app/keys.json'
         key_value = json.loads(keys.read_text())
         key_value['global']['alt-shift-m'] = 'personal.command'

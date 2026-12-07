@@ -1,6 +1,7 @@
 """Herdr update gating against stored app sessions, with no real host calls."""
 import json
 import contextlib
+import io
 import os
 from pathlib import Path
 import sqlite3
@@ -49,6 +50,75 @@ class HcUpdateGate(unittest.TestCase):
         value = patcher.start()
         self.addCleanup(patcher.stop)
         return value
+
+    def retarget_binding(self, endpoint, pane='ghost'):
+        with contextlib.closing(sqlite3.connect(self.state / 'namedrop.sqlite3')) as db, db:
+            for table in ('pane_addresses', 'pane_bindings', 'agent_session_observations', 'integration_registrations'):
+                db.execute(f'UPDATE {table} SET session_socket_id=?', (endpoint,))
+            db.execute('UPDATE pane_bindings SET pane_id=?', (pane,))
+
+    def test_live_herdr_ghost_binding_is_not_imported(self):
+        self.retarget_binding('/fixture/herdr.sock')
+        state, agents = update.preflight()
+        self.assertEqual(agents, [])
+        self.assertEqual(state['session_count'], 0)
+        self.socket.connect.assert_not_called()
+
+    def test_stopped_herdr_binding_is_not_surveyed(self):
+        self.retarget_binding('/fixture/old-herdr.sock')
+        self.socket.connect.side_effect = FileNotFoundError('missing')
+        state, agents = update.preflight()
+        self.assertEqual(agents, [])
+        self.assertEqual(update.rex_notices(state), [])
+        self.socket.connect.assert_not_called()
+
+    def test_unchecked_rex_preserves_survey_with_hc_registered(self):
+        self.retarget_binding('rex:/fixture/rex.sock')
+        self.socket.connect.side_effect = PermissionError(13, 'denied')
+        registered = update.preflight()
+        self.record.unlink()
+        unregistered = update.preflight()
+        self.assertEqual(registered, unregistered)
+        self.assertEqual(registered[0]['other_servers'], [])
+        self.assertEqual(registered[0]['unchecked_rex_servers'], [('rex:/fixture/rex.sock', 'denied')])
+
+    def test_hc_agent_label_names_herdr_app(self):
+        _, agents = update.preflight()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            update.show_agents(agents, {'workspace': {}, 'tab': {}})
+        self.assertIn('[Herdr app: hc:expected]', output.getvalue())
+
+    def test_hc_metadata_does_not_query_herdr(self):
+        _, agents = update.preflight()
+        with mock.patch.object(update, 'structured', return_value={
+                'result': {'workspaces': [], 'tabs': []}}) as query:
+            update.labels(agents)
+        self.assertEqual(query.call_args_list, [
+            mock.call('workspace', 'list', socket='/fixture/herdr.sock'),
+            mock.call('tab', 'list', socket='/fixture/herdr.sock')])
+
+    def test_hc_stopped_notice_names_herdr_app(self):
+        self.socket.connect.side_effect = FileNotFoundError('missing')
+        state, _ = update.preflight()
+        self.assertEqual(update.rex_notices(state), [
+            'Not counted: the Herdr app server at hc:expected is not running, so its sessions have ended.'])
+
+    def test_hc_unchecked_notice_names_herdr_app(self):
+        self.socket.connect.side_effect = PermissionError('denied')
+        state, _ = update.preflight()
+        self.assertEqual(update.rex_notices(state), [
+            'Counted: could not check the Herdr app server at hc:expected (denied), so its sessions count as open.'])
+
+    def test_hc_wait_prompt_does_not_claim_herdr_session(self):
+        self.socket.connect.side_effect = PermissionError('denied')
+        output = io.StringIO()
+        with mock.patch.object(update, 'registration', return_value='fixture'), \
+                mock.patch.object(update, 'labels', return_value={'workspace': {}, 'tab': {}}), \
+                mock.patch('builtins.input', return_value='2'), contextlib.redirect_stdout(output):
+            update.confirm_when_ready('fixture')
+        self.assertIn('could not check the Herdr app server', output.getvalue())
+        self.assertNotIn('another Herdr session: hc:', output.getvalue())
 
     def test_registered_live_hc_blocks_breaking_update(self):
         state, agents = update.preflight()
