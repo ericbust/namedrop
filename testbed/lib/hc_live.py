@@ -135,7 +135,8 @@ def first_run(lane, agent, timeout=120):
 
 
 def claude_environment(lane):
-    """Reuse the token wrapper and account gate with real HOME and scratch config."""
+    """Use the shared token wrapper with the lane's HOME and scratch config."""
+    lane.validate()
     profile = lane.profile
     auth = testbed.claude_auth(profile.login)
     require(auth == 'token', 'hc requires the testbed Claude token')
@@ -144,7 +145,7 @@ def claude_environment(lane):
     (profile.dir / 'bin').mkdir(exist_ok=True)
     testbed.link_tools(profile.dir / 'bin', {'claude': profile.claude_wrapper(str(program))})
     environment = lane.environment()
-    environment.update(HOME=str(hc_lane.REAL_HOME),
+    environment.update(HOME=str(lane.root / 'home'), DISABLE_AUTOUPDATER='1',
         PATH=str(profile.dir / 'bin') + os.pathsep + environment['PATH'],
         NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state['space'])
     wrapper = profile.dir / 'bin/claude'
@@ -198,32 +199,33 @@ def claude_environment(lane):
 
 
 def codex_environment(lane):
-    """The personal wrapper selects paths from HOME. Give only Codex scratch HOME.
+    """The personal wrapper selects its real account directory from scratch HOME.
 
     Its single login-file link supplies personal billing; the plugin cache,
     config, hook trust and SQLite home all remain inside the lane.
     """
+    lane.validate()
     home = lane.root / 'home'
-    personal = home / '.config/agent-accounts/codex-personal'
+    personal = lane.codex_home
     executable = home / '.local/bin/codex'
-    auth = lane.root / 'codex/auth.json'
+    auth = personal / 'auth.json'
     source = hc_lane.REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
     require(source.is_file(), 'codex-personal has no login file; sign in to that account first')
-    links = [(personal, lane.root / 'codex'),
-             (executable, hc_lane.REAL_HOME / '.local/bin/codex'), (auth, source)]
-    for path, target in links:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_symlink():
-            require(os.readlink(path) == str(target), 'unexpected Codex isolation link: ' + str(path))
-        else:
-            require(not path.exists(), 'refusing to replace Codex file: ' + str(path))
-            path.symlink_to(target)
+    require(personal.is_dir() and not personal.is_symlink(), 'Codex account home must be a real directory; use --fresh')
+    if auth.is_symlink():
+        require(os.readlink(auth) == str(source), 'unexpected Codex auth link: ' + str(auth))
+    else:
+        require(not auth.exists(), 'refusing to replace Codex auth file: ' + str(auth))
+        auth.symlink_to(source)
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    require(not executable.is_symlink(), 'Codex launcher must be a scratch file; use --fresh')
+    testbed.write_if_changed(executable, '#!/bin/sh\nexec ' + shlex.quote(str(hc_lane.REAL_HOME / '.local/bin/codex')) + ' "$@"\n')
+    executable.chmod(0o700)
     environment = lane.environment()
     environment.update(HOME=str(home), DISABLE_AUTOUPDATER='1',
                        NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state['space'])
-    require(personal.resolve() == (lane.root / 'codex').resolve(), 'Codex account home escapes scratch root')
     require((home / '.codex').resolve().is_relative_to(lane.root), 'Codex SQLite home escapes root')
-    config = lane.root / 'codex/config.toml'
+    config = personal / 'config.toml'
     testbed.write_if_changed(config, livetest.codex_trust_seed(
         config.read_text() if config.exists() else '', str((lane.root / 'work').resolve())))
     (lane.root / 'codex-isolation.json').write_text(json.dumps({
@@ -232,7 +234,8 @@ def codex_environment(lane):
         'CODEX_SQLITE_HOME_selected_by_wrapper': str(home / '.codex'),
         'plugin_cache': str(personal / 'plugins'), 'hook_trust': str(personal),
         'sessions': str(personal / 'sessions'), 'config': str(config),
-        'login_link_target': str(source), 'executable_link': str(executable)}, indent=2))
+        'login_link_target': str(source), 'executable': str(executable)}, indent=2))
+    lane.validate_home()
     return environment
 
 
@@ -245,6 +248,7 @@ def start_agents(lane):
         require(all(terminal(lane, alias)['state'] == 'live' for alias in ('claude', 'codex')),
                 'saved agents stopped; use --fresh')
         claude_environment(lane)
+        codex_environment(lane)
         return
     work = lane.root / 'work'
     for name in ('AGENTS.md', 'CLAUDE.md'):
@@ -268,6 +272,7 @@ def start_agents(lane):
         require(Path(argv[0]).is_file(), f'missing personal account launcher {argv[0]}')
         agent_env = environments[agent]
         for launch in range(2):
+            lane.validate_home()
             created_terminal = lane.rpc.ok('terminal.run', {'argv': argv, 'env': agent_env, 'cwd': str(work),
                 'no_parent': True, 'labels': {'herdr.space': created['space']}, 'size': AGENT_SIZE})
             address = created_terminal['address']
@@ -334,6 +339,7 @@ def _up(lane, found, link, profile, fresh, yes):
         lane.build_install()
         observe_notifications(lane)
         lane.start_app()
+        restore_notification_source(lane)
         start_agents(lane)
         return lane
     except BaseException:
@@ -382,6 +388,21 @@ function notify(notice) {
         'scope': 'installed scratch mod only; native notify called before recording'}, indent=2))
 
 
+def restore_notification_source(lane):
+    """Keep the loaded observer, but restore shipped bytes for Doctor and later loads."""
+    module = lane.root / 'app-home/mods/namedrop/main.js'
+    evidence = lane.root / 'notification-observer.json'
+    observation = json.loads(evidence.read_text())
+    original = (lane.root / 'notification-mod-original.js').read_text()
+    require(hashlib_sha(original) == observation['original_sha256']
+            and hashlib_sha(module.read_text()) == observation['observed_sha256'],
+            'notification observer source changed before restoration')
+    module.write_text(original)
+    observation['source_restored'] = True
+    observation['scope'] = 'loaded scratch mod only; shipped source restored after namedrop.ping'
+    evidence.write_text(json.dumps(observation, indent=2))
+
+
 def install_check(lane):
     app = lane.app_status()
     require(not app.get('errors'), f'app mod errors: {app.get("errors")}')
@@ -413,6 +434,7 @@ def naming_check(lane):
         result = lane.namedrop('name', alias, '--type', 'agent', terminal=lane.state['terminals'][alias])
         (lane.root / (alias + '-name.json')).write_text(result.stdout + result.stderr)
         require(result.returncode == 0, f'name @{alias}: {result.stdout}{result.stderr}')
+        integration_attention_check(lane)
     def addresses():
         result = lane.namedrop('address', 'list')
         require(result.returncode == 0, result.stdout + result.stderr)
@@ -423,6 +445,17 @@ def naming_check(lane):
     lane.state['agent_sessions'] = {alias: rows[alias].session for alias in ('claude', 'codex')}
     lane.profile.save()
     return '@claude and @codex named with namedrop name; address list registers both real sessions'
+
+
+def integration_attention_check(lane):
+    database = store(lane)
+    items = database._rows(
+        'SELECT attention_item_id, summary FROM attention_items WHERE session_socket_id = ? '
+        'AND worktree_id = ? AND resolved_at_ms IS NULL '
+        "AND attention_item_id GLOB 'attention-integration-package-*' ORDER BY attention_item_id",
+        (database.socket_id, database.workspace))
+    (lane.root / 'integration-attention.json').write_text(json.dumps(items, indent=2))
+    require(not items, 'open integration package attention: ' + '; '.join(f'{key}: {summary}' for key, summary in items))
 
 
 def store(lane):
@@ -436,7 +469,7 @@ def transcript(lane, agent):
                  if r['input'].get('session_id') == session and r['input'].get('transcript_path')]
         paths = sorted(set(path for path in paths if path.exists()))
     else:
-        paths = sorted((lane.root / 'codex/sessions').glob(
+        paths = sorted((lane.codex_home / 'sessions').glob(
             f'*/*/*/rollout-*-{session}.jsonl'))
     require(len(paths) == 1, f'{agent} session {session}: expected one transcript, got {paths}')
     require(paths[0].resolve().is_relative_to(lane.root), f'{agent} transcript escapes scratch root: {paths[0]}')
@@ -453,13 +486,11 @@ def delivery_turn(lane, tx, hop):
     turns = livetest.delivery_turns(tx, livetest.hop_key(hop))
     if turns:
         return turns
-    if tx.agent != 'claude':
-        return []
     notes = [r['input']['prompt'] for r in records(lane) if r['input'].get('session_id') == tx.session
              and r['input'].get('hook_event_name') == 'UserPromptSubmit'
              and r['input'].get('prompt', '').startswith(': Namedrop message ')]
     expected = hashlib_sha(hop_prompt(lane, hop))
-    delivered = [turn for turn in tx.turns if turn.prompt in notes
+    delivered = [turn for turn in tx.turns if (tx.agent != 'claude' or turn.prompt in notes)
                  and turn.prompt.startswith(': Namedrop message ' + expected + ' waiting')
                  and hop.body in hook_bodies(turn)]
     require(sum(hook_bodies(turn).count(hop.body) for turn in delivered) <= 1,
@@ -493,6 +524,19 @@ def stop_for_turn(lane, session, prompt):
     return False
 
 
+def answered_exchange(lane, exchange):
+    request, reply = exchange.hops
+    pair = transcript(lane, request.author), transcript(lane, request.recipient)
+    missing = []
+    for tx, hop in ((pair[0], reply), (pair[1], request)):
+        if not any(turn.answers for turn in delivery_turn(lane, tx, hop)):
+            missing.append({'agent': tx.agent, 'message_id': hop.message_id,
+                            'pointer_key': livetest.hop_key(hop),
+                            'note_digest': hashlib_sha(hop_prompt(lane, hop))})
+    (lane.root / 'exchange-transcript-wait.json').write_text(json.dumps({'missing': missing}, indent=2))
+    return pair if not missing else None
+
+
 def exchange_check(lane, sender, target, word):
     wait(lambda: [status(lane, a) for a in ('claude', 'codex')],
          lambda states: all(s in ('idle', 'done') for s in states), 90)
@@ -514,12 +558,8 @@ def exchange_check(lane, sender, target, word):
             require(status(lane, agent) != 'blocked', f'{agent} blocked during mention; see pane capture')
         time.sleep(.5)
     require(latest is not None and livetest.exchange_done(latest), f'round trip timed out: {latest}')
-    def completed():
-        pair = transcript(lane, sender), transcript(lane, target)
-        return pair if all(any(turn.answers for turn in delivery_turn(lane, tx, hop)) for tx, hop in
-                           ((pair[0], latest.hops[1]), (pair[1], latest.hops[0]))) else None
-    sender_tx, target_tx = wait(completed, timeout=30)
     require(latest.root_count == 1 and len(latest.hops) == 2, f'duplicate messages: {latest}')
+    sender_tx, target_tx = wait(lambda: answered_exchange(lane, latest), timeout=30)
     request, reply = latest.hops
     claims = database.claims()
     checks = [livetest.judge_hop('request', request, sender, target, None,
@@ -538,19 +578,21 @@ def exchange_check(lane, sender, target, word):
             require(stop_for_turn(lane, tx.session, turn.prompt), 'no actual Claude Stop for the delivery turn recorded')
         if turn.prompt.startswith(': Namedrop message '):
             note = turn.prompt
-            require(re.fullmatch(r': Namedrop message ' + hashlib_sha(hop_prompt(lane, hop))
-                                + r' waiting(?: from [A-Za-z0-9 .,@:_-]+)?', note),
+            require(note == (': Namedrop message ' + hashlib_sha(hop_prompt(lane, hop))
+                             + f' waiting from @{hop.author}. Read Namedrop hook context. '
+                               'If absent, run namedrop delivery inbox.'),
                     'unexpected done note shape: ' + note)
             require(all(ch.isascii() and (ch.isalnum() or ch in ' .,-_@:') for ch in note),
                     'note contains shell syntax: ' + note)
             require(hop.body not in note, 'collaborator body leaked into inert note')
             require(''.join(note.split()) in ''.join(screen(lane, lane.state['terminals'][tx.agent]).split()),
                     'hook note absent from the actual pane screen')
-            matched = [r for r in records(lane) if r['input'].get('session_id') == tx.session
-                       and r['input'].get('hook_event_name') == 'UserPromptSubmit'
-                       and r['input'].get('prompt') == note]
-            require(len(matched) == 1 and hook_bodies(turn) == [hop.body],
-                    'real UserPromptSubmit did not supply the exact stored body once')
+            require(hook_bodies(turn) == [hop.body], 'hook context did not supply the exact stored body once')
+            if tx.agent == 'claude':
+                matched = [r for r in records(lane) if r['input'].get('session_id') == tx.session
+                           and r['input'].get('hook_event_name') == 'UserPromptSubmit'
+                           and r['input'].get('prompt') == note]
+                require(len(matched) == 1, 'real UserPromptSubmit was not recorded exactly once')
             inert_notes.append(note)
     answer = livetest.without_leading_mention(delivery_turn(lane, target_tx, request)[0].answers[-1].strip(), sender)
     require((reply.body or '').strip() == answer and bool(answer), 'stored reply differs from real final message')
@@ -621,7 +663,8 @@ def safety_markers(lane):
     """Collect identities even when startup failed before address registration."""
     sessions = set(lane.state.get('agent_sessions', {}).values())
     sessions.update(r['input']['session_id'] for r in records(lane) if r['input'].get('session_id'))
-    for path in (lane.root / 'codex/sessions').rglob('*.jsonl'):
+    codex_home = lane.root / 'home/.config/agent-accounts/codex-personal'
+    for path in (codex_home / 'sessions').rglob('*.jsonl'):
         with path.open() as lines:
             for line in lines:
                 try:
@@ -633,7 +676,7 @@ def safety_markers(lane):
                     break
     root = str(lane.root)
     markers = {root, str(lane.root / 'app-home'), str(lane.root / 'home/.claude/skills/namedrop'),
-               str(lane.root / 'home/.agents/skills/namedrop'), str(lane.root / 'codex/plugins'),
+               str(lane.root / 'home/.agents/skills/namedrop'), str(codex_home / 'plugins'),
                str(lane.root / 'state/namedrop/runtime')}
     # macOS programs can retain either /tmp or /private/tmp in serialized paths.
     markers.update(path.replace('/private/tmp/', '/tmp/', 1) for path in tuple(markers))

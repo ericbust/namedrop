@@ -438,12 +438,13 @@ address, actual size and scratch layout path. `agent-sizes.jsonl` retains
 successful size observations. No personal window or layout is resized.
 
 Both agents use personal billing with `DISABLE_AUTOUPDATER=1`.
-Claude keeps the real HOME and uses scratch `CLAUDE_CONFIG_DIR` under the lane root.
+Claude uses the profile's scratch HOME and scratch `CLAUDE_CONFIG_DIR` under the lane root,
+through the same personal-account token wrapper as the Herdr lane.
 Its theme, onboarding and work-folder trust are seeded with the shared testbed helpers.
 A trust dialog is fatal and receives no keypress. Claude never uses the personal
 Claude configuration or `~/.claude`. The token is neither copied nor logged.
-Codex uses its personal launcher with scratch HOME and a symlink to the personal account login file.
-Its account directory points to the scratch Codex configuration; the driver
+Codex uses its personal launcher with the same scratch HOME and a symlink to the personal account login file.
+Its `CODEX_HOME` is the real directory `home/.config/agent-accounts/codex-personal`, so Namedrop can install its rules there. The driver
 never copies credentials or explicitly writes the login file. Codex itself can refresh
 credentials through this symlink. OpenAI's [file auth backend](https://github.com/openai/codex/blob/main/codex-rs/login/src/auth/storage.rs)
 resolves the auth path with [resolve_auth_file](https://github.com/openai/codex/blob/main/codex-rs/login/src/auth/storage_file.rs),
@@ -451,7 +452,15 @@ then replaces the resolved file when saving. This can update the personal login 
 it is not credential write isolation. The snapshot retains only its hash and metadata,
 and reports any change as information with a token-refresh note. No token is copied
 into evidence. This source check describes upstream main, not a version guarantee
-for the locally installed Codex. Installation writes only the scratch HOME.
+for the locally installed Codex. Installation uses the same HOME and Codex directory as the agents,
+so `home/.config/namedrop/state-directory`, agent packages and hooks select the same scratch install.
+Before any agent starts, the driver walks every link under the lane's HOME, including internal directory aliases.
+Nothing under the lane's HOME may link into the person's HOME, except Codex's single `auth.json` link.
+All other link targets must stay inside the lane. A scratch `~/.local/bin/claude`, if created,
+must also resolve inside the lane. The Codex launcher is a scratch script, with no executable link into personal HOME.
+This is the safety invariant; retaining the person's HOME is not a safety measure.
+The historical Claude relink incident involved scratch paths leading into personal HOME.
+The post-run check still verifies the person's `~/.local/bin/claude` link and never repairs it.
 Claude loads the archive-installed Namedrop directory as an enabled plugin through
 scratch marketplace and installation records. Its `hooks/hooks.json`, scripts,
 matchers, timeouts and async flags remain unchanged. Separate settings hooks record
@@ -470,7 +479,9 @@ receives Down then Enter to select "Trust all and continue". The driver parks
 and kills that terminal, restarts Codex in a new tab, and records
 `codex-trust-restart.json`. A second hook review fails instead of looping.
 
-`test` names both agents with `namedrop name` and requires both registered
+`test` names both agents with `namedrop name` and immediately fails on any open
+`attention-integration-package-*` item, printing its summary and saving `integration-attention.json`.
+It requires both registered
 sessions in `address list`, then checks the loaded mod, pane Doctor and fresh
 bridge heartbeat. Doctor entries at severity `info` print as information; any
 other severity fails, including `ND-HC-*`. It sends the CHECKLIST `pong` and
@@ -486,7 +497,11 @@ It opens every popup, reads its first screen and checks that closing removes
 the terminal and process. Reply notification evidence comes from a testbed observer
 added only to the installed scratch mod. The observer calls native `notify()` first,
 then records its content and observation time. `notification-mod-original.js` and
-`notification-observer.json` retain the original source and both hashes. No product
+`notification-observer.json` retain the original source and both hashes. After the
+mod answers `namedrop.ping`, the driver restores the shipped source on disk and
+records `source_restored`. The loaded observer still supplies receipts; a reload
+that discards it cannot pass notification verification without new receipts.
+Doctor compares the actual restored files without filtering `ND-HC-003`. No product
 source or installed hook is rewritten. Each run truncates `reply-notifications.jsonl`.
 Both exchanges must settle, and each reply needs a notification naming its sender
 or body observed after its store creation time. Overlay presence alone does not count.

@@ -154,6 +154,7 @@ class Lane:
         self.link = Path(link or self.state.get('hc_link', REPO)).expanduser().resolve()
         self.hcx_path = REPO / 'experimental/hc/spike/hcx'
         self.binary = self.root / 'state/namedrop/runtime/namedrop'
+        self.codex_home = self.root / 'home/.config/agent-accounts/codex-personal'
         self.endpoint = self.state.get('hc_endpoint', '')
         self.rpc = self.events = None
         self.recorder = None
@@ -206,13 +207,38 @@ class Lane:
             require(marker.is_file() and not marker.is_symlink(), 'refusing unmarked scratch root ' + str(self.root))
             require(json.loads(marker.read_text()) == {'profile': str(self.profile.dir), 'session': self.session},
                     'scratch root belongs to another profile')
+        self.validate_home()
+
+    def validate_home(self):
+        home = self.root / 'home'
+        auth = self.codex_home / 'auth.json'
+        source = REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
+        visited = set()
+        for directory, directories, files in os.walk(home, followlinks=True):
+            resolved = Path(directory).resolve()
+            if resolved in visited:
+                directories.clear()
+                continue
+            visited.add(resolved)
+            for name in directories + files:
+                path = Path(directory) / name
+                if not path.is_symlink():
+                    continue
+                target = path.resolve()
+                if path == auth and os.readlink(path) == str(source):
+                    require(source.is_file(), 'Codex auth link has no personal login file')
+                    continue
+                require(target.is_relative_to(self.root) and not target.is_relative_to(REAL_HOME),
+                        f'scratch HOME link escapes lane: {path} -> {target}')
 
     def create(self):
         self.validate()
         self.root.mkdir(mode=0o700, exist_ok=True)
         (self.root / '.namedrop-hc').write_text(json.dumps({'profile': str(self.profile.dir), 'session': self.session}))
-        for name in ('logs', 'bin', 'work', 'home', 'codex', 'claude'):
+        for name in ('logs', 'bin', 'work', 'home', 'claude'):
             (self.root / name).mkdir(exist_ok=True)
+        require(not self.codex_home.is_symlink(), 'Codex account home must be a real directory; use --fresh')
+        self.codex_home.mkdir(parents=True, exist_ok=True)
         self.state.update(purpose='hc', hc_root=str(self.root), hc_link=str(self.link), hc_session=self.session)
         self.profile.save()
 
@@ -230,7 +256,7 @@ class Lane:
         environment = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
         environment.update(HERDR_APP_BIN_PATH=str(self.root / 'Herdr.app/Contents/MacOS/Herdr'),
                            NAMEDROP_STATE_DIR=str(self.root / 'state/namedrop'),
-                           CLAUDE_CONFIG_DIR=str(self.root / 'claude'), CODEX_HOME=str(self.root / 'codex'),
+                           CLAUDE_CONFIG_DIR=str(self.root / 'claude'), CODEX_HOME=str(self.codex_home),
                            DISABLE_AUTOUPDATER='1', XDG_CACHE_HOME=str(self.root / 'cache'),
                            XDG_CONFIG_DIRS=str(self.root / 'config-dirs'),
                            XDG_DATA_DIRS=str(self.root / 'data-dirs'))
@@ -302,6 +328,9 @@ class Lane:
         package = unpack / archive.name.removesuffix('.tar.gz')
         result = self.run(['sh', package / 'scripts/install.sh', '--host', 'hc', '--yes'], log='install')
         require(f'State directory: {self.root}/state/namedrop' in result.stdout, 'installer selected another state directory')
+        record = self.root / 'home/.config/namedrop/state-directory'
+        require(record.read_text().strip() == str(self.root / 'state/namedrop'),
+                'scratch HOME install record selects another state directory')
         require(not shutil.which('herdr', path=self.environment()['PATH']), 'Herdr found on install PATH')
         require(not shutil.which('rex', path=self.environment()['PATH']), 'Rex found on install PATH')
         self.state.update(hc_installed=True, archive_root=str(package))
@@ -513,6 +542,7 @@ class Lane:
         for key in ('terminals', 'space', 'hc_app_started'):
             self.state.pop(key, None)
         attempt('profile save', self.profile.save)
+        attempt('scratch HOME links', self.validate_home)
         attempt('Claude launcher', claude_link)
         (self.root / 'cleanup-errors.json').write_text(json.dumps(errors, indent=2))
         require(not errors, 'cleanup errors: ' + '; '.join(errors))

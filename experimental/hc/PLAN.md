@@ -20,6 +20,7 @@ One `namedrop` binary, one store, three hosts: Herdr TUI, Rex (beta), Herdr app 
 - Remote machines (`m/t7`): out of v1; refuse non-local addresses like Rex's locality rule.
 
 ## Safety rules for every agent
+- Lane F's agent and installer HOME is the profile's scratch HOME. Nothing under that HOME may link into the person's HOME, except Codex's single `auth.json` link. All other links, including a scratch `~/.local/bin/claude`, must resolve inside the lane. Claude uses the shared personal-account token wrapper, scratch `CLAUDE_CONFIG_DIR` and `DISABLE_AUTOUPDATER=1`. Codex's account directory is a real directory. Keep the post-run check of the person's Claude launcher link. This supersedes the earlier instruction to retain real HOME for Claude.
 - Any `hc` call autostarts a core and (before 0.1.23) leaks the caller's env into it. Always `HC_SESSION=nd-<lane>` with scratch `XDG_STATE_HOME`/`XDG_RUNTIME_DIR` and `HERDR_APP_HOME`; never the default session, never the person's window. Upstream binaries for probes go in a scratch dir, not `~/.local/bin`.
 - Never touch the real Herdr socket (existing rule). Rex probes use a scratch Rex server.
 - Builds run in their own worktree; CI command `cargo test --locked --all-targets` before hand-back.

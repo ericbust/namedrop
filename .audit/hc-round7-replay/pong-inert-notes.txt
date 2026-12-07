@@ -1,0 +1,5 @@
+: Namedrop message 87ef38713823d7b9e3ff418a57e2e25d935e647a86ddbabf40bfa7de06faad07 waiting from @claude. Read Namedrop hook context. If absent, run namedrop delivery inbox.
+: Namedrop message a29200c19d91d34cb999fd72448ebe78741d2ab3e5ddc90a514e256d193185a3 waiting from @codex. Read Namedrop hook context. If absent, run namedrop delivery inbox.
+/bin/zsh -f -i [setopt extendedglob nullglob interactivecomments globsubst] -> 2 notes, status 0, no output, cwd/files unchanged
+/bin/bash --noprofile --norc -i [shopt -s extglob] -> 2 notes, status 0, no output, cwd/files unchanged
+/bin/sh -i [default options] -> 2 notes, status 0, no output, cwd/files unchanged

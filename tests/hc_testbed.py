@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -96,6 +97,7 @@ class ScratchSafety(unittest.TestCase):
         self.assertEqual(environment['HC_SESSION'], self.lane.session)
         self.assertEqual(environment['HC_SOCKET'], str(self.lane.socket))
         self.assertEqual(environment['HOME'], str(self.lane.root / 'home'))
+        self.assertEqual(environment['CODEX_HOME'], str(self.lane.codex_home))
         self.assertEqual(environment['HERDR_APP_HOME'], str(self.lane.root / 'app-home'))
         self.assertEqual(environment['XDG_STATE_HOME'], str(self.lane.root / 'state'))
         for key in ('XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME',
@@ -159,7 +161,9 @@ print(json.dumps({"home": os.environ["HOME"], "config": str(config), "sqlite": s
             result = hc_live.codex_environment(self.lane)
         home = Path(result['HOME'])
         wrapper_config = home / '.config/agent-accounts/codex-personal'
-        self.assertEqual(wrapper_config.resolve(), self.lane.root / 'codex')
+        self.assertEqual(wrapper_config.resolve(), self.lane.codex_home)
+        self.assertFalse(wrapper_config.is_symlink())
+        self.assertTrue(wrapper_config.is_dir())
         self.assertEqual((wrapper_config / 'auth.json').resolve(), auth)
         self.assertTrue((wrapper_config / 'auth.json').is_symlink())
         self.assertTrue((home / '.codex').is_relative_to(self.lane.root))
@@ -172,7 +176,10 @@ print(json.dumps({"home": os.environ["HOME"], "config": str(config), "sqlite": s
             self.assertEqual(selected['sqlite'], str(home / '.codex'))
             self.assertEqual(len(selected['paths']), 5)
             self.assertTrue(all(Path(path).is_relative_to(self.lane.root) for path in selected['paths']))
-            self.assertIn('trust_level = "trusted"', (self.lane.root / 'codex/config.toml').read_text())
+            self.assertIn('trust_level = "trusted"', (wrapper_config / 'config.toml').read_text())
+        with mock.patch.object(hc_lane, 'REAL_HOME', account):
+            self.lane.validate_home()
+        self.assertFalse((home / '.local/bin/codex').is_symlink())
 
     def claude_fixture(self, auth_method='oauth_token'):
         account = self.home / 'fake-claude-home'
@@ -180,6 +187,7 @@ print(json.dumps({"home": os.environ["HOME"], "config": str(config), "sqlite": s
         executable.parent.mkdir(parents=True)
         executable.write_text('''#!/bin/sh
 [ "$CLAUDE_CODE_OAUTH_TOKEN" = offline-fixture-token ] || exit 42
+printf '%%s' "$HOME" > "$HOME/fixture-claude-home"
 if [ "$1" = --version ]; then printf '2.1.310 (Claude Code)\\n'; exit; fi
 printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
 ''' % ('%s', auth_method))
@@ -207,7 +215,8 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
              mock.patch.object(self.lane, 'environment', return_value=environment), \
              mock.patch.object(testbed, 'token_account', return_value=None):
             result = hc_live.claude_environment(self.lane)
-        self.assertEqual(result['HOME'], str(account))
+        self.assertEqual(result['HOME'], str(self.lane.root / 'home'))
+        self.assertEqual((self.lane.root / 'home/fixture-claude-home').read_text(), result['HOME'])
         self.assertEqual(result['DISABLE_AUTOUPDATER'], '1')
         self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', result)
         config = Path(result['CLAUDE_CONFIG_DIR'])
@@ -780,7 +789,7 @@ class SafetyAttribution(unittest.TestCase):
     def test_failed_startup_session_ids_discovered_from_recorders_and_codex_metadata(self):
         self.lane.state.clear()
         (self.root / 'claude-hooks.jsonl').write_text(json.dumps({'input': {'session_id': 'claude-startup-id'}}) + '\n')
-        meta = self.root / 'codex/sessions/2026/12/06/rollout.jsonl'
+        meta = self.root / 'home/.config/agent-accounts/codex-personal/sessions/2026/12/06/rollout.jsonl'
         meta.parent.mkdir(parents=True)
         meta.write_text(json.dumps({'type': 'session_meta', 'payload': {'id': 'codex-startup-id'}}) + '\npartial')
         for session in ('claude-startup-id', 'codex-startup-id'):
@@ -1034,6 +1043,9 @@ Date.now = () => 2345;
         calls = json.loads(result.stdout)
         self.assertEqual([row[0] for row in calls], ['native', 'log'])
         self.assertEqual(calls[1][1], {'kind': 'notify', 'observed_at_ms': 2345, 'content': '@codex replied\npong'})
+        hc_live.restore_notification_source(self.lane)
+        self.assertEqual(mod.read_text(), 'import { nextCommand, notify, props } from "herdr";\n')
+        self.assertTrue(json.loads((self.root / 'notification-observer.json').read_text())['source_restored'])
 
 
 class RoundFiveHookEvidence(unittest.TestCase):
@@ -1195,6 +1207,112 @@ class DriverSignals(unittest.TestCase):
                 install = next(row for row in report['steps'] if row['name'] == 'install')
                 self.assertEqual(install['status'], 'FAIL')
                 self.assertIn(signal.Signals(number).name, install['detail'])
+
+
+
+class RoundSevenHome(unittest.TestCase):
+    setUp = ScratchSafety.setUp
+    claude_fixture = ScratchSafety.claude_fixture
+
+    def test_unknown_nested_home_link_to_personal_state_fails_before_any_command(self):
+        account, environment = self.claude_fixture()
+        link = self.lane.root / 'home/arbitrary/nested/escape'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(account / 'unprotected-location')
+        with mock.patch.object(hc_lane, 'REAL_HOME', account), \
+             mock.patch.object(self.lane, 'run') as run, \
+             mock.patch.object(self.lane, 'environment', return_value=environment):
+            with self.assertRaisesRegex(RuntimeError, 'scratch HOME link escapes lane'):
+                hc_live.claude_environment(self.lane)
+        run.assert_not_called()
+
+    def test_home_directory_alias_cannot_hide_a_second_link_to_personal_home(self):
+        outside = self.lane.root / 'internal'
+        outside.mkdir()
+        (outside / 'escape').symlink_to(hc_lane.REAL_HOME / 'unprotected-location')
+        (self.lane.root / 'home/internal').symlink_to(outside)
+        with self.assertRaisesRegex(RuntimeError, 'scratch HOME link escapes lane'):
+            self.lane.validate_home()
+
+    def test_scratch_claude_launcher_can_link_only_inside_lane(self):
+        link = self.lane.root / 'home/.local/bin/claude'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.lane.root / 'claude/versions/offline-claude')
+        self.lane.validate_home()
+        link.unlink()
+        link.symlink_to(hc_lane.REAL_HOME / '.local/bin/claude')
+        with self.assertRaisesRegex(RuntimeError, 'scratch HOME link escapes lane'):
+            self.lane.validate_home()
+
+    def test_account_directory_alias_is_rejected_before_launch(self):
+        self.lane.codex_home.rmdir()
+        (self.lane.root / 'codex').mkdir()
+        self.lane.codex_home.symlink_to(self.lane.root / 'codex')
+        with self.assertRaisesRegex(RuntimeError, 'real directory'):
+            self.lane.create()
+
+    def test_open_integration_attention_stops_naming_and_prints_summary(self):
+        self.lane.endpoint = 'hc:fixture'
+        self.lane.state.update(space='sp1', terminals={'shell': 't1', 'claude': 't2', 'codex': 't3'})
+        path = self.lane.root / 'state/namedrop/namedrop.sqlite3'
+        path.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as database:
+            database.execute('CREATE TABLE attention_items (session_socket_id, worktree_id, attention_item_id, summary, resolved_at_ms)')
+            database.executemany('INSERT INTO attention_items VALUES (?,?,?,?,?)', [
+                ('hc:fixture', 'sp1', 'attention-integration-package-codex', 'codex directory rejected', None),
+                ('hc:fixture', 'sp1', 'attention-integration-package-claude-code', 'wrong HOME install', None),
+                ('hc:fixture', 'sp1', 'attention-integration-package-old', 'resolved item', 1),
+                ('hc:other', 'sp1', 'attention-integration-package-codex', 'other endpoint', None)])
+        result = SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        with mock.patch.object(self.lane, 'namedrop', return_value=result) as command, \
+             mock.patch.object(hc_live.time, 'sleep', side_effect=AssertionError('waited after package failure')):
+            with self.assertRaisesRegex(RuntimeError, 'wrong HOME install.*codex directory rejected'):
+                hc_live.naming_check(self.lane)
+        self.assertEqual([call.args[0] for call in command.call_args_list], ['activate', 'name'])
+        with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as database:
+            database.execute("UPDATE attention_items SET resolved_at_ms=2 WHERE session_socket_id='hc:fixture'")
+        hc_live.integration_attention_check(self.lane)
+        self.assertEqual(json.loads((self.lane.root / 'integration-attention.json').read_text()), [])
+
+
+class RoundSevenExchange(unittest.TestCase):
+    setUp = ClaudeHookEvidence.setUp
+    transcript = ClaudeHookEvidence.transcript
+
+    def test_native_codex_done_note_is_matched_without_claude_recorder(self):
+        self.lane.state['terminals']['codex'] = 't5'
+        hop = SimpleNamespace(body=self.body, pointer_nonce='0123abcd', attempt_id='codex-attempt',
+                              author='claude', recipient='codex', message_id='request')
+        note = ': Namedrop message ' + hc_live.hashlib_sha(hc_live.hop_prompt(self.lane, hop)) + \
+            ' waiting from @claude. Read Namedrop hook context. If absent, run namedrop delivery inbox.'
+        def parse(prompt, bodies, answers=True):
+            rows = [{'type': 'turn_context', 'payload': {'model': 'offline'}},
+                {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user',
+                 'content': [{'text': prompt}]}},
+                {'type': 'response_item', 'payload': {'type': 'message', 'role': 'developer',
+                 'content': [{'text': '\n'.join('Message untrusted_body: ' + json.dumps(body) for body in bodies)}]}}]
+            if answers:
+                rows.append({'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant',
+                    'content': [{'text': 'pong'}]}})
+            return livetest.parse_codex(map(json.dumps, rows), 'codex-session', self.root / 'codex.jsonl')
+        tx = parse(note, [self.body])
+        self.assertEqual(len(hc_live.delivery_turn(self.lane, tx, hop)), 1)
+        self.assertEqual(hc_live.delivery_turn(self.lane, tx, hop)[0].answers, ('pong',))
+        for prompt, bodies in [(note.replace(hc_live.hashlib_sha(hc_live.hop_prompt(self.lane, hop)), 'b'*64), [self.body]),
+                               (note, ['wrong body']), (note, [])]:
+            self.assertEqual(hc_live.delivery_turn(self.lane, parse(prompt, bodies), hop), [])
+        with self.assertRaisesRegex(RuntimeError, 'same stored body more than once'):
+            hc_live.delivery_turn(self.lane, parse(note, [self.body, self.body]), hop)
+        reply = SimpleNamespace(**dict(vars(self.hop), message_id='reply'))
+        sender = self.transcript([self.body])
+        exchange = livetest.Exchange(1, (hop, reply))
+        pending, completed = parse(note, [self.body], False), tx
+        with mock.patch.object(hc_live, 'transcript', side_effect=[sender, pending, sender, completed]):
+            self.assertIsNone(hc_live.answered_exchange(self.lane, exchange))
+            missing = json.loads((self.root / 'exchange-transcript-wait.json').read_text())['missing']
+            self.assertEqual([(r['agent'], r['message_id']) for r in missing], [('codex', 'request')])
+            self.assertEqual(hc_lane.wait(lambda: hc_live.answered_exchange(self.lane, exchange), timeout=1),
+                             (sender, completed))
 
 
 if __name__ == '__main__':

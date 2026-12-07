@@ -128,6 +128,46 @@ fn bounded_for(mut child: Child, timeout: Duration) -> Output {
 }
 
 #[test]
+fn hc_profile_account_directory_installs_codex_package_without_following_a_directory_link() {
+    let f = Fixture::new();
+    let account = f.0.join("home/.config/agent-accounts/codex-personal");
+    let old_codex = f.0.join("codex");
+    fs::create_dir_all(account.parent().unwrap()).unwrap();
+    fs::create_dir(&old_codex).unwrap();
+    symlink(&old_codex, &account).unwrap();
+    let install = || {
+        bounded(
+            f.command(false)
+                .env("CODEX_HOME", &account)
+                .env("CLAUDE_CONFIG_DIR", f.0.join("claude"))
+                .args(["--input-json", "{\"confirmed\":true}"])
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let rejected = install();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    assert!(
+        String::from_utf8_lossy(&rejected.stdout).contains("is not a regular directory"),
+        "{rejected:?}"
+    );
+    fs::remove_file(&account).unwrap();
+    fs::create_dir(&account).unwrap();
+    let installed = install();
+    assert!(installed.status.success(), "{installed:?}");
+    assert!(account.join("rules/namedrop.rules").is_file());
+    assert!(account.join("config.toml").is_file());
+    assert!(f.0.join("home/.agents/skills/namedrop/SKILL.md").is_file());
+    assert!(!fs::symlink_metadata(&account).unwrap().is_symlink());
+    assert_eq!(
+        fs::read_to_string(f.0.join("home/.config/namedrop/state-directory"))
+            .unwrap()
+            .trim(),
+        f.0.join("state").to_str().unwrap()
+    );
+}
+
+#[test]
 fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
     let f = Fixture::new();
     let rex = [
