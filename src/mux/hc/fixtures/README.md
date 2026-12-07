@@ -37,3 +37,70 @@ Recorded 2026-12-06 with the same core/app versions, using `claude-personal`.
 
 The decision and final acceptance results are in `experimental/hc/lanes/d-live.md`.
 - `d_delivery.jsonl` records the final real-adapter acceptance run. Idle input arrived once with an ambiguous acknowledgement, done input was not typed, and an agent prompt after `/exit` was never typed into the shell. The harness exits 1 for the unresolved done-delivery requirement.
+
+## Lane R observer regression
+
+`observe.jsonl` records the raw first DATA paint from `terminal.attach` with
+`observe:true, history:0` on a scratch core 0.1.23. A shell printed a dim Codex
+placeholder and a footer at 120 columns by 40 rows. No real agent ran. The paint
+preserves SGR intensity, unlike `terminal.read`, and ends with the core's
+`CSI ?9001l` marker. `paint/tests.rs` checks the recording and every partial
+prefix; `tests/hc_dispatch.rs` checks Codex done/idle dispatch and draft holds
+through a fake framed RPC peer.
+
+## Lane R keyboard-control regression
+
+`composers.json` contains eight shell replays recorded on scratch core 0.1.23.
+The composer excerpts come from the existing Herdr ANSI fixtures for Claude
+2.1.322 and Codex 0.167.0. Each synthetic variant is labeled. The shell enables
+ModifyOtherKeys as the saved Claude 2.1.337 snapshot does. These are not live
+Claude or Codex idle captures. The cases cover empty boxes, dim hints, typed
+placeholder text, and typed drafts followed by dim hints in both programs.
+Each observer requests 80x24 while the terminal stays 120x40 before attach,
+in the attach reply, and after detach.
+
+`claude-shutdown.json` reconstructs a core paint from the stopped evidence
+snapshot in `/private/tmp/ndhd-uvlqiugg`. It retains the shutdown SIGHUP warning
+in the composer and must not be treated as an idle fixture. Its `reference_ansi`
+uses Herdr's styled formatter options. Core paint includes `CSI >4;2m` to
+restore ModifyOtherKeys; Herdr's styled selection excludes keyboard extras.
+The decoder skips that nonvisual control while retaining visual SGR.
+
+`paint/tests.rs` compares the replayed cells, faint attributes, and reverse
+attributes with the Herdr reference through the actual draft parser's cell
+reader. `tests/hc_dispatch.rs` checks dispatch or holds for every replay in
+idle and done, plus malformed paints and the round-4 Codex cases.
+
+Capture a real idle composer on an already running scratch core with
+`experimental/hc/spike/capture_composer.py --root <scratch-root> --terminal tX
+--agent claude-code --out <capture.json>` (or `--agent codex`). The probe never
+starts a program or core and checks that observer attach preserves dimensions.
+Real idle-agent captures and the full delivery acceptance run remain with the
+coordinator; commands and limits are in `BLOCKED.md`.
+
+## Lane R decoder tolerance
+
+The round-6 decoder tests preserve the round-5 recordings and exercise the
+formatter's explicit control list. Keyboard, mouse, focus, cursor-shape,
+protection, palette, title, directory, and hyperlink controls retain cell text
+and intensity. Insert mode permits formatter appends and its final-cell
+reprint; an insertion that would shift existing cells holds the read. Newline
+mode resets the column on LF. Unknown modes and OSC commands fail closed.
+
+Scroll margins and charset restoration are accepted after cell content. Later
+text or line erasure that depends on these unmodeled settings fails closed.
+Origin mode, disabled autowrap, grapheme mode, and cursor restoration also hold
+if later text depends on them. DECSTR resets this restriction when the core
+paints its alternate screen. These are compatibility limits, including a
+pending-wrap reprint after restored margins.
+
+`tests/hc_dispatch.rs` exercises Claude and Codex bindings in idle and done,
+including normal-intensity drafts, dim hints, and OSC strings containing an
+ESC immediately before BEL. Refused framing and a never-finished first paint
+hold without any send or delivery attempt within a bounded observation call.
+Kind 7 is explicitly refused before reading its payload; the 8 MiB adapter
+limit governs observer frames.
+
+These new protocol tests use synthetic controls and existing recordings.
+Genuine live Claude and Codex paints for empty, hinted, and typed composers
+are still missing; shell replays do not satisfy that evidence requirement.

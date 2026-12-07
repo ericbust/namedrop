@@ -39,6 +39,28 @@ fn terminal() -> Value {
         "foreground":{"pid":11},"status":{"app":"claude-code","state":"idle"},
         "reported":true,"rows":30})
 }
+fn doctor_terminal() -> Value {
+    use crate::mux::processes::{LocalProcesses, LocalRead, ThisMachine};
+    let pid = std::process::id();
+    let LocalRead::Alive(process) = ThisMachine.read(pid) else {
+        panic!("test process is live")
+    };
+    let mut t = terminal();
+    t["foreground"]["pid"] = pid.into();
+    t["labels"]["namedrop.session"] = serde_json::to_string(&super::super::binding::Binding {
+        endpoint: "hc:test".into(),
+        terminal: "t7".into(),
+        created_ms: 42,
+        program: 10,
+        foreground: process.incarnation.0.clone(),
+        agent: process.incarnation.0,
+        runtime: "claude-code".into(),
+        session: "doctor-session".into(),
+    })
+    .unwrap()
+    .into();
+    t
+}
 fn expected(terminal: &Value) -> AgentIdentity {
     super::super::read::pane_facts_bound(
         wire::decode(terminal.clone()).unwrap(),
@@ -56,6 +78,14 @@ struct TestMux {
 }
 impl TestMux {
     fn new(replies: Vec<(&'static str, Value)>, budget: Budget, delay_input: bool) -> Self {
+        Self::with_before_reply(replies, budget, delay_input, |_| {})
+    }
+    fn with_before_reply(
+        replies: Vec<(&'static str, Value)>,
+        budget: Budget,
+        delay_input: bool,
+        mut before_reply: impl FnMut(&Value) + Send + 'static,
+    ) -> Self {
         let state = Scratch::new();
         let path = state.path().join("s");
         let listener = UnixListener::bind(&path).unwrap();
@@ -73,6 +103,7 @@ impl TestMux {
                 assert!(request["params"].get("caller").is_none());
                 assert!(request["params"].get("force").is_none());
                 observed.lock().unwrap().push(request.clone());
+                before_reply(&request);
                 if delay_input && method == "terminal.send" {
                     thread::sleep(Duration::from_millis(80));
                 }
@@ -100,6 +131,13 @@ impl TestMux {
             server: Some(server),
         }
     }
+    fn doctor_destination(&self) -> crate::hc_assistance::Destination {
+        crate::hc_assistance::Destination {
+            state_directory: self.state.path().to_owned(),
+            endpoint: "hc:runtime-key".into(),
+            now_ms: 100,
+        }
+    }
     fn prompt(&self, expect: &AgentIdentity) -> InputOutcome {
         self.prompt_with_owner(
             expect,
@@ -116,6 +154,17 @@ impl TestMux {
         effects.prompt(
             &self.mux,
             owner,
+            PromptRequest {
+                expect,
+                text: "hello",
+            },
+        )
+    }
+    fn doctor_prompt(&self, expect: &AgentIdentity) -> InputOutcome {
+        let effects = PaneEffects::acquire(self.state.path(), "hc:test", "t7").unwrap();
+        effects.doctor_prompt(
+            &self.mux,
+            &self.doctor_destination(),
             PromptRequest {
                 expect,
                 text: "hello",
@@ -299,7 +348,7 @@ fn done_declines_other_prompt_owners_without_building_or_sending_a_note() {
         );
         assert!(matches!(
             test.prompt_with_owner(&expect, &owner),
-            InputOutcome::Declined(Retry::OnEvent, why) if why.contains("only take a delivery note")
+            InputOutcome::Declined(Retry::OnEvent, why) if why.contains("only take an owned note")
         ));
         assert_eq!(test.finish().len(), 1, "non-delivery prompt typed a note");
     }
@@ -337,6 +386,384 @@ fn done_rereads_same_program_and_sends_only_one_inert_note() {
 }
 
 #[test]
+fn doctor_uses_full_idle_prompt_and_only_an_inert_note_after_done_recheck() {
+    for state in ["idle", "done"] {
+        let mut t = doctor_terminal();
+        t["status"]["state"] = state.into();
+        let expect = expected(&t);
+        let mut replies = vec![("terminal.get", t.clone())];
+        if state == "done" {
+            replies.push(("terminal.get", t));
+        }
+        replies.push((
+            "terminal.send",
+            json!({"status":state,"started":true,"turn":1}),
+        ));
+        let test = TestMux::new(replies, Budget::ADAPTER_DEFAULT, false);
+        assert_eq!(test.doctor_prompt(&expect), InputOutcome::Delivered);
+        if state == "idle" {
+            assert!(!std::fs::read_dir(test.state.path()).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("hc-doctor-")
+            }));
+        }
+        let saved = crate::hc_assistance::take(
+            test.state.path(),
+            "hc:runtime-key",
+            "t7",
+            "doctor-session",
+            &crate::hc_assistance::note("hello"),
+            101,
+        );
+        assert_eq!(
+            saved.as_deref(),
+            if state == "done" { Some("hello") } else { None }
+        );
+        let requests = test.finish();
+        let params = &requests.last().unwrap()["params"];
+        if state == "idle" {
+            assert_eq!(params, &json!({"terminal":"t7","text":"hello","if":"idle"}));
+        } else {
+            assert_eq!(
+                params,
+                &json!({"terminal":"t7","text":crate::hc_assistance::note("hello")})
+            );
+            assert!(crate::pointer::shell_inert(
+                params["text"].as_str().unwrap()
+            ));
+        }
+    }
+}
+
+#[test]
+fn doctor_done_keeps_guidance_only_when_the_note_may_have_landed() {
+    let mut t = doctor_terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    for (reply, keep) in [
+        (json!({"status":"done","started":true,"turn":1}), true),
+        (json!({"status":null,"started":null,"turn":1}), true),
+        (
+            json!({"error":{"message":"no","data":{"kind":"cancelled"}}}),
+            true,
+        ),
+        (
+            json!({"error":{"message":"no","data":{"kind":"status_mismatch"}}}),
+            false,
+        ),
+        (
+            json!({"error":{"message":"no","data":{"kind":"blocked"}}}),
+            false,
+        ),
+        (
+            json!({"error":{"message":"no","data":{"kind":"invalid_params"}}}),
+            false,
+        ),
+    ] {
+        let test = TestMux::new(
+            vec![
+                ("terminal.get", t.clone()),
+                ("terminal.get", t.clone()),
+                ("terminal.send", reply),
+            ],
+            Budget::ADAPTER_DEFAULT,
+            false,
+        );
+        let outcome = test.doctor_prompt(&expect);
+        assert_eq!(
+            matches!(
+                outcome,
+                InputOutcome::Delivered | InputOutcome::Ambiguous(_)
+            ),
+            keep
+        );
+        let files: Vec<_> = std::fs::read_dir(test.state.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("hc-doctor-")
+            })
+            .collect();
+        assert_eq!(files.len(), 1, "the lock inode must survive clearing");
+        assert_eq!(std::fs::metadata(&files[0]).unwrap().len() > 0, keep);
+        let saved = crate::hc_assistance::take(
+            test.state.path(),
+            "hc:runtime-key",
+            "t7",
+            "doctor-session",
+            &crate::hc_assistance::note("hello"),
+            101,
+        );
+        assert_eq!(saved.as_deref(), if keep { Some("hello") } else { None });
+        assert_eq!(test.finish().len(), 3);
+    }
+}
+
+#[test]
+fn doctor_done_declines_oversized_guidance_before_saving_or_sending() {
+    let mut t = doctor_terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![("terminal.get", t.clone()), ("terminal.get", t)],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
+    let outcome = effects.doctor_prompt(
+        &test.mux,
+        &test.doctor_destination(),
+        PromptRequest {
+            expect: &expect,
+            text: &"x".repeat(10000),
+        },
+    );
+    assert!(matches!(outcome, InputOutcome::Declined(_, why) if why.contains("too large")));
+    assert!(!std::fs::read_dir(test.state.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("hc-doctor-")
+    }));
+    drop(effects);
+    assert_eq!(test.finish().len(), 2);
+}
+
+#[test]
+fn doctor_idle_accepts_a_non_utf8_destination_and_records_only_the_owner_tag() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let t = doctor_terminal();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":"idle","started":true,"turn":1}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let destination = crate::hc_assistance::Destination {
+        state_directory: test.state.path().join(OsStr::from_bytes(b"state-\xff")),
+        endpoint: "hc:runtime-key".into(),
+        now_ms: 100,
+    };
+    let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
+    assert_eq!(
+        effects.doctor_prompt(
+            &test.mux,
+            &destination,
+            PromptRequest {
+                expect: &expect,
+                text: "hello"
+            }
+        ),
+        InputOutcome::Delivered
+    );
+    let marker = std::fs::read_dir(test.state.path().join("pane-effects"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(marker).unwrap(), br#""DoctorAssistance""#);
+    drop(effects);
+    let requests = test.finish();
+    assert_eq!(
+        requests[1]["params"],
+        json!({"terminal":"t7","text":"hello","if":"idle"})
+    );
+}
+
+#[test]
+fn doctor_done_reports_a_failure_to_clear_rejected_guidance() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = doctor_terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let destination = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let captured = destination.clone();
+    let test = TestMux::with_before_reply(
+        vec![
+            ("terminal.get", t.clone()),
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"error":{"message":"agent blocked","data":{"kind":"blocked"}}}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+        move |request| {
+            if request["method"] == "terminal.send" {
+                let directory = captured.lock().unwrap().clone().unwrap();
+                let saved = std::fs::read_dir(directory)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| {
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("hc-doctor-")
+                    })
+                    .unwrap();
+                std::fs::set_permissions(saved, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        },
+    );
+    *destination.lock().unwrap() = Some(test.state.path().to_owned());
+    assert!(matches!(
+        test.doctor_prompt(&expect),
+        InputOutcome::Refused(why) if why.contains("agent blocked; could not clear Doctor request: Doctor request file is not private to you")
+    ));
+    assert_eq!(test.finish().len(), 3);
+}
+
+#[test]
+fn doctor_health_reports_nothing_sent_when_done_request_save_is_contended() {
+    use std::os::fd::AsRawFd;
+    let state = Scratch::new();
+    crate::hc_assistance::save(
+        state.path(),
+        "hc:test",
+        "t7",
+        "doctor-session",
+        "existing",
+        100,
+    )
+    .unwrap();
+    let saved = std::fs::read_dir(state.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let held = std::fs::File::open(saved).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let socket = state.path().join("s");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let directory = state.path().to_owned();
+    let server = thread::spawn(move || {
+        let mut t = doctor_terminal();
+        t["status"]["state"] = "done".into();
+        let mut requests = Vec::new();
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(stream) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "terminal.list" => json!({"terminals":[t]}),
+                "terminal.get" => t.clone(),
+                "doc.get" => {
+                    json!({"version":1,"value":{"spaces":[{"id":"sp1","folder":directory}]}})
+                }
+                "terminal.send" => json!({"status":"done","started":true,"turn":1}),
+                method => panic!("unexpected RPC {method}"),
+            };
+            writeln!(
+                stream,
+                "{}",
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )
+            .unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    let mux = HcMux {
+        socket: super::super::rpc::Socket::new(socket, Budget::ADAPTER_DEFAULT, Arc::default()),
+        endpoint: Endpoint::parse("hc:test"),
+    };
+    let runtime = crate::LifecycleRuntime {
+        state_directory: state.path(),
+        home_directory: None,
+        agent_config: crate::AgentConfigDirectories::default(),
+        cwd: state.path(),
+        workspace_id: Some("sp1"),
+        current_pane_id: Some("t7"),
+        session_socket_id: "hc:test",
+        mux: &mux,
+        clock: &crate::SystemClock,
+        ids: &crate::ProcessIds::default(),
+    };
+    let result = crate::request_doctor_assistance(&runtime, "doctor-session");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let requests = server.join().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["method"] != "terminal.send"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        "Nothing was sent: Doctor is already asking this agent; try again"
+    );
+}
+
+#[test]
+fn dashboard_composer_line_to_done_agent_is_plain_sent_and_accepted() {
+    let mut t = terminal();
+    t["status"]["state"] = "done".into();
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":"done","started":true,"turn":1}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let pane = crate::pane_effects::DashboardPane::try_acquire(test.state.path(), "hc:test", "t7")
+        .unwrap();
+    assert_eq!(
+        pane.input(
+            &test.mux,
+            crate::pane_effects::DashboardInput::Line {
+                text: "the person's composer post",
+                turn: Some(&AgentState::Idle),
+            }
+        ),
+        InputOutcome::Delivered
+    );
+    drop(pane);
+    assert_eq!(
+        test.finish()[1]["params"],
+        json!({"terminal":"t7","text":"the person's composer post"})
+    );
+}
+
+#[test]
 fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
     let mut t = terminal();
     t["status"]["state"] = "done".into();
@@ -363,22 +790,36 @@ fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
     auth["status"]["kind"] = "auth".into();
     cases.push(auth);
     for changed in cases {
-        let test = TestMux::new(
-            vec![
-                ("terminal.get", t.clone()),
-                ("terminal.get", changed.clone()),
-            ],
-            Budget::ADAPTER_DEFAULT,
-            false,
-        );
-        assert!(
-            matches!(
-                test.prompt(&expect),
-                InputOutcome::Declined(..) | InputOutcome::Refused(_)
-            ),
-            "{changed}"
-        );
-        assert_eq!(test.finish().len(), 2);
+        for doctor in [false, true] {
+            let test = TestMux::new(
+                vec![
+                    ("terminal.get", t.clone()),
+                    ("terminal.get", changed.clone()),
+                ],
+                Budget::ADAPTER_DEFAULT,
+                false,
+            );
+            let outcome = if doctor {
+                test.doctor_prompt(&expect)
+            } else {
+                test.prompt(&expect)
+            };
+            assert!(
+                matches!(
+                    outcome,
+                    InputOutcome::Declined(..) | InputOutcome::Refused(_)
+                ),
+                "{changed}"
+            );
+            assert!(!std::fs::read_dir(test.state.path()).unwrap().any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("hc-doctor-")
+            }));
+            assert_eq!(test.finish().len(), 2);
+        }
     }
 }
 

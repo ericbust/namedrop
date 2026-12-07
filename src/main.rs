@@ -748,7 +748,12 @@ fn main() -> ExitCode {
             Ok(home) if match home.kind() { namedrop::mux::MuxKind::Herdr => false, namedrop::mux::MuxKind::Rex => true, namedrop::mux::MuxKind::Hc => false } => return finish("ui.install-shortcuts", Err(
                 "Rex shortcuts come from namedrop.lua. Run sh scripts/install.sh, then use Namedrop Doctor to see the keys in effect.".into(),
             )),
-            Ok(_) => {}
+            Ok(home) => match home.kind() {
+                namedrop::mux::MuxKind::Hc => return finish("ui.install-shortcuts", Err(
+                    "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'.".into(),
+                )),
+                namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {}
+            }
         }
         return finish("ui.install-shortcuts", naming_ui::install_shortcuts(config));
     }

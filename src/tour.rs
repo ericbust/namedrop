@@ -247,7 +247,7 @@ pub fn all() -> Result<Vec<Presentation>, String> {
 pub fn all_for(kind: crate::mux::MuxKind) -> Result<Vec<Presentation>, String> {
     match kind {
         crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {}
-        crate::mux::MuxKind::Hc => return Err("Herdr app support is not built yet".into()),
+        crate::mux::MuxKind::Hc => return hc_presentations(),
     }
     let mut presentations = all()?;
     if match kind {
@@ -301,6 +301,48 @@ pub fn all_for(kind: crate::mux::MuxKind) -> Result<Vec<Presentation>, String> {
             if !found {
                 return Err(format!("the tour has no {phrase:?} to give its Rex words"));
             }
+        }
+    }
+    Ok(presentations)
+}
+
+fn hc_presentations() -> Result<Vec<Presentation>, String> {
+    let mut presentations = all()?;
+    let phrases = [
+        ("this Herdr workspace", "this Herdr app space"),
+        (
+            "Press Prefix, then Shift-S to see what each agent is doing.",
+            "App palette, Namedrop: Agent status shows what each agent is doing.",
+        ),
+        (
+            "Press Prefix, then Shift-H to open Namedrop Doctor.",
+            "In the app palette, run Namedrop: Doctor.",
+        ),
+        (
+            "Press Prefix, then Shift-M to manage names:",
+            "In the app palette, run Namedrop: Manage:",
+        ),
+        (
+            "Press Prefix, then Shift-O to open this tour again.",
+            "In the app palette, run Namedrop: Tour to read these pages again.",
+        ),
+    ];
+    for (phrase, replacement) in phrases {
+        let mut found = false;
+        for presentation in &mut presentations {
+            for page in &mut presentation.pages {
+                for line in &mut page.body {
+                    if line.contains(phrase) {
+                        found = true;
+                        *line = line.replace(phrase, replacement);
+                    }
+                }
+            }
+        }
+        if !found {
+            return Err(format!(
+                "the tour has no {phrase:?} to give its Herdr app words"
+            ));
         }
     }
     Ok(presentations)
@@ -472,9 +514,9 @@ where
 /// It runs inside activation and agent events, so it reports instead of
 /// failing: a tour must never block naming or delivery. The marker is claimed
 /// before the popup opens, which makes concurrent callers race on one file
-/// instead of each opening a popup, and a failed open keeps the marker because
-/// retrying a popup on every later event would be worse than missing it once;
-/// the shortcut reopens it any time.
+/// instead of each opening a popup. Herdr and Rex keep the marker on an open
+/// error; the shortcut reopens it any time. The app clears it on failure so
+/// a temporarily unavailable app or mod can show the tour on a later event.
 pub fn show_for_first_agent<M, C, I>(
     runtime: &LifecycleRuntime<'_, M, C, I>,
     discovered: &DiscoveredWorktree,
@@ -487,10 +529,6 @@ where
         |reason: &str| json!({"shown": false, "presentation_id": CURRENT_ID, "reason": reason});
     let failed = |reason: &str, error: String| json!({"shown": false, "presentation_id": CURRENT_ID, "reason": reason, "error": error});
 
-    match runtime.mux.endpoint().kind {
-        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {}
-        crate::mux::MuxKind::Hc => return not_shown("unsupported"),
-    }
     // A detached Rex block is in no window for a layer to float over, and
     // trying would spend the once-only marker on a tour nobody saw.
     let rex = match runtime.mux.endpoint().kind {
@@ -498,11 +536,16 @@ where
         crate::mux::MuxKind::Rex => true,
         crate::mux::MuxKind::Hc => false,
     };
+    let needs_app_tab = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Hc => true,
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => false,
+    };
     let agents = || {
-        discovered
-            .panes
-            .iter()
-            .filter(|pane| pane.reports_kind() && !(rex && pane.tab_id.is_empty()))
+        discovered.panes.iter().filter(|pane| {
+            pane.reports_kind()
+                && !(rex && pane.tab_id.is_empty())
+                && !(needs_app_tab && (pane.tab_id.is_empty() || pane.workspace_id.is_empty()))
+        })
     };
     let Some(target) = preferred_pane_id
         .and_then(|preferred| agents().find(|pane| pane.pane_id == preferred))
@@ -529,6 +572,15 @@ where
         Err(error) => return failed("marker_error", error),
     }
     let opened = crate::lifecycle::apply_popup(runtime, PopupScreen::Tour, target.facts());
+    if opened.is_err()
+        && match runtime.mux.endpoint().kind {
+            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => false,
+            crate::mux::MuxKind::Hc => true,
+        }
+        && let Err(error) = reset(runtime.state_directory, CURRENT_ID)
+    {
+        return failed("marker_error", error);
+    }
     if matches!(opened, Ok(crate::mux::Applied::Unsupported))
         && match runtime.mux.endpoint().kind {
             crate::mux::MuxKind::Herdr => false,

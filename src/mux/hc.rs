@@ -4,6 +4,7 @@ pub(crate) mod binding;
 pub(crate) mod events;
 mod input;
 pub(crate) mod local;
+mod paint;
 mod read;
 pub(crate) mod rpc;
 pub(crate) mod wire;
@@ -62,6 +63,6 @@ impl MuxAct for HcMux {
 }
 impl MuxInput for HcMux {
     fn deliver(&self, input: PaneInput<'_>) -> InputOutcome {
-        self.send_input(input.pane(), input.kind(), input.is_delivery_pointer())
+        self.send_input(input.pane(), input.kind(), input.hc_note_owner())
     }
 }

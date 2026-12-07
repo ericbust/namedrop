@@ -1,5 +1,6 @@
 use super::wire;
 mod input;
+mod observe;
 use crate::mux::{Budget, MuxError};
 use serde_json::{Value, json};
 use std::{

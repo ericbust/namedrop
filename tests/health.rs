@@ -1670,6 +1670,42 @@ fn name_and_activate_preserve_live_dispatch_leases_but_explicit_reconcile_recove
 }
 
 #[test]
+fn hc_doctor_sends_oversized_idle_guidance_without_a_saved_request() {
+    let f = Fixture::at("hc:test");
+    f.register();
+    StateStore::open(&f.root)
+        .unwrap()
+        .transaction(|tx| {
+            tx.open_attention_item(
+                &StateNamespace::for_space("hc:test", "workspace-1"),
+                &AttentionItemDraft {
+                    id: AttentionItemId::new("large-doctor-report"),
+                    source_kind: AttentionSourceKind::AutomaticReplyLimit,
+                    source_id: "test-source".into(),
+                    summary: "large diagnostic ".repeat(1000),
+                },
+                &MutationAttribution::new(ActorKind::Plugin, "test", 100),
+            )
+        })
+        .unwrap();
+    let runtime = LifecycleRuntime {
+        workspace_id: Some("workspace-1"),
+        ..f.runtime()
+    };
+    request_doctor_assistance(&runtime, "session-old").unwrap();
+    let prompts = f.host.prompts.borrow();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].1.len() > 10_000);
+    assert!(!fs::read_dir(&f.root).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("hc-doctor-")
+    }));
+}
+
+#[test]
 fn doctor_assistance_prompts_only_the_bound_live_session_and_never_claims_delivery() {
     let f = Fixture::new();
     f.register();
