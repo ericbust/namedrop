@@ -1878,8 +1878,8 @@
       "file": "src/mux/hc.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [36, "Herdr app core has no id"],
-        [41, "Herdr app core identity changed"]
+        [37, "Herdr app core has no id"],
+        [42, "Herdr app core identity changed"]
       ]
     },
     {
@@ -1901,18 +1901,18 @@
       "file": "src/mux/hc/read.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [22, "Herdr app RPC cancelled"],
-        [35, "Herdr app terminal is no longer live"],
-        [42, "herdr-app"],
-        [50, "herdr.space"],
-        [65, "herdr.space"],
-        [87, "herdr.space"],
-        [195, "herdr.space"],
-        [101, "Herdr app space {} is no longer live"],
-        [113, "Expected exactly one Herdr app space for this checkout"],
-        [196, "Herdr app terminal has no space"],
-        [197, "herdr.tab"],
-        [307, "herdr.tab"]
+        [23, "Herdr app RPC cancelled"],
+        [40, "Herdr app terminal is no longer live"],
+        [47, "herdr-app"],
+        [55, "herdr.space"],
+        [70, "herdr.space"],
+        [92, "herdr.space"],
+        [200, "herdr.space"],
+        [106, "Herdr app space {} is no longer live"],
+        [118, "Expected exactly one Herdr app space for this checkout"],
+        [201, "Herdr app terminal has no space"],
+        [202, "herdr.tab"],
+        [320, "herdr.tab"]
       ]
     },
     {
@@ -1920,21 +1920,21 @@
       "file": "src/mux/hc/rpc.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [29, "Herdr app RPC cancelled"],
-        [176, "Herdr app RPC cancelled"],
-        [32, "Herdr app RPC timed out"],
-        [310, "Herdr app RPC timed out"],
-        [77, "Invalid Herdr app RPC socket path"],
-        [150, "Herdr app RPC request exceeded frame limit"],
-        [159, "Herdr app RPC connection closed while writing"],
-        [401, "Herdr app RPC cancelled"],
-        [191, "Herdr app RPC exceeded frame limit"],
-        [203, "Herdr app RPC exceeded frame limit"],
-        [210, "Herdr app RPC connection closed"],
-        [318, "Herdr app RPC exceeded total response limit"],
-        [327, "Herdr app RPC exceeded notification limit"],
-        [337, "Invalid Herdr app RPC envelope"],
-        [347, "Herdr app core is not the local socket peer"]
+        [30, "Herdr app RPC cancelled"],
+        [177, "Herdr app RPC cancelled"],
+        [33, "Herdr app RPC timed out"],
+        [311, "Herdr app RPC timed out"],
+        [78, "Invalid Herdr app RPC socket path"],
+        [151, "Herdr app RPC request exceeded frame limit"],
+        [160, "Herdr app RPC connection closed while writing"],
+        [402, "Herdr app RPC cancelled"],
+        [192, "Herdr app RPC exceeded frame limit"],
+        [204, "Herdr app RPC exceeded frame limit"],
+        [211, "Herdr app RPC connection closed"],
+        [319, "Herdr app RPC exceeded total response limit"],
+        [328, "Herdr app RPC exceeded notification limit"],
+        [338, "Invalid Herdr app RPC envelope"],
+        [348, "Herdr app core is not the local socket peer"]
       ]
     },
     {
@@ -2176,6 +2176,27 @@
       "reason": "The Herdr app legacy shortcut command refuses the Herdr config writer and directs the person to its own integration installer.",
       "literals": [
         [753, "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'."]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc/paint.rs",
+      "reason": "The Herdr app observer paint decoder is reached only by hc ANSI screen reads; Rex and Herdr do not use this decoder.",
+      "literals": [
+        [11, "Unsupported Herdr app observer paint"]
+      ]
+    },
+    {
+      "kind": "hc-home-only",
+      "file": "src/mux/hc/rpc/observe.rs",
+      "reason": "The framed Herdr app observer transport is reached only by hc ANSI screen reads; Rex and Herdr do not use this transport.",
+      "literals": [
+        [32, "Herdr app did not enable framed mode"],
+        [103, "Herdr app RPC exceeded notification limit"],
+        [113, "Invalid Herdr app RPC envelope"],
+        [130, "Herdr app observer request exceeded frame limit"],
+        [163, "Herdr app observer exceeded total response limit"],
+        [175, "Herdr app observer exceeded frame limit"]
       ]
     }
   ],

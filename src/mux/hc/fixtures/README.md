@@ -37,3 +37,13 @@ Recorded 2026-12-06 with the same core/app versions, using `claude-personal`.
 
 The decision and final acceptance results are in `experimental/hc/lanes/d-live.md`.
 - `d_delivery.jsonl` records the final real-adapter acceptance run. Idle input arrived once with an ambiguous acknowledgement, done input was not typed, and an agent prompt after `/exit` was never typed into the shell. The harness exits 1 for the unresolved done-delivery requirement.
+
+## Lane R observer regression
+
+`observe.jsonl` records the raw first DATA paint from `terminal.attach` with
+`observe:true, history:0` on a scratch core 0.1.23. A shell printed a dim Codex
+placeholder and a footer at 120 columns by 40 rows. No real agent ran. The paint
+preserves SGR intensity, unlike `terminal.read`, and ends with the core's
+`CSI ?9001l` marker. `paint/tests.rs` checks the recording and every partial
+prefix; `tests/hc_dispatch.rs` checks Codex done/idle dispatch and draft holds
+through a fake framed RPC peer.

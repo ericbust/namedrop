@@ -4,6 +4,7 @@ pub(crate) mod binding;
 pub(crate) mod events;
 mod input;
 pub(crate) mod local;
+mod paint;
 mod read;
 pub(crate) mod rpc;
 pub(crate) mod wire;
