@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
 import signal
 import socket
 import subprocess
@@ -158,7 +159,7 @@ class Lane:
         self.endpoint = self.state.get('hc_endpoint', '')
         self.rpc = self.events = None
         self.recorder = None
-        self.validate()
+        self.validate_root()
 
     @contextlib.contextmanager
     def locked(self):
@@ -169,10 +170,19 @@ class Lane:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def validate(self):
+    def validate_root(self):
         require(self.root.parent == Path('/tmp').resolve(), 'scratch root must be directly under /tmp')
         require(self.session.startswith('hc-') and self.session != 'default', 'refusing default hc session')
         require(len(os.fsencode(str(self.socket))) < 90, 'scratch socket path too long')
+        require(not self.root.is_symlink(), 'scratch root must not be a symlink')
+        if self.root.exists():
+            marker = self.root / '.namedrop-hc'
+            require(marker.is_file() and not marker.is_symlink(), 'refusing unmarked scratch root ' + str(self.root))
+            require(json.loads(marker.read_text()) == {'profile': str(self.profile.dir), 'session': self.session},
+                    'scratch root belongs to another profile')
+
+    def validate(self):
+        self.validate_root()
         for item in (self.root, self.socket, self.root / 'app-home',
                      self.root / 'app-home/layouts', self.root / 'app-home/layouts/hc-testbed.json',
                      self.root / 'config',
@@ -181,7 +191,8 @@ class Lane:
                      self.root / 'app-home/mods/namedrop/main.js',
                      self.root / 'record-notify.py', self.root / 'reply-notifications.jsonl',
                      self.root / 'notification-mod-original.js', self.root / 'notification-observer.json',
-                     self.root / 'cleanup-errors.json', self.root / 'source.json',
+                     self.root / 'cleanup-errors.json', self.root / 'started.json', self.root / 'source.json',
+                     self.root / 'codex-isolation.json',
                      self.root / 'state/namedrop', self.root / 'home/.config',
                      self.root / 'home/.codex',
                      self.root / 'home/.codex/hooks', self.root / 'codex/plugins',
@@ -202,17 +213,22 @@ class Lane:
                 real = real.resolve()
                 require(actual != real and not actual.is_relative_to(real) and not real.is_relative_to(actual),
                         f'scratch path overlaps personal host: {item} -> {real}')
-        if self.root.exists():
-            marker = self.root / '.namedrop-hc'
-            require(marker.is_file() and not marker.is_symlink(), 'refusing unmarked scratch root ' + str(self.root))
-            require(json.loads(marker.read_text()) == {'profile': str(self.profile.dir), 'session': self.session},
-                    'scratch root belongs to another profile')
         self.validate_home()
 
     def validate_home(self):
         home = self.root / 'home'
         auth = self.codex_home / 'auth.json'
         source = REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
+        isolation = self.root / 'codex-isolation.json'
+        require(not isolation.is_symlink(), 'Codex isolation record must not be a symlink')
+        pinned = json.loads(isolation.read_text()).get('installed_executable') if isolation.exists() else None
+        executable = Path(pinned) if pinned else (REAL_HOME / '.local/bin/codex').resolve()
+        if pinned:
+            launcher = home / '.local/bin/codex'
+            require(not launcher.is_symlink() and launcher.resolve().is_relative_to(self.root),
+                    'Codex launcher must be a scratch file')
+            require(launcher.read_text() == '#!/bin/sh\nexec ' + shlex.quote(pinned) + ' "$@"\n',
+                    'Codex executable pin disagrees with scratch launcher')
         visited = set()
         for directory, directories, files in os.walk(home, followlinks=True):
             resolved = Path(directory).resolve()
@@ -228,8 +244,29 @@ class Lane:
                 if path == auth and os.readlink(path) == str(source):
                     require(source.is_file(), 'Codex auth link has no personal login file')
                     continue
+                relative = path.relative_to(self.codex_home) if path.is_relative_to(self.codex_home) else None
+                if (relative is not None and len(relative.parts) >= 3 and relative.parts[0] == 'tmp'
+                        and relative.parts[1].startswith('arg0')
+                        and path.parent.resolve().is_relative_to(self.codex_home / 'tmp')
+                        and target.is_file() and executable.is_file()
+                        and (target == executable or
+                             (executable.parent.name == 'bin'
+                              and executable.parent != (REAL_HOME / '.local/bin').resolve()
+                              and target.parent == executable.parent))):
+                    continue  # Executable inputs only; never copy, chmod or write through these links.
                 require(target.is_relative_to(self.root) and not target.is_relative_to(REAL_HOME),
                         f'scratch HOME link escapes lane: {path} -> {target}')
+
+    def record_started(self):
+        self.validate_root()
+        path = self.root / 'started.json'
+        require(not path.is_symlink(), 'started record must not be a symlink')
+        previous = json.loads(path.read_text()) if path.exists() else {'processes': {}}
+        previous['processes'].update({str(pid): proof for pid, proof in self.owned_processes().items()})
+        previous['paths'] = list(map(str, (self.socket, self.root / 'app-home/herdr-app.sock',
+                                          self.root / 'bin/herdr-core', self.root / 'Herdr.app',
+                                          self.root / 'state/namedrop')))
+        path.write_text(json.dumps(previous, indent=2))
 
     def create(self):
         self.validate()
@@ -281,7 +318,10 @@ class Lane:
         app = self.root / 'bin/herdr-app'
         if not app.exists():
             app.symlink_to(self.root / 'Herdr.app/Contents/MacOS/Herdr')
-        self.hcx('server', 'start')
+        try:
+            self.hcx('server', 'start')
+        finally:
+            self.record_started()
         self.connect()
         status = self.rpc.ok('server.status')
         require(status['version'] == VERSIONS['core'], 'unexpected core version')
@@ -326,7 +366,10 @@ class Lane:
         unpack.mkdir()
         self.run(['tar', '-xzf', archive, '-C', unpack], log='unpack')
         package = unpack / archive.name.removesuffix('.tar.gz')
-        result = self.run(['sh', package / 'scripts/install.sh', '--host', 'hc', '--yes'], log='install')
+        try:
+            result = self.run(['sh', package / 'scripts/install.sh', '--host', 'hc', '--yes'], log='install')
+        finally:
+            self.record_started()
         require(f'State directory: {self.root}/state/namedrop' in result.stdout, 'installer selected another state directory')
         record = self.root / 'home/.config/namedrop/state-directory'
         require(record.read_text().strip() == str(self.root / 'state/namedrop'),
@@ -355,8 +398,12 @@ class Lane:
         if not running:
             self.state['hc_app_started'] = True
             self.profile.save()
-            self.hcx('--exec', *command)
+            try:
+                self.hcx('--exec', *command)
+            finally:
+                self.record_started()
         wait(lambda: self.hcx('--app', 'status', check=False), lambda r: r.returncode == 0, 60)
+        self.record_started()
         self.app('overlay.close')
         # A personal layout keeps the dock but removes the default sidebars.
         layout = self.root / 'app-home/layouts/hc-testbed.json'
@@ -388,8 +435,11 @@ class Lane:
             argv += ['--space', self.state['space']]
         if terminal:
             argv += ['--pane', terminal]
-        return subprocess.run(argv + list(args), env=self.environment(), cwd=self.root / 'work',
-                              capture_output=True, text=True, timeout=60)
+        try:
+            return subprocess.run(argv + list(args), env=self.environment(), cwd=self.root / 'work',
+                                  capture_output=True, text=True, timeout=60)
+        finally:
+            self.record_started()
 
     def pane_command(self, args, name):
         target = self.root / (name + '.json')
@@ -397,11 +447,14 @@ class Lane:
         command = self.environment()
         # terminal.run supplies identity; a short-lived child in the same space is
         # a real pane invocation, without typing shell commands into an agent.
-        result = self.rpc.ok('terminal.run', {'argv': ['/bin/sh', '-c',
-            '"$@" > "$0"', str(target), str(self.binary), '--json', '--plugin-state',
-            str(self.root / 'state/namedrop'), '--endpoint', self.endpoint, '--space', self.state['space'],
-            '--pane', shell, *args], 'env': command, 'cwd': str(self.root / 'work'),
-            'no_parent': True, 'rm': True})
+        try:
+            result = self.rpc.ok('terminal.run', {'argv': ['/bin/sh', '-c',
+                '"$@" > "$0"', str(target), str(self.binary), '--json', '--plugin-state',
+                str(self.root / 'state/namedrop'), '--endpoint', self.endpoint, '--space', self.state['space'],
+                '--pane', shell, *args], 'env': command, 'cwd': str(self.root / 'work'),
+                'no_parent': True, 'rm': True})
+        finally:
+            self.record_started()
         wait(lambda: target.exists() and target.stat().st_size > 0, timeout=60)
         # Wait for completion so a partially written JSON is never interpreted.
         wait(lambda: self.rpc.ok('terminal.list', {'all': True})['terminals'],
@@ -479,7 +532,7 @@ class Lane:
         require(not remaining and not errors, f'lane processes survived cleanup: {remaining}; signal errors: {errors}')
 
     def stop(self):
-        self.validate()
+        self.validate_root()
         if not self.root.exists():
             return
         errors = []
@@ -490,8 +543,12 @@ class Lane:
             except (Exception, KeyboardInterrupt, SystemExit) as error:
                 errors.append(f'{name}: {type(error).__name__}: {error}')
 
+        def owned_path(path):
+            require(path.resolve().is_relative_to(self.root), f'cleanup path escapes root: {path}')
+            return path
+
         def quit_app():
-            path = self.root / 'app-home/herdr-app.sock'
+            path = owned_path(self.root / 'app-home/herdr-app.sock')
             if path.is_socket():
                 result = self.hcx('--app', 'do', 'app.quit', '{}', check=False, timeout=15)
                 if result.returncode:
@@ -499,6 +556,7 @@ class Lane:
                             'scratch app quit failed: ' + result.stdout + result.stderr)
 
         def kill_terminals():
+            owned_path(self.socket)
             if not self.socket.exists() or remove_stale_socket(self.socket):
                 return
             if self.rpc is None:
@@ -513,6 +571,7 @@ class Lane:
                     attempt('terminal ' + terminal['address'], kill)
 
         def stop_server():
+            owned_path(self.socket)
             # A stale socket must be removed before hcx, whose CLI otherwise autostarts.
             if self.socket.exists() and not remove_stale_socket(self.socket):
                 result = self.hcx('server', 'stop', check=False, timeout=15)
@@ -521,6 +580,7 @@ class Lane:
 
         def unregister():
             if sys.platform == 'darwin' and (self.root / 'Herdr.app').exists():
+                require((self.root / 'Herdr.app').resolve().is_relative_to(self.root), 'scratch app escapes root')
                 result = subprocess.run([LSREGISTER, '-u', str(self.root / 'Herdr.app')],
                                         capture_output=True, text=True, timeout=15)
                 require(result.returncode == 0, 'lsregister -u failed: ' + result.stderr)
@@ -530,6 +590,7 @@ class Lane:
         attempt('server stop', stop_server)
         attempt('process sweep', self.sweep_processes)
         def verify_socket():
+            owned_path(self.socket)
             remove_stale_socket(self.socket)
             require(not self.socket.exists(), 'scratch core socket survives cleanup')
         attempt('core socket', verify_socket)
@@ -541,8 +602,11 @@ class Lane:
                 attempt(name, action)
         for key in ('terminals', 'space', 'hc_app_started'):
             self.state.pop(key, None)
-        attempt('profile save', self.profile.save)
+        if self.profile.marker.exists():
+            attempt('profile save', self.profile.save)
         attempt('scratch HOME links', self.validate_home)
         attempt('Claude launcher', claude_link)
-        (self.root / 'cleanup-errors.json').write_text(json.dumps(errors, indent=2))
+        path = self.root / 'cleanup-errors.json'
+        require(not path.is_symlink(), 'cleanup report must not be a symlink')
+        path.write_text(json.dumps(errors, indent=2))
         require(not errors, 'cleanup errors: ' + '; '.join(errors))

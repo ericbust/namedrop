@@ -1210,6 +1210,166 @@ class DriverSignals(unittest.TestCase):
 
 
 
+class RoundEightStartup(unittest.TestCase):
+    setUp = ScratchSafety.setUp
+
+    def test_startup_error_report_failure_still_reaps_started_process(self):
+        (self.lane.root / 'startup-error.txt').mkdir()
+        child = subprocess.Popen(['/bin/sleep', '60'], cwd=self.lane.root)
+        try:
+            with mock.patch.object(self.lane, 'setup', side_effect=RuntimeError('injected startup')), \
+                 mock.patch.object(hc_lane, 'snapshot', return_value={}), \
+                 mock.patch.object(hc_lane, 'claude_link', return_value='fixture'):
+                with self.assertRaises(IsADirectoryError):
+                    hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
+            child.wait(timeout=5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+    def test_helper_target_is_pinned_to_the_executable_the_scratch_wrapper_runs(self):
+        account = self.home / 'personal'
+        auth = account / '.config/agent-accounts/codex-personal/auth.json'
+        auth.parent.mkdir(parents=True)
+        auth.write_text('offline login')
+        executables = []
+        for version in ('first', 'second'):
+            path = account / f'.codex/packages/standalone/releases/{version}/bin/codex'
+            path.parent.mkdir(parents=True)
+            path.write_text('offline executable')
+            executables.append(path)
+        launcher = account / '.local/bin/codex'
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(executables[0])
+        self.lane.state['space'] = 'fixture'
+        with mock.patch.object(hc_lane, 'REAL_HOME', account), \
+             mock.patch.object(self.lane, 'environment', return_value={}):
+            hc_live.codex_environment(self.lane)
+            self.assertIn(str(executables[0]), (self.lane.root / 'home/.local/bin/codex').read_text())
+            launcher.unlink()
+            launcher.symlink_to(executables[1])
+            helper = self.lane.codex_home / 'tmp/arg0-fixture/run/applypatch'
+            helper.parent.mkdir(parents=True)
+            helper.symlink_to(executables[0])
+            recovered = hc_lane.Lane(self.profile, REPO)
+            recovered.validate_home()
+            helper.unlink()
+            helper.symlink_to(executables[1])
+            with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                recovered.validate_home()
+            isolation = recovered.root / 'codex-isolation.json'
+            receipt = json.loads(isolation.read_text())
+            receipt['installed_executable'] = str(executables[1])
+            isolation.write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(RuntimeError, 'pin disagrees with scratch launcher'):
+                recovered.validate_home()
+
+    def test_codex_arg0_helpers_allow_only_release_files_in_the_helper_tree(self):
+        account = self.home / 'personal'
+        release = account / '.codex/packages/standalone/releases/fixture/bin'
+        release.mkdir(parents=True)
+        for name in ('codex', 'rg'):
+            (release / name).write_text('offline executable')
+        launcher = account / '.local/bin/codex'
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(release / 'codex')
+        helper = self.lane.codex_home / 'tmp/arg0-macos/codex-arg0fixture/applypatch'
+        helper.parent.mkdir(parents=True)
+        with mock.patch.object(hc_lane, 'REAL_HOME', account):
+            for name in ('codex', 'rg'):
+                helper.symlink_to(release / name)
+                self.lane.validate_home()
+                self.assertEqual((release / name).read_text(), 'offline executable')
+                helper.unlink()
+            for relative, target in (
+                    ('tmp/arg0-macos/run/helper', account / '.codex/config.toml'),
+                    ('tmp/arg0-macos/run/helper', release),
+                    ('tmp/arg0-macos/run/helper', release.parent / 'other/codex'),
+                    ('tmp/arg0-macos/run/helper', release / 'missing'),
+                    ('tmp/other/arg0-macos/helper', release / 'codex'),
+                    ('plugins/arg0-macos/helper', release / 'codex')):
+                path = self.lane.codex_home / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target)
+                with self.subTest(relative=relative, target=target):
+                    with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                        self.lane.validate_home()
+                path.unlink()
+
+    def test_bad_home_link_does_not_prevent_root_only_cleanup_without_profile(self):
+        link = self.lane.root / 'home/unexpected'
+        link.symlink_to(hc_lane.REAL_HOME / 'unprotected-location')
+        shutil.rmtree(self.profile.dir)
+        process = subprocess.Popen(['/bin/sleep', '60'], cwd=self.lane.root)
+        self.addCleanup(lambda: process.kill() if process.poll() is None else None)
+        try:
+            recovered = hc_lane.Lane(self.profile, REPO)
+            with mock.patch.object(hc_lane, 'claude_link'):
+                with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                    hc_live.down(recovered)
+            process.wait(timeout=5)
+            self.assertFalse(recovered.owned_processes())
+            self.assertTrue((self.lane.root / 'cleanup-errors.json').exists())
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+
+    def test_failure_after_core_and_app_start_cleans_without_profile_and_checks_safety(self):
+        children = []
+        def reap():
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+        self.addCleanup(reap)
+        for kind, version in hc_lane.VERSIONS.items():
+            path = self.lane.root / 'dl' / (kind + '.json')
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps({'version': version}))
+        (self.lane.root / 'bin/herdr-core').touch()
+        def hcx(lane, *args, **kwargs):
+            if args[:2] == ('server', 'start') or args[0] == '--exec':
+                self.assertTrue((lane.root / 'safety-before.json').exists())
+                self.assertTrue((lane.root / 'claude-link-before.txt').exists())
+                children.append(subprocess.Popen(['/bin/sleep', '60'], cwd=lane.root))
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        def fail_after_start(*args, **kwargs):
+            self.assertEqual(len(children), 2)
+            shutil.rmtree(self.profile.dir)
+            self.profile.state.clear()
+            raise RuntimeError('injected after core and app start')
+        rpc = mock.Mock()
+        rpc.ok.return_value = {'version': hc_lane.VERSIONS['core'], 'core': {'id': 'fixture'}}
+        def connect(lane):
+            lane.rpc = rpc
+        with mock.patch.object(hc_live, 'profile_named', return_value=self.profile), \
+             mock.patch.object(hc_lane.sys, 'platform', 'darwin'), \
+             mock.patch.object(hc_lane.Lane, 'hcx', hcx), \
+             mock.patch.object(hc_lane.Lane, 'connect', connect), \
+             mock.patch.object(hc_lane.Lane, 'environment', return_value={}), \
+             mock.patch.object(hc_lane.Lane, 'build_install'), \
+             mock.patch.object(hc_live, 'observe_notifications'), \
+             mock.patch.object(hc_lane.Lane, 'app', side_effect=fail_after_start), \
+             mock.patch.object(hc_lane, 'snapshot', return_value={}), \
+             mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
+             mock.patch.object(testbed, 'testbed_home', return_value=self.home), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(hc_live.run(REPO, self.profile.name))
+        for child in children:
+            child.wait(timeout=5)
+        self.assertFalse(self.lane.owned_processes())
+        report = json.loads(next((self.home / 'reports').glob('*.json')).read_text())
+        steps = {row['name']: row for row in report['steps']}
+        self.assertIn('injected after core and app start', steps['startup']['detail'])
+        self.assertEqual(steps['cleanup']['status'], 'ok', steps['cleanup'])
+        self.assertEqual(steps['safety']['status'], 'ok', steps['safety'])
+        started = json.loads((self.lane.root / 'started.json').read_text())
+        self.assertTrue({str(child.pid) for child in children} <= set(started['processes']))
+        self.assertIn(str(self.lane.root / 'Herdr.app'), started['paths'])
+
+
 class RoundSevenHome(unittest.TestCase):
     setUp = ScratchSafety.setUp
     claude_fixture = ScratchSafety.claude_fixture

@@ -219,7 +219,8 @@ def codex_environment(lane):
         auth.symlink_to(source)
     executable.parent.mkdir(parents=True, exist_ok=True)
     require(not executable.is_symlink(), 'Codex launcher must be a scratch file; use --fresh')
-    testbed.write_if_changed(executable, '#!/bin/sh\nexec ' + shlex.quote(str(hc_lane.REAL_HOME / '.local/bin/codex')) + ' "$@"\n')
+    target = (hc_lane.REAL_HOME / '.local/bin/codex').resolve(strict=True)
+    testbed.write_if_changed(executable, '#!/bin/sh\nexec ' + shlex.quote(str(target)) + ' "$@"\n')
     executable.chmod(0o700)
     environment = lane.environment()
     environment.update(HOME=str(home), DISABLE_AUTOUPDATER='1',
@@ -234,7 +235,8 @@ def codex_environment(lane):
         'CODEX_SQLITE_HOME_selected_by_wrapper': str(home / '.codex'),
         'plugin_cache': str(personal / 'plugins'), 'hook_trust': str(personal),
         'sessions': str(personal / 'sessions'), 'config': str(config),
-        'login_link_target': str(source), 'executable': str(executable)}, indent=2))
+        'login_link_target': str(source), 'executable': str(executable),
+        'installed_executable': str(target)}, indent=2))
     lane.validate_home()
     return environment
 
@@ -255,7 +257,10 @@ def start_agents(lane):
         (work / name).write_text('This is an isolated Namedrop messaging test. Reply briefly. '
                                 'Do not edit files. Use the final answer to reply to a Namedrop message. '
                                 'Never send an explicit reply or complete command.\n')
-    created = lane.app('space.new', name='Namedrop hc testbed', folder=str(work), tab='shell')
+    try:
+        created = lane.app('space.new', name='Namedrop hc testbed', folder=str(work), tab='shell')
+    finally:
+        lane.record_started()
     lane.state.update(space=created['space'], terminals={'shell': created['terminal']})
     lane.profile.save()
     activation = lane.namedrop('activate', '--input-json', '{"confirmed":true}', terminal=created['terminal'])
@@ -273,8 +278,11 @@ def start_agents(lane):
         agent_env = environments[agent]
         for launch in range(2):
             lane.validate_home()
-            created_terminal = lane.rpc.ok('terminal.run', {'argv': argv, 'env': agent_env, 'cwd': str(work),
-                'no_parent': True, 'labels': {'herdr.space': created['space']}, 'size': AGENT_SIZE})
+            try:
+                created_terminal = lane.rpc.ok('terminal.run', {'argv': argv, 'env': agent_env, 'cwd': str(work),
+                    'no_parent': True, 'labels': {'herdr.space': created['space']}, 'size': AGENT_SIZE})
+            finally:
+                lane.record_started()
             address = created_terminal['address']
             lane.state['terminals'][agent] = address
             lane.profile.save()
@@ -326,14 +334,14 @@ def _up(lane, found, link, profile, fresh, yes):
         lane = Lane(found, link)
     found.create()
     lane.create()
-    if lane.state.get('hc_installed'):
-        lane.require_current_build()
-    (lane.root / 'reply-notifications.jsonl').write_text('')
-    lane.state.pop('notification_hops', None)
     baseline = lane.root / 'safety-before.json'
     if not baseline.exists():
         baseline.write_text(json.dumps(hc_lane.snapshot(safety_markers(lane)), indent=2))
         (lane.root / 'claude-link-before.txt').write_text(hc_lane.claude_link())
+    if lane.state.get('hc_installed'):
+        lane.require_current_build()
+    (lane.root / 'reply-notifications.jsonl').write_text('')
+    lane.state.pop('notification_hops', None)
     try:
         lane.setup()
         lane.build_install()
@@ -343,16 +351,17 @@ def _up(lane, found, link, profile, fresh, yes):
         start_agents(lane)
         return lane
     except BaseException:
-        (lane.root / 'startup-error.txt').write_text(traceback.format_exc())
         try:
-            lane.stop()
-        except Exception:
-            (lane.root / 'cleanup-error.txt').write_text(traceback.format_exc())
+            (lane.root / 'startup-error.txt').write_text(traceback.format_exc())
+        finally:
+            try:
+                lane.stop()
+            except Exception:
+                (lane.root / 'cleanup-error.txt').write_text(traceback.format_exc())
         raise
 
 
 def down(lane):
-    lane.profile.owned()
     with lane.locked():
         lane.stop()
 
@@ -829,11 +838,10 @@ def _run(link, profile, fresh=False, yes=False):
     try:
         def setup():
             nonlocal lane
+            lane = Lane(profile_named(profile), link)
             lane = up(link, profile, fresh, yes)
             return f'archive install; core {hc_lane.VERSIONS["core"]}; app {hc_lane.VERSIONS["app"]}; real personal-account Claude token wrapper/codex-personal; {lane.root}'
         ready = check('startup', setup)
-        if not ready:
-            lane = Lane(profile_named(profile), link)
         checks = [('naming', naming_check), ('install', install_check),
                   ('claude-codex', lambda l: exchange_check(l, 'claude', 'codex', 'pong')),
                   ('codex-claude', lambda l: exchange_check(l, 'codex', 'claude', 'ping')),
@@ -852,10 +860,10 @@ def _run(link, profile, fresh=False, yes=False):
         results.append({'name': 'driver', 'status': 'FAIL', 'seconds': 0,
                         'detail': f'{type(error).__name__}: {error}', 'traceback': traceback.format_exc()})
     finally:
-        if lane and lane.profile.marker.exists():
+        if lane and lane.root.exists():
             check('cleanup', lambda: down(lane))
         else:
-            results.append({'name': 'cleanup', 'status': 'BLOCKED', 'seconds': 0, 'detail': 'profile was not created'})
+            results.append({'name': 'cleanup', 'status': 'BLOCKED', 'seconds': 0, 'detail': 'lane root was not created'})
         if lane and (lane.root / 'safety-before.json').exists():
             check('safety', lambda: safety_check(lane))
         else:

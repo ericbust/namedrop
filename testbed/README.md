@@ -455,9 +455,19 @@ into evidence. This source check describes upstream main, not a version guarante
 for the locally installed Codex. Installation uses the same HOME and Codex directory as the agents,
 so `home/.config/namedrop/state-directory`, agent packages and hooks select the same scratch install.
 Before any agent starts, the driver walks every link under the lane's HOME, including internal directory aliases.
-Nothing under the lane's HOME may link into the person's HOME, except Codex's single `auth.json` link.
+Personal HOME links are limited to Codex's single `auth.json` link and helper files under
+`<CODEX_HOME>/tmp/arg0*`. Those helpers may target only the installed executable pinned in
+the scratch wrapper, or a file in that same release `bin/` directory. The driver uses
+these executable inputs read-only. `codex-isolation.json` records the resolved executable,
+so an updated personal launcher cannot broaden the allowance during cleanup.
 All other link targets must stay inside the lane. A scratch `~/.local/bin/claude`, if created,
 must also resolve inside the lane. The Codex launcher is a scratch script, with no executable link into personal HOME.
+The driver saves its safety baseline before starting any core, app, bridge or agent.
+`started.json` records resource paths and observed owned PIDs after launches, including
+failed launch commands. Cleanup uses the marked lane root and current process ownership,
+even without a profile marker or usable HOME. It still reports invalid HOME links after
+reaping processes, and unregisters the scratch app. Saved PIDs never authorize a signal
+without current ownership evidence.
 This is the safety invariant; retaining the person's HOME is not a safety measure.
 The historical Claude relink incident involved scratch paths leading into personal HOME.
 The post-run check still verifies the person's `~/.local/bin/claude` link and never repairs it.
