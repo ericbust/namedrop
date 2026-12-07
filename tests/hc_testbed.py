@@ -128,7 +128,7 @@ class ScratchSafety(unittest.TestCase):
         with sockets.socket(sockets.AF_UNIX) as listener:
             listener.bind(str(socket))
             with mock.patch.object(self.lane, 'hcx', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as hcx, \
-                 mock.patch('subprocess.run', return_value=SimpleNamespace(stdout='', returncode=0)), \
+                 mock.patch('subprocess.run', return_value=SimpleNamespace(stdout='', stderr='', returncode=0)), \
                  mock.patch.object(hc_lane, 'claude_link'):
                 self.lane.stop()
             self.assertEqual(hcx.call_args.args[:4], ('--app', 'do', 'app.quit', '{}'))
@@ -156,6 +156,7 @@ print(json.dumps({"home": os.environ["HOME"], "config": str(config), "sqlite": s
         executable.chmod(0o700)
         self.lane.state['space'] = 'scratch-space'
         environment = {'HOME': str(self.lane.root / 'home'), 'PATH': os.environ['PATH']}
+        self.lane = hc_lane.Lane(self.profile, REPO)
         with mock.patch.object(hc_lane, 'REAL_HOME', account), \
              mock.patch.object(self.lane, 'environment', return_value=environment):
             result = hc_live.codex_environment(self.lane)
@@ -663,6 +664,7 @@ class InstallDoctor(unittest.TestCase):
         marker.touch()
         self.lane.profile = SimpleNamespace(marker=marker)
         self.lane.recorder = self.lane.rpc = None
+        self.lane.validate_home = mock.Mock()
         self.lane.state = {}
         (self.lane.root / 'safety-before.json').write_text('{}')
         with contextlib.ExitStack() as stack:
@@ -1238,11 +1240,13 @@ class RoundEightStartup(unittest.TestCase):
             path = account / f'.codex/packages/standalone/releases/{version}/bin/codex'
             path.parent.mkdir(parents=True)
             path.write_text('offline executable')
+            path.chmod(0o755)
             executables.append(path)
         launcher = account / '.local/bin/codex'
         launcher.parent.mkdir(parents=True)
         launcher.symlink_to(executables[0])
         self.lane.state['space'] = 'fixture'
+        self.lane = hc_lane.Lane(self.profile, REPO)
         with mock.patch.object(hc_lane, 'REAL_HOME', account), \
              mock.patch.object(self.lane, 'environment', return_value={}):
             hc_live.codex_environment(self.lane)
@@ -1265,17 +1269,19 @@ class RoundEightStartup(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'pin disagrees with scratch launcher'):
                 recovered.validate_home()
 
-    def test_codex_arg0_helpers_allow_only_release_files_in_the_helper_tree(self):
+    def test_codex_helpers_allow_only_executable_release_files(self):
         account = self.home / 'personal'
         release = account / '.codex/packages/standalone/releases/fixture/bin'
         release.mkdir(parents=True)
         for name in ('codex', 'rg'):
             (release / name).write_text('offline executable')
+            (release / name).chmod(0o755)
         launcher = account / '.local/bin/codex'
         launcher.parent.mkdir(parents=True)
         launcher.symlink_to(release / 'codex')
         helper = self.lane.codex_home / 'tmp/arg0-macos/codex-arg0fixture/applypatch'
         helper.parent.mkdir(parents=True)
+        self.lane = hc_lane.Lane(self.profile, REPO)
         with mock.patch.object(hc_lane, 'REAL_HOME', account):
             for name in ('codex', 'rg'):
                 helper.symlink_to(release / name)
@@ -1286,9 +1292,7 @@ class RoundEightStartup(unittest.TestCase):
                     ('tmp/arg0-macos/run/helper', account / '.codex/config.toml'),
                     ('tmp/arg0-macos/run/helper', release),
                     ('tmp/arg0-macos/run/helper', release.parent / 'other/codex'),
-                    ('tmp/arg0-macos/run/helper', release / 'missing'),
-                    ('tmp/other/arg0-macos/helper', release / 'codex'),
-                    ('plugins/arg0-macos/helper', release / 'codex')):
+                    ('tmp/arg0-macos/run/helper', release / 'missing')):
                 path = self.lane.codex_home / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.symlink_to(target)
@@ -1306,11 +1310,11 @@ class RoundEightStartup(unittest.TestCase):
         try:
             recovered = hc_lane.Lane(self.profile, REPO)
             with mock.patch.object(hc_lane, 'claude_link'):
-                with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
-                    hc_live.down(recovered)
+                hc_live.down(recovered)
             process.wait(timeout=5)
             self.assertFalse(recovered.owned_processes())
             self.assertTrue((self.lane.root / 'cleanup-errors.json').exists())
+            self.assertEqual(json.loads((self.lane.root / 'cleanup-errors.json').read_text()), [])
         finally:
             if process.poll() is None:
                 process.kill()
@@ -1394,13 +1398,13 @@ class RoundSevenHome(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'scratch HOME link escapes lane'):
             self.lane.validate_home()
 
-    def test_scratch_claude_launcher_can_link_only_inside_lane(self):
+    def test_scratch_claude_launcher_cannot_link_to_personal_configuration(self):
         link = self.lane.root / 'home/.local/bin/claude'
         link.parent.mkdir(parents=True)
         link.symlink_to(self.lane.root / 'claude/versions/offline-claude')
         self.lane.validate_home()
         link.unlink()
-        link.symlink_to(hc_lane.REAL_HOME / '.local/bin/claude')
+        link.symlink_to(hc_lane.REAL_HOME / '.claude/settings.json')
         with self.assertRaisesRegex(RuntimeError, 'scratch HOME link escapes lane'):
             self.lane.validate_home()
 
@@ -1473,6 +1477,161 @@ class RoundSevenExchange(unittest.TestCase):
             self.assertEqual([(r['agent'], r['message_id']) for r in missing], [('codex', 'request')])
             self.assertEqual(hc_lane.wait(lambda: hc_live.answered_exchange(self.lane, exchange), timeout=1),
                              (sender, completed))
+
+
+class RoundNineLinks(unittest.TestCase):
+    setUp = ScratchSafety.setUp
+
+    def test_agent_executable_links_are_allowed_anywhere_under_home(self):
+        account = self.home / 'personal'
+        release = account / '.codex/releases/fixture/bin'
+        claude = account / '.local/share/claude/versions/fixture'
+        release.mkdir(parents=True)
+        claude.parent.mkdir(parents=True)
+        for executable in (release / 'codex', release / 'rg', claude):
+            executable.write_text('offline executable')
+            executable.chmod(0o755)
+        launcher = account / '.local/bin/codex'
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(release / 'codex')
+        (account / '.claude').mkdir()
+        (account / 'outside').write_text('unapproved executable')
+        (account / 'outside').chmod(0o755)
+        with mock.patch.object(hc_lane, 'REAL_HOME', account):
+            lane = hc_lane.Lane(self.profile, REPO)
+            for relative, target in (
+                    ('Applications/Claude Code URL Handler.app/Contents/MacOS/claude', claude),
+                    ('.config/agent-accounts/codex-personal/tmp/arg0-fixture/applypatch', release / 'codex'),
+                    ('arbitrary/helper', release / 'rg')):
+                path = lane.root / 'home' / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target)
+            lane.validate_home()
+            for target in (account / '.local/bin', account / '.claude', release,
+                           claude.parent, release / 'missing', account / 'outside'):
+                path = lane.root / 'home/forbidden'
+                path.symlink_to(target)
+                with self.subTest(target=target), self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                    lane.validate_home()
+                path.unlink()
+            (release / 'rg').chmod(0o644)
+            with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                lane.validate_home()
+
+    def test_invalid_home_link_never_blocks_app_quit_or_core_stop(self):
+        core = self.lane.root / 'bin/herdr-core'
+        core.write_text('#!/bin/sh\nexit 0\n')
+        core.chmod(0o700)
+        app = self.lane.root / 'Herdr.app/Contents/MacOS/Herdr'
+        app.parent.mkdir(parents=True)
+        app.write_text('#!/bin/sh\nexit 0\n')
+        app.chmod(0o700)
+        (self.lane.root / 'home/escape').symlink_to(hc_lane.REAL_HOME / '.claude')
+        import socket
+        self.lane.socket.parent.mkdir(parents=True, exist_ok=True)
+        app_socket = self.lane.root / 'app-home/herdr-app.sock'
+        app_socket.parent.mkdir(parents=True, exist_ok=True)
+        with socket.socket(socket.AF_UNIX) as core_listener, socket.socket(socket.AF_UNIX) as app_listener:
+            core_listener.bind(str(self.lane.socket))
+            app_listener.bind(str(app_socket))
+            self.lane.rpc = mock.Mock()
+            self.lane.rpc.ok.return_value = {'terminals': []}
+            commands = []
+            def run(command, **kwargs):
+                commands.append(command)
+                if command[1:3] == ['server', 'stop']:
+                    self.lane.socket.unlink()
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            with mock.patch.object(hc_lane, 'remove_stale_socket', return_value=False), \
+                 mock.patch.object(hc_lane.subprocess, 'run', side_effect=run), \
+                 mock.patch.object(self.lane, 'sweep_processes'), \
+                 mock.patch.object(hc_lane, 'claude_link'):
+                self.lane.stop()
+            self.assertTrue(any(command[1:5] == ['--app', 'do', 'app.quit', '{}'] for command in commands))
+            self.assertTrue(any(command[1:3] == ['server', 'stop'] for command in commands))
+            self.assertEqual(json.loads((self.lane.root / 'cleanup-errors.json').read_text()), [])
+        with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+            self.lane.validate_home()
+
+    def test_unregister_covers_all_bundles_and_disappeared_scan_error(self):
+        bundles = [self.lane.root / 'Herdr.app',
+                   self.lane.root / 'home/Applications/Claude Code URL Handler.app']
+        for bundle in bundles:
+            bundle.mkdir(parents=True)
+        def unregister(command, **kwargs):
+            bundle = Path(command[-1])
+            self.assertIn(bundle, bundles)
+            shutil.rmtree(bundle)
+            return SimpleNamespace(returncode=1, stdout='', stderr=f'failed to scan {bundle}: -10814\n from spotlight')
+        with mock.patch.object(hc_lane.sys, 'platform', 'darwin'), \
+             mock.patch.object(self.lane, 'sweep_processes'), \
+             mock.patch.object(hc_lane.subprocess, 'run', side_effect=unregister) as run, \
+             mock.patch.object(hc_lane, 'claude_link'):
+            self.lane.stop()
+        self.assertEqual({Path(call.args[0][-1]) for call in run.call_args_list}, set(bundles))
+
+    def test_unregister_reports_real_errors_and_still_visits_other_bundles(self):
+        bundles = [self.lane.root / 'Herdr.app', self.lane.root / 'home/Applications/Claude.app']
+        for bundle in bundles:
+            bundle.mkdir(parents=True)
+        for gone, diagnostic in ((False, 'failed to scan: -10814'), (True, 'permission denied')):
+            with self.subTest(gone=gone, diagnostic=diagnostic):
+                def unregister(command, **kwargs):
+                    if Path(command[-1]) == bundles[0]:
+                        if gone:
+                            shutil.rmtree(bundles[0])
+                        return SimpleNamespace(returncode=1, stdout='', stderr=diagnostic)
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                with mock.patch.object(hc_lane.sys, 'platform', 'darwin'), \
+                     mock.patch.object(self.lane, 'sweep_processes'), \
+                     mock.patch.object(hc_lane.subprocess, 'run', side_effect=unregister) as run, \
+                     mock.patch.object(hc_lane, 'claude_link'):
+                    with self.assertRaisesRegex(RuntimeError, 'lsregister.*failed'):
+                        self.lane.stop()
+                self.assertEqual({Path(call.args[0][-1]) for call in run.call_args_list}, set(bundles))
+
+    def test_final_home_failure_is_separate_from_cleanup_and_safety(self):
+        (self.lane.root / 'home/escape').symlink_to(hc_lane.REAL_HOME / '.claude')
+        (self.lane.root / 'safety-before.json').write_text('{}')
+        (self.lane.root / 'claude-link-before.txt').write_text('fixture')
+        with mock.patch.object(hc_live, 'Lane', return_value=self.lane), \
+             mock.patch.object(hc_live, 'up', side_effect=RuntimeError('injected startup failure')), \
+             mock.patch.object(self.lane, 'sweep_processes'), \
+             mock.patch.object(hc_lane.sys, 'platform', 'linux'), \
+             mock.patch.object(hc_lane, 'snapshot', return_value={}), \
+             mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
+             mock.patch.object(testbed, 'testbed_home', return_value=self.home), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(hc_live.run(REPO, self.profile.name))
+        report = json.loads(next((self.home / 'reports').glob('*.json')).read_text())
+        steps = {row['name']: row for row in report['steps']}
+        self.assertEqual(steps['cleanup']['status'], 'ok')
+        self.assertEqual(steps['scratch HOME links']['status'], 'FAIL')
+        self.assertIn('scratch HOME link escapes lane', steps['scratch HOME links']['detail'])
+        self.assertEqual(steps['safety']['status'], 'ok')
+
+    def test_claude_versions_root_is_pinned_despite_directory_alias_update(self):
+        account = self.home / 'personal'
+        versions = account / '.local/share/claude/versions'
+        versions.parent.mkdir(parents=True)
+        roots = [account / 'first', account / 'second']
+        for root in roots:
+            root.mkdir()
+            (root / 'claude').write_text('offline executable')
+            (root / 'claude').chmod(0o755)
+        versions.symlink_to(roots[0])
+        helper = self.lane.root / 'home/helper'
+        helper.symlink_to(roots[0] / 'claude')
+        with mock.patch.object(hc_lane, 'REAL_HOME', account):
+            lane = hc_lane.Lane(self.profile, REPO)
+            lane.validate_home()
+            versions.unlink()
+            versions.symlink_to(roots[1])
+            lane.validate_home()
+            helper.unlink()
+            helper.symlink_to(roots[1] / 'claude')
+            with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                lane.validate_home()
 
 
 if __name__ == '__main__':

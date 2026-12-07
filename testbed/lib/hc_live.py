@@ -219,7 +219,8 @@ def codex_environment(lane):
         auth.symlink_to(source)
     executable.parent.mkdir(parents=True, exist_ok=True)
     require(not executable.is_symlink(), 'Codex launcher must be a scratch file; use --fresh')
-    target = (hc_lane.REAL_HOME / '.local/bin/codex').resolve(strict=True)
+    target = lane.codex_executable
+    require(target.is_file() and os.access(target, os.X_OK), 'installed Codex executable is unavailable')
     testbed.write_if_changed(executable, '#!/bin/sh\nexec ' + shlex.quote(str(target)) + ' "$@"\n')
     executable.chmod(0o700)
     environment = lane.environment()
@@ -864,6 +865,11 @@ def _run(link, profile, fresh=False, yes=False):
             check('cleanup', lambda: down(lane))
         else:
             results.append({'name': 'cleanup', 'status': 'BLOCKED', 'seconds': 0, 'detail': 'lane root was not created'})
+        if lane and lane.root.exists():
+            check('scratch HOME links', lambda: lane.validate_home())
+        else:
+            results.append({'name': 'scratch HOME links', 'status': 'BLOCKED', 'seconds': 0,
+                            'detail': 'lane root was not created'})
         if lane and (lane.root / 'safety-before.json').exists():
             check('safety', lambda: safety_check(lane))
         else:
@@ -871,7 +877,7 @@ def _run(link, profile, fresh=False, yes=False):
         if lane and lane.recorder:
             lane.recorder.save()
         required = {'startup', 'install', 'naming', 'claude-codex', 'codex-claude',
-                    'popups', 'notifications', 'backlog', 'cleanup', 'safety'}
+                    'popups', 'notifications', 'backlog', 'cleanup', 'scratch HOME links', 'safety'}
         report = {'passed': required == {r['name'] for r in results} and all(r['status'] == 'ok' for r in results),
                   'profile': profile, 'evidence': str(lane.root) if lane else None, 'steps': results}
         lines = [f'testbed hc test: {profile}', f'Evidence: {report["evidence"]}']

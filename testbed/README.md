@@ -455,18 +455,24 @@ into evidence. This source check describes upstream main, not a version guarante
 for the locally installed Codex. Installation uses the same HOME and Codex directory as the agents,
 so `home/.config/namedrop/state-directory`, agent packages and hooks select the same scratch install.
 Before any agent starts, the driver walks every link under the lane's HOME, including internal directory aliases.
-Personal HOME links are limited to Codex's single `auth.json` link and helper files under
-`<CODEX_HOME>/tmp/arg0*`. Those helpers may target only the installed executable pinned in
-the scratch wrapper, or a file in that same release `bin/` directory. The driver uses
-these executable inputs read-only. `codex-isolation.json` records the resolved executable,
-so an updated personal launcher cannot broaden the allowance during cleanup.
-All other link targets must stay inside the lane. A scratch `~/.local/bin/claude`, if created,
-must also resolve inside the lane. The Codex launcher is a scratch script, with no executable link into personal HOME.
+Personal HOME links may target regular executable files under the resolved
+`~/.local/share/claude/versions/` or the resolved Codex release `bin/` directory.
+The driver resolves both directories once at startup and uses these inputs read-only.
+This covers Claude's URL-handler app and Codex's arg0 helpers regardless of link location.
+Codex's single `auth.json` link is the only other personal-file allowance.
+Directory links into personal HOME always fail, including links to `~/.local/bin`,
+`~/.claude` and the allowed executable directories themselves. All other link targets
+must stay inside the lane. `codex-isolation.json` records the resolved executable
+that the scratch Codex launcher runs, so a personal launcher update cannot change the pin.
 The driver saves its safety baseline before starting any core, app, bridge or agent.
 `started.json` records resource paths and observed owned PIDs after launches, including
 failed launch commands. Cleanup uses the marked lane root and current process ownership,
-even without a profile marker or usable HOME. It still reports invalid HOME links after
-reaping processes, and unregisters the scratch app. Saved PIDs never authorize a signal
+even without a profile marker or usable HOME. The HOME guard cannot block cleanup;
+the final report checks HOME links separately after cleanup. Cleanup unregisters every
+`.app` under the lane root, including the scratch Herdr app and Claude's URL handler.
+A `failed to scan` error with `-10814` is harmless only when the bundle is already gone.
+Other unregister errors remain failures and do not skip other bundles.
+Saved PIDs never authorize a signal
 without current ownership evidence.
 This is the safety invariant; retaining the person's HOME is not a safety measure.
 The historical Claude relink incident involved scratch paths leading into personal HOME.

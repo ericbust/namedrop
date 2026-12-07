@@ -159,6 +159,8 @@ class Lane:
         self.endpoint = self.state.get('hc_endpoint', '')
         self.rpc = self.events = None
         self.recorder = None
+        self.agent_binary_roots = None
+        self.codex_executable = None
         self.validate_root()
 
     @contextlib.contextmanager
@@ -181,7 +183,7 @@ class Lane:
             require(json.loads(marker.read_text()) == {'profile': str(self.profile.dir), 'session': self.session},
                     'scratch root belongs to another profile')
 
-    def validate(self):
+    def validate(self, *, check_home=True):
         self.validate_root()
         for item in (self.root, self.socket, self.root / 'app-home',
                      self.root / 'app-home/layouts', self.root / 'app-home/layouts/hc-testbed.json',
@@ -213,7 +215,8 @@ class Lane:
                 real = real.resolve()
                 require(actual != real and not actual.is_relative_to(real) and not real.is_relative_to(actual),
                         f'scratch path overlaps personal host: {item} -> {real}')
-        self.validate_home()
+        if check_home:
+            self.validate_home()
 
     def validate_home(self):
         home = self.root / 'home'
@@ -222,13 +225,20 @@ class Lane:
         isolation = self.root / 'codex-isolation.json'
         require(not isolation.is_symlink(), 'Codex isolation record must not be a symlink')
         pinned = json.loads(isolation.read_text()).get('installed_executable') if isolation.exists() else None
-        executable = Path(pinned) if pinned else (REAL_HOME / '.local/bin/codex').resolve()
+        if self.agent_binary_roots is None:
+            self.codex_executable = (Path(pinned) if pinned else REAL_HOME / '.local/bin/codex').resolve()
+            self.agent_binary_roots = [(REAL_HOME / '.local/share/claude/versions').resolve()]
+            release_bin = self.codex_executable.parent
+            if (release_bin.name == 'bin' and release_bin != (REAL_HOME / '.local/bin').resolve()
+                    and release_bin.is_relative_to(REAL_HOME)):
+                self.agent_binary_roots.append(release_bin)
         if pinned:
             launcher = home / '.local/bin/codex'
             require(not launcher.is_symlink() and launcher.resolve().is_relative_to(self.root),
                     'Codex launcher must be a scratch file')
             require(launcher.read_text() == '#!/bin/sh\nexec ' + shlex.quote(pinned) + ' "$@"\n',
                     'Codex executable pin disagrees with scratch launcher')
+            require(Path(pinned) == self.codex_executable, 'Codex executable pin changed after startup')
         visited = set()
         for directory, directories, files in os.walk(home, followlinks=True):
             resolved = Path(directory).resolve()
@@ -244,18 +254,12 @@ class Lane:
                 if path == auth and os.readlink(path) == str(source):
                     require(source.is_file(), 'Codex auth link has no personal login file')
                     continue
-                relative = path.relative_to(self.codex_home) if path.is_relative_to(self.codex_home) else None
-                if (relative is not None and len(relative.parts) >= 3 and relative.parts[0] == 'tmp'
-                        and relative.parts[1].startswith('arg0')
-                        and path.parent.resolve().is_relative_to(self.codex_home / 'tmp')
-                        and target.is_file() and executable.is_file()
-                        and (target == executable or
-                             (executable.parent.name == 'bin'
-                              and executable.parent != (REAL_HOME / '.local/bin').resolve()
-                              and target.parent == executable.parent))):
+                if (target.is_relative_to(REAL_HOME) and target.is_file() and os.access(target, os.X_OK)
+                        and any(target.is_relative_to(root) for root in self.agent_binary_roots)):
                     continue  # Executable inputs only; never copy, chmod or write through these links.
                 require(target.is_relative_to(self.root) and not target.is_relative_to(REAL_HOME),
                         f'scratch HOME link escapes lane: {path} -> {target}')
+        return 'only lane paths, pinned agent executables and the Codex auth link'
 
     def record_started(self):
         self.validate_root()
@@ -279,8 +283,8 @@ class Lane:
         self.state.update(purpose='hc', hc_root=str(self.root), hc_link=str(self.link), hc_session=self.session)
         self.profile.save()
 
-    def hcx(self, *args, check=True, timeout=60):
-        self.validate()
+    def hcx(self, *args, check=True, timeout=60, check_home=True):
+        self.validate(check_home=check_home)
         result = subprocess.run([str(self.hcx_path), *map(str, args)], env={
             'ND_HC_ROOT': str(self.root), 'ND_HC_SESSION': self.session, 'PATH': '/usr/bin:/bin'},
             capture_output=True, text=True, timeout=timeout)
@@ -329,8 +333,8 @@ class Lane:
         self.state['hc_endpoint'] = self.endpoint
         self.profile.save()
 
-    def connect(self):
-        self.validate()
+    def connect(self, *, check_home=True):
+        self.validate(check_home=check_home)
         os.environ.update(ND_HC_ROOT=str(self.root), ND_HC_SESSION=self.session)
         spec = importlib.util.spec_from_file_location('hc_probe', REPO / 'experimental/hc/spike/probe.py')
         self.probe = importlib.util.module_from_spec(spec)
@@ -535,6 +539,7 @@ class Lane:
         self.validate_root()
         if not self.root.exists():
             return
+        bundles = sorted({self.root / 'Herdr.app', *self.root.rglob('*.app')})
         errors = []
 
         def attempt(name, action):
@@ -550,7 +555,7 @@ class Lane:
         def quit_app():
             path = owned_path(self.root / 'app-home/herdr-app.sock')
             if path.is_socket():
-                result = self.hcx('--app', 'do', 'app.quit', '{}', check=False, timeout=15)
+                result = self.hcx('--app', 'do', 'app.quit', '{}', check=False, timeout=15, check_home=False)
                 if result.returncode:
                     require(not path.exists() or remove_stale_socket(path),
                             'scratch app quit failed: ' + result.stdout + result.stderr)
@@ -560,7 +565,7 @@ class Lane:
             if not self.socket.exists() or remove_stale_socket(self.socket):
                 return
             if self.rpc is None:
-                self.connect()
+                self.connect(check_home=False)
             for terminal in self.rpc.ok('terminal.list', {'all': True}, timeout=15)['terminals']:
                 if terminal['state'] == 'live':
                     def kill(terminal=terminal):
@@ -574,16 +579,19 @@ class Lane:
             owned_path(self.socket)
             # A stale socket must be removed before hcx, whose CLI otherwise autostarts.
             if self.socket.exists() and not remove_stale_socket(self.socket):
-                result = self.hcx('server', 'stop', check=False, timeout=15)
+                result = self.hcx('server', 'stop', check=False, timeout=15, check_home=False)
                 require(result.returncode == 0 or not self.socket.exists() or remove_stale_socket(self.socket),
                         'server stop failed: ' + result.stdout + result.stderr)
 
-        def unregister():
-            if sys.platform == 'darwin' and (self.root / 'Herdr.app').exists():
-                require((self.root / 'Herdr.app').resolve().is_relative_to(self.root), 'scratch app escapes root')
-                result = subprocess.run([LSREGISTER, '-u', str(self.root / 'Herdr.app')],
-                                        capture_output=True, text=True, timeout=15)
-                require(result.returncode == 0, 'lsregister -u failed: ' + result.stderr)
+        def unregister(bundle):
+            owned_path(bundle)
+            result = subprocess.run([LSREGISTER, '-u', str(bundle)],
+                                    capture_output=True, text=True, timeout=15)
+            diagnostic = result.stdout + result.stderr
+            gone = not bundle.exists() and not bundle.is_symlink()
+            require(result.returncode == 0 or
+                    (gone and '-10814' in diagnostic and 'failed to scan' in diagnostic),
+                    f'lsregister -u {bundle} failed: ' + diagnostic)
 
         attempt('app quit', quit_app)
         attempt('terminals', kill_terminals)
@@ -594,7 +602,9 @@ class Lane:
             remove_stale_socket(self.socket)
             require(not self.socket.exists(), 'scratch core socket survives cleanup')
         attempt('core socket', verify_socket)
-        attempt('LaunchServices unregister', unregister)
+        if sys.platform == 'darwin':
+            for bundle in bundles:
+                attempt('LaunchServices unregister ' + str(bundle), lambda bundle=bundle: unregister(bundle))
         for name, action in (('recorder', self.recorder.save if self.recorder else None),
                              ('events', self.events.close if self.events else None),
                              ('rpc', self.rpc.close if self.rpc else None)):
@@ -604,7 +614,6 @@ class Lane:
             self.state.pop(key, None)
         if self.profile.marker.exists():
             attempt('profile save', self.profile.save)
-        attempt('scratch HOME links', self.validate_home)
         attempt('Claude launcher', claude_link)
         path = self.root / 'cleanup-errors.json'
         require(not path.is_symlink(), 'cleanup report must not be a symlink')
