@@ -88,19 +88,24 @@ fn hc_identity_reads_bound_a_silent_core_and_honor_the_timeout_override() {
 #[test]
 fn hc_identity_shares_one_deadline_between_both_reads() {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let root = std::env::temp_dir().join(format!("nd-hc-deadline-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let socket = root.join("core.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
+    let (finished, completion) = std::sync::mpsc::channel();
     let server = std::thread::spawn(move || {
-        for method in ["server.status", "terminal.get"] {
+        let mut started = None;
+        'reads: for method in ["server.status", "terminal.get"] {
             let until = std::time::Instant::now() + Duration::from_secs(3);
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if completion.try_recv().is_ok() {
+                            break 'reads;
+                        }
                         assert!(
                             std::time::Instant::now() < until,
                             "{method} never connected"
@@ -118,20 +123,26 @@ fn hc_identity_shares_one_deadline_between_both_reads() {
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
                 .unwrap();
+            if !line.ends_with('\n') {
+                assert_eq!(method, "terminal.get", "{line:?}");
+                break;
+            }
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["method"], method);
-            std::thread::sleep(Duration::from_millis(250));
-            let result = if method == "server.status" {
-                serde_json::json!({"core":{"id":"fixture"},"pid":std::process::id()})
-            } else {
-                serde_json::json!({"address":"t7","state":"live","labels":{},"cwd":"/work","created_ms":1,"pid":110,"rows":24})
-            };
-            let response = serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":result});
-            let _ = writeln!(stream, "{response}");
+            if method == "server.status" {
+                started = Some(Instant::now());
+                std::thread::sleep(Duration::from_millis(250));
+                let response = serde_json::json!({"jsonrpc":"2.0","id":request["id"],
+                    "result":{"core":{"id":"fixture"},"pid":std::process::id()}});
+                let _ = writeln!(stream, "{response}");
+            }
+            // A silent terminal.get would consume another full budget if reset.
             // Keep the status peer alive until the client checks locality.
             let _ = stream.read(&mut [0]);
         }
+        started.expect("server.status never arrived")
     });
+    let process_start = Instant::now();
     let output = binary::namedrop()
         .env_clear()
         .env("HOME", &root)
@@ -148,7 +159,17 @@ fn hc_identity_shares_one_deadline_between_both_reads() {
         ])
         .output()
         .unwrap();
-    server.join().unwrap();
+    let process_elapsed = process_start.elapsed();
+    let ended = Instant::now();
+    let _ = finished.send(());
+    let started = server.join().unwrap();
+    // Exclude process startup, which runs before the identity deadline exists.
+    let elapsed = ended.duration_since(started);
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "identity took {elapsed:?} (process took {process_elapsed:?}); the reads must share 400 ms"
+    );
+    assert!(!output.status.success(), "{output:?}");
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("timed out"),
         "{output:?}"

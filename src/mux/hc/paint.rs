@@ -46,6 +46,11 @@ fn end(bytes: &[u8]) -> Result<Option<usize>, MuxError> {
                         at += 2;
                         break;
                     }
+                    Some(0x1b) if kind == b']' => match bytes.get(at + 1) {
+                        Some(7) => at += 1,
+                        Some(_) => return Err(invalid()),
+                        None => return Ok(None),
+                    },
                     Some(_) => at += 1,
                     None => return Ok(None),
                 }
@@ -296,7 +301,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Option<String>, MuxError> {
         return Err(invalid());
     }
     let text = std::str::from_utf8(&bytes[..end]).map_err(|_| invalid())?;
-    let mut characters = text.chars().peekable();
+    let mut characters = text.chars();
     let mut grid = Grid::default();
     while let Some(character) = characters.next() {
         match character {
@@ -344,10 +349,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Option<String>, MuxError> {
                     loop {
                         match characters.next().ok_or_else(invalid)? {
                             '\x07' => break,
-                            '\x1b' if characters.peek() == Some(&'\\') => {
-                                characters.next();
-                                break;
-                            }
+                            '\x1b' => match characters.next() {
+                                Some('\\' | '\x07') => break,
+                                _ => return Err(invalid()),
+                            },
                             _ => (),
                         }
                     }
