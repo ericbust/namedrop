@@ -2,6 +2,36 @@
 
 Each release is a section here, newest first. The GitHub release for a version uses its section as the release notes. See [releasing](docs/releasing.md) for how versions are chosen.
 
+## [1.14.0] - 2026-12-07
+
+Namedrop now runs in the Herdr app on herdr-core. Herdr app support is beta and under active development. In Herdr and Rex, Namedrop works as in 1.13.0, apart from the changes listed below.
+
+### Added
+
+- Install Namedrop for the Herdr app from an unpacked release archive with `sh scripts/install.sh --host hc`. The installer asks before it writes, installs the Namedrop mod and agent hooks, and preserves existing key bindings. Use herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. Earlier cores copy the starter's environment into terminals. [Run Namedrop on Herdr app](https://github.com/ericbust/namedrop/blob/main/docs/herdr-app.md) gives the setup and removal steps.
+- The Namedrop mod adds **Open panel**, **Activate**, **Name this pane**, **Manage**, **Doctor**, **Agent status**, **Tour**, **Channels**, **Pause**, **Resume**, and **Deactivate** to the app's command palette, each under **Namedrop:**. Hold <kbd>Alt</kbd>+<kbd>Shift</kbd> and press <kbd>I</kbd> for Name this pane, <kbd>M</kbd> for Manage, <kbd>D</kbd> for Doctor, <kbd>S</kbd> for Agent status, or <kbd>O</kbd> for Tour. The Namedrop screens open as terminal popups.
+- The panel lists named panes and their status. Click a name to focus its pane. Open **Namedrop: Open panel**, click **Dock on the right**, and confirm the note to keep it beside your terminals. You can also run `namedrop hc dock`. Docking a shipped layout makes a personal copy that stops receiving Herdr layout updates. A personal layout is edited in place, and the installer docks automatically there when the app is running. Repeating the command preserves an existing panel. `namedrop hc dock --undock` removes only the panel added by Namedrop docking.
+- Name Claude Code, Codex, or a terminal in an activated app space with **Name this pane**. The naming screen can activate a space that is not active yet. Mention an agent with `@name` from another agent's prompt, and its reply comes back to the sender. Mentions work in both directions between Claude Code and Codex. Agent hooks bind each session to its pane, and a background bridge follows pane moves, closes, and status changes. The tour opens automatically when an agent first appears in an activated space, and **Namedrop: Tour** opens it again.
+- When an agent has finished its turn, Namedrop types a short note such as `: Namedrop message <digest> waiting from @lead. Read Namedrop hook context. If absent, run namedrop delivery inbox.` The message itself arrives through Namedrop's hook. The note contains no message body and does nothing if the agent exits and it reaches a shell. Namedrop holds messages while an agent is working, needs permission, or has a draft in its prompt box. A dim prompt suggestion is not a draft. If Namedrop cannot read the screen safely, the message waits.
+- When you type a mention into an agent's prompt yourself, the reply shows as a toast such as `@codex replied`. The shown mod also shows toasts when an agent needs you. Keep the panel shown for keys and notices to work. A closed app window leaves the core running, but the mod cannot show notices or handle keys.
+- Doctor adds seven Herdr app checks:
+
+	- `ND-HC-001` checks that the existing core socket is reachable, without starting a core.
+	- `ND-HC-002` checks that the running core is at least 0.1.23.
+	- `ND-HC-003` checks the installed Namedrop mod files and launcher path.
+	- `ND-HC-004` checks that the app is running and the panel is shown, has no mod errors, and accepts a ping.
+	- `ND-HC-005` reports effective key bindings and unmapped keys.
+	- `ND-HC-006` reports when the socket reaches a different core than the selected endpoint.
+	- `ND-HC-007` checks that the bridge is connected, using a recent event or heartbeat with a short startup grace period.
+- Doctor's **ask an agent to help** action, on <kbd>A</kbd>, asks the agent in the pane that opened Doctor to investigate the current report. It checks that the same agent session is still there. For a done agent, it types a short safe Doctor note and supplies the report through the hook once. Acceptance does not mean any issue is fixed.
+- Herdr, Rex and the Herdr app can share one Namedrop on a machine. If Namedrop is installed in Herdr, `sh scripts/install.sh --host hc` adopts Herdr's install, as Rex does, and Herdr's updates and **Activate Namedrop** then refresh the app's mod and keys too. Otherwise Rex and the Herdr app share one standalone install, and installing either keeps the other's integration. Removing app support leaves Herdr and other hosts installed. Panes keep the names and spaces of their own host.
+- Herdr app support is local only. Remote machines and remote relay addresses are unsupported. The updater resolves the core socket from its own environment and cannot find a core started with a different socket environment. See [Known limits](https://github.com/ericbust/namedrop/blob/main/docs/herdr-app.md#known-limits) and [Compatibility](https://github.com/ericbust/namedrop/blob/main/docs/compatibility.md#herdr-app-beta). Maintainers can run the isolated [testbed hc lane](https://github.com/ericbust/namedrop/blob/main/testbed/README.md#the-herdr-app-lane).
+
+### Changed
+
+- Running the archive installer refreshes every integration recorded for the selected state directory, including when you specify `--host rex` or `--host hc`.
+- When the Herdr app is installed, an update of Namedrop in Herdr that needs fresh agent sessions also waits for agent sessions in Herdr app panes.
+
 ## [1.13.0] - 2026-12-03
 
 Namedrop's screens have a new look in Herdr and in Rex. They work as in 1.12.0, apart from how you choose the pane type when you name a pane.

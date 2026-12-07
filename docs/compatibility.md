@@ -118,8 +118,12 @@ Tested on macOS on 2026-11-14 at commit `3c18cb9`: Herdr 0.9.5 as the program of
 
 | Host | Version floor | Evidence |
 |---|---|---|
-| Herdr app with local herdr-core | Core 0.1.23 or newer; app 0.1.20 spike | Socket/version and app API fixtures: `src/mux/hc/fixtures/`. Installer and Doctor live evidence: `experimental/hc/lanes/c-live.md`. Full agent, popup, and bridge verification is pending integration. Remote machines are unsupported. |
+| Herdr app with local herdr-core | Core 0.1.23 or newer; app 0.1.20 or newer | Tested with herdr-core 0.1.23 and Herdr app 0.1.20 on macOS on Apple silicon, with Claude Code 2.1.337 and Codex 0.169.0, via `testbed/testbed hc test` (lane F) and `tests/hc_delivery.py`. Socket/version and app API fixtures: `src/mux/hc/fixtures/`. Installer and Doctor live evidence: `experimental/hc/lanes/c-live.md`. Remote machines are unsupported. |
+
+Namedrop 1.14.0, `testbed/testbed hc test` on 2026-12-07, PASS on every check: archive install and Doctor with no Herdr app issue, naming, a mention each way between Claude Code and Codex delivered and replied once with no retries, all five popup screens opened and removed, the reply toast for a typed mention, an empty backlog, and no writes to the person's own Herdr, Herdr app, Rex or agent files.
+
+Herdr app support is beta and under active development. Maintainers can reproduce the checks with the isolated [testbed hc lane](../testbed/README.md#the-herdr-app-lane).
 
 Earlier cores copy the starter's environment into terminals. Update with `hc update` before using Namedrop. See [Run Namedrop on Herdr app](herdr-app.md).
 
-Herdr, Rex, and Herdr app can share Herdr's Namedrop runtime. Herdr app adoption requires a Herdr activation that publishes the app mod source and a runtime reporting `hc_ui: 1` in `--capabilities`. Scratch-host regression tests in `tests/hc_coexist.py` cover adoption, update repair, and removal with the installed binary. These checks do not replace the pending live agent verification above.
+Herdr, Rex, and Herdr app can share Herdr's Namedrop runtime. Herdr app adoption requires a Herdr activation that publishes the app mod source and a runtime reporting `hc_ui: 1` in `--capabilities`. Scratch-host regression tests in `tests/hc_coexist.py` cover adoption, update repair, and removal with the installed binary. The live agent checks above ran on a standalone install; adoption of Herdr's install is covered by those scratch-host tests.

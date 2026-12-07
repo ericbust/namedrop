@@ -1,6 +1,6 @@
 # Run Namedrop on Herdr app
 
-> **Herdr app support is beta.** Use herdr-core 0.1.23 or newer. Earlier cores copy the starter's environment into new terminals, which can attach an agent to the wrong pane. This integration supports local machines only.
+> **Herdr app support is beta and under active development.** Use herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. Earlier cores copy the starter's environment into new terminals, which can attach an agent to the wrong pane. This integration supports local machines only.
 
 ## Install Namedrop
 
@@ -17,7 +17,7 @@
 
 	You can also run `namedrop hc dock`. Repeating it preserves an existing Namedrop panel. `namedrop hc dock --undock` removes only the panel added by Namedrop docking. The open panel includes buttons for every Namedrop action, so you can use them before docking. Keep a panel docked for keys and notices to work after the overlay closes.
 5. Run **Namedrop: Activate**, then **Namedrop: Name this pane**. Give peers names such as `@build` and `@review`. Agents in Herdr app terminals use the same `@name` addresses as other Namedrop hosts.
-6. Run `namedrop doctor` in a Herdr app terminal. ND-HC diagnostics cover the existing core socket, version, installed mod, running mod, and keys. Doctor never starts a core or opens an app window.
+6. Run `namedrop doctor` in a Herdr app terminal. Doctor never starts a core or opens an app window. The [Doctor checks](#doctor-checks) below explain its ND-HC codes.
 
 The installer writes `mods/namedrop/` and merges `keys.json` under `HERDR_APP_HOME`, or `$XDG_CONFIG_HOME/herdr-app` when set, otherwise `~/.config/herdr-app`. `mods/namedrop/config.json` records the absolute Namedrop launcher path. A new installation owns a standalone runtime. If Namedrop is already installed in Herdr, the installer adopts Herdr's runtime as described below. Agent packages and the shell launcher use the same installation mechanism as Rex. Separate installation records select the active integrations; installing either preserves the other's configuration and module.
 
@@ -41,6 +41,24 @@ All three hosts use `<Herdr Namedrop state>/runtime/namedrop`. The app mod comes
 ## Choose keys
 
 The default bindings are `alt-shift-i` for Name this pane, `alt-shift-m` for Manage, `alt-shift-d` for Doctor, `alt-shift-s` for Agent status, and `alt-shift-o` for Tour. Namedrop preserves existing bindings and reports refused keys. Edit the `global` object in Herdr app's `keys.json` to choose another key for a `namedrop.<action>` command.
+
+## Name panes and send mentions
+
+The naming screen can activate the current space before you name its pane. Name Claude Code and Codex with `@name`, then mention either from the other's prompt. Replies return to the sender. The panel lists named panes and their status; click a name to focus its pane. Name, Manage, Doctor, Agent status, and Tour open as terminal popups. When you type a mention into an agent's prompt yourself, the reply shows as a toast such as `@codex replied`. The shown mod also shows toasts when an agent needs you.
+
+For an agent that has finished its turn, Namedrop types a short note starting with `: Namedrop message`. The message body arrives through Namedrop's hook. The note contains a digest and, when valid, the sender's name; it does nothing if it reaches a shell after the agent exits. Messages wait while the agent is working, needs permission, or has a typed draft. Dim prompt suggestions do not count as drafts. An unreadable screen holds delivery.
+
+## Doctor checks
+
+- `ND-HC-001` checks that the existing core socket is reachable.
+- `ND-HC-002` checks the running core's 0.1.23 version floor.
+- `ND-HC-003` checks the installed mod files and launcher path.
+- `ND-HC-004` checks that the app is running and the panel is shown, has no mod errors, and accepts a ping.
+- `ND-HC-005` reports effective key bindings and unmapped keys.
+- `ND-HC-006` reports when the socket reaches a different core than the selected endpoint.
+- `ND-HC-007` checks the bridge connection through a recent event or heartbeat, with a short startup grace period.
+
+When Doctor lists an issue, press **A** for **ask an agent to help**. It asks the agent in the pane that opened Doctor to investigate the report, after checking its session identity. For a done agent, a short safe Doctor note starts the turn and the report arrives through the hook once. Acceptance does not mean an issue is fixed; return to the invoking pane for the agent's report.
 
 ## Update or remove the integration
 
@@ -68,6 +86,8 @@ This is optional and applies beyond Namedrop. Namedrop does not change that sett
 
 ## Known limits
 
+Shared per-user agent packages have one owner. With Namedrop in Herdr, the app adopts Herdr's install; choosing another state directory does not give the app a second, standalone install in the same user profile. A standalone runtime that also serves the app cannot be handed over to Herdr. An adopted install needs a Herdr release that carries the app mod; with an older one, update Namedrop in Herdr first.
+
 The updater checks `hc:<id>` bindings by resolving the core socket from its own environment, using the same path rules as the Rust client. A core started with a different environment can use another socket. The updater does not search for that socket or start a core.
 
-Remote machines and remote relay addresses are not supported. The roster mod must stay shown. A closed app window leaves the core running, but its mod cannot show notices or handle keys. The beta's full agent and popup verification remains part of the integration lane; see [Compatibility](compatibility.md#herdr-app-beta) for evidence and version limits.
+Remote machines and remote relay addresses are not supported. The roster mod must stay shown. A closed app window leaves the core running, but its mod cannot show notices or handle keys. See [Compatibility](compatibility.md#herdr-app-beta) for evidence and version limits. Maintainers use the isolated [testbed hc lane](../testbed/README.md#the-herdr-app-lane) for agent, popup, and bridge checks, and `tests/hc_delivery.py` for done-agent delivery and Doctor hook checks.
