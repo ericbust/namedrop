@@ -4,7 +4,8 @@ Test a fresh Namedrop install before you merge a runtime change. One command
 gives you a Herdr profile of its own, its own Herdr server, Namedrop installed
 from the branch, pull request or checkout you name, and three named panes:
 `@shell`, `@claude` and `@codex`. Your normal Herdr, Claude Code and Codex
-settings are never read or changed.
+settings are never read or changed by the agents. The [Herdr app lane](#the-herdr-app-lane)
+documents its personal billing and separate isolation rules.
 
 Namedrop's [releasing guide](https://github.com/ericbust/namedrop/blob/main/docs/releasing.md#publish)
 asks for this test in step 3. [CHECKLIST.md](CHECKLIST.md) is that test as
@@ -388,6 +389,112 @@ and Namedrop records no hook run for them. `up` then prints the `rex` lines
 that start more of the profile's agents, with Claude Code's wrapper named in
 full. `rex down` kills every session, stops the server and
 any Codex app server, and keeps the profile. No Herdr runs on this lane.
+
+### The Herdr app lane
+
+```sh
+./testbed hc up --link /path/to/namedrop --fresh --yes
+./testbed hc down --profile hc-namedrop
+./testbed hc test --link /path/to/namedrop --fresh --yes
+python3 -B ../tests/hc_popups.py --link /path/to/namedrop --fresh --yes
+```
+
+Run the first three commands from `testbed/`. The default profile is
+`hc-<checkout basename>`; `--profile hc-NAME` selects another. This lane needs
+Python 3.12 or newer, macOS Apple silicon, a GUI login session, Claude Code at
+`~/.local/bin/claude`, and a signed-in `codex-personal` launcher under `~/.local/bin`.
+Claude uses the same testbed token wrapper as the Herdr and Rex lanes. Create
+the token under the personal account, as described in [The Claude Code account](#the-claude-code-account).
+It reads `~/.namedrop-testbed/claude-oauth-token`, or `NAMEDROP_TESTBED_CLAUDE_TOKEN_FILE`.
+Both `up` and `test` require `claude auth status --json` to report `oauth_token`
+before any prompt. There is no default-login fallback. Allow 10 to 20 minutes for a cold release
+build and the real-agent exchanges. Every run bills a few real turns.
+
+`up` downloads and verifies herdr-core 0.1.23 and Herdr app 0.1.20 through
+`experimental/hc/spike/probe.py setup`, builds the checkout's release archive,
+checks its checksum, and runs its `install.sh --host hc --yes`. Unlike the
+older `--link` lanes, this builds the current working files, including
+uncommitted changes; `source.json` records HEAD and the tracked diff hash.
+Use `--fresh` after changing the checkout. No Herdr or Rex executable is on
+the install's PATH. The driver uses its own checkout's test helpers even when
+`--link` selects another product checkout; popup coverage checks that product's enum.
+
+The marked profile lives under `~/.namedrop-testbed/profiles/`; its core,
+socket, app home, install HOME, XDG directories and working folder live in a
+short marked `/tmp/nh-UID-HASH` root. All core/app CLI calls pass through
+`hcx`. The session is unique to the profile. Paths resolving outside that
+root or into personal hosts are refused before startup. The scratch GUI app
+starts hidden with `open -g -j -n`; the driver uses `herdr-app do` and never
+focuses it. This is a command-driven GUI check, not a headless renderer test.
+The scratch app uses a personal `hc-testbed` layout with a 12-pixel terminal
+font and the Namedrop panel docked. Each agent gets a separate tab through
+`terminal.keep`; initial terminal labels identify the space for early hooks
+and leave the tab unset so the app gives each agent its own tab.
+The core receives `size: {cols: 120, rows: 40}` at launch. Before startup
+handling, and on subsequent agent metadata reads, `terminal.get` must report
+at least 120 columns and 40 rows. A smaller pane fails immediately with its
+address, actual size and scratch layout path. `agent-sizes.jsonl` retains
+successful size observations. No personal window or layout is resized.
+
+Both agents use personal billing with `DISABLE_AUTOUPDATER=1`.
+Claude keeps the real HOME and uses scratch `CLAUDE_CONFIG_DIR` under the lane root.
+Its theme, onboarding and work-folder trust are seeded with the shared testbed helpers.
+A trust dialog is fatal and receives no keypress. Claude never uses the personal
+Claude configuration or `~/.claude`. The token is neither copied nor logged.
+Codex uses its personal launcher with scratch HOME and a symlink to the personal account login file.
+Its account directory points to the scratch Codex configuration; the driver
+never copies credentials or writes the login file. Installation writes only the scratch HOME.
+Claude loads the archive-installed Namedrop directory as an enabled plugin through
+scratch marketplace and installation records. Its `hooks/hooks.json`, scripts,
+matchers, timeouts and async flags remain unchanged. Separate settings hooks record
+inputs only, with no plugin variables or product commands. The lane reads product
+`additionalContext` from the native transcript under scratch `projects/` and uses
+the store's settled claims to verify final replies. A visible `hook failed` line
+fails startup immediately and is retained in `claude-startup.txt`.
+Its scratch skills directory links to that archive install. Codex loads the archive-installed scratch plugin and runs without its shared
+daemon. Its plugin cache, hook trust, transcripts and SQLite files remain in
+the scratch root. Claude transcripts remain under scratch `CLAUDE_CONFIG_DIR`.
+Startup classification also checks text with whitespace and line breaks
+collapsed, including wraps inside words. A clipped Codex hook-review title
+can also match its focused review menu. Line-anchored composer patterns stay
+line-local. This applies only to the Herdr app lane. Codex's initial hook review
+receives Down then Enter to select "Trust all and continue". The driver parks
+and kills that terminal, restarts Codex in a new tab, and records
+`codex-trust-restart.json`. A second hook review fails instead of looping.
+
+`test` checks the loaded mod, pane Doctor and fresh bridge heartbeat, names
+both agents with `namedrop name`, and requires both registered sessions in
+`address list`. It sends the CHECKLIST `pong` and `ping` mentions both ways,
+checks one delivery/attempt/ack/reply, no retry, settled claims and the real
+Stop hook's final-message reply. The reverse hop must hit a `done` Claude;
+its shell-inert note must get exactly one body from the actual prompt hook.
+The captured note is also executed in isolated interactive zsh, bash and sh.
+It opens every popup, reads its first screen and checks that closing removes
+the terminal and process. It then checks reply notifications, an empty backlog,
+no live claims and healthy Doctor. Safety retains before/after mtimes and hashes.
+A changed real path fails if its path or content contains a lane root, core,
+endpoint, session id, session-id SHA256, app home, or scratch plugin/runtime path.
+New personal Claude trust keys naming the lane also fail. Any change under
+`~/.config/herdr-app`, `~/.config/herdr-core`, `~/.local/state/herdr-core`,
+the default hc socket, or `~/.local/bin` fails regardless of attribution.
+Other changed paths, including concurrent personal Herdr logs and hook receipts,
+are counted as information. `safety-attribution.json` records violations and
+other drift; `safety-changed.json` retains the full changed-path list. The real
+Claude symlink must be unchanged and still point under `~/.local/share/claude/`.
+
+`python3 -B tests/hc_testbed.py` from the checkout root proves isolation with
+executable fixtures and tests safety attribution without starting agents or hosts.
+It also checks plugin enablement, unchanged plugin bytes, plugin-root command
+placement, immediate startup failure, and exact transcript body delivery once.
+It also covers wrapped screens, narrow panes before startup and after readiness,
+the scratch layout, and the bounded Codex hook-trust restart.
+
+Both passing and failing runs write `.txt` and `.json` reports under
+`~/.namedrop-testbed/reports/`, or `$TESTBED_HOME/reports/`. They retain the
+scratch evidence and stop their app, terminals and core. A prerequisite failure
+is reported as `BLOCKED`, never as a pass. `up` leaves its agents running;
+`down` stops them and keeps all evidence. Popups can also run standalone with
+the final command above. No check focuses or drives a personal host.
 
 ### Install orders
 

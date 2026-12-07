@@ -24,6 +24,30 @@ The testbed builds the checkout's HEAD. Commit before you run it; uncommitted ed
 not tested. The kit warns about them only on a new or `--fresh` profile; a rerun of a
 kept profile stays silent.
 
+## Herdr app lane
+
+For Herdr app integration changes, run `testbed/testbed hc test --link . --fresh --yes`.
+Allow 10 to 20 minutes with a cold build. This uses a scratch core 0.1.23 and
+hidden app 0.1.20, an archive install, the shared Claude personal-account token
+wrapper and `codex-personal`, with the updater disabled. Claude keeps the real
+HOME and scratch `CLAUDE_CONFIG_DIR`. Shared helpers seed onboarding, theme and
+folder trust; any remaining trust screen is fatal without a keypress. The token
+is never copied or logged. `up` and `test` require `authMethod: oauth_token`
+before any prompt. Recorded archive hooks and transcripts stay scratch. Codex uses scratch
+HOME with its personal login file linked into its isolated account directory. It checks names and registration,
+both real mention round trips, the done-Claude inert note and actual hook
+body, Stop/final-message settling, every popup's rendering and removal,
+notifications, backlog and Doctor, and personal-host file/Claude-link safety.
+Safety fails on lane markers in changed real paths or content, session-id digests
+in hook receipts, new personal Claude trust keys naming the lane, and any write
+to real app/core/default-session or `~/.local/bin` paths. Unrelated concurrent
+changes are informational. Read `safety-attribution.json` for the classification.
+Read and paste its `.txt` report under `~/.namedrop-testbed/reports/`.
+A failed or blocked check is not live proof. `tests/hc_popups.py --link . --fresh --yes`
+runs popup coverage separately. See [The Herdr app lane](../../../testbed/README.md#the-herdr-app-lane)
+for accounts, evidence and cleanup. `python3 -B tests/hc_testbed.py` proves the
+isolation and attribution rules offline; it does not certify the live exchanges.
+
 ## Doctor
 
 ```sh

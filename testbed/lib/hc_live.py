@@ -1,0 +1,737 @@
+"""Herdr app live lane, installed archive plus real personal-account agents."""
+import sys
+sys.dont_write_bytecode = True
+
+import datetime
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import time
+import traceback
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hc_lane
+import livetest
+import testbed
+
+Lane = hc_lane.Lane
+require, wait = hc_lane.require, hc_lane.wait
+
+# This settings hook observes input only. Product hooks stay in their plugin.
+HOOK_RECORDER = '''import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+raw = sys.stdin.read()
+record = {'input': json.loads(raw)}
+with (root / 'claude-hooks.jsonl').open('a') as log:
+    log.write(json.dumps(record) + '\\n')
+'''
+
+# The shared table answers trust dialogs in other lanes. Here trust must have
+# been seeded, and no key may accept a fallback dialog.
+CLAUDE_SCREENS = (livetest.Screen('claude', 'folder-trust',
+    r'Quick safety check|This folder configures hooks|Yes, I trust this folder|No, exit',
+    (), livetest.FATAL, None,
+    'FATAL: Claude folder trust appeared despite scratch trust seeding; inspect claude/.claude.json'),
+    *[row for row in livetest.screens_for('claude') if row.name != 'folder-trust'])
+
+# At 18 columns Codex clips the title's final w, but keeps the review menu.
+CODEX_SCREENS = tuple(row._replace(
+    pattern=row.pattern + r'|› ?1\. Review hooks 2\. Trust all and continue')
+    if row.name == 'hooks-review' else row for row in livetest.screens_for('codex'))
+
+AGENT_SIZE = {'cols': 120, 'rows': 40}
+
+
+def classify(text, rows):
+    lines = text.splitlines()
+    collapsed = ' '.join(text.split())
+    compact = ''.join(text.split())
+    # Anchored rows describe a composer or shell line, not the whole screen.
+    return next((row for row in rows if any(re.search(row.pattern, line) for line in lines)
+                 or (not row.pattern.startswith('^') and (
+                     re.search(row.pattern, collapsed)
+                     or re.search(re.sub(r' +\??', '', row.pattern), compact)))), None)
+
+
+def load_test(name, repo):
+    spec = importlib.util.spec_from_file_location(name, repo / 'tests' / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def records(lane):
+    path = lane.root / 'claude-hooks.jsonl'
+    return list(livetest.json_lines(path.read_text().splitlines())) if path.exists() else []
+
+
+def screen(lane, address):
+    return lane.rpc.ok('terminal.read', {'terminal': address, 'lines': 0})['text']
+
+
+def terminal(lane, alias):
+    pane = lane.rpc.ok('terminal.get', {'terminal': lane.state['terminals'][alias]})
+    if alias in ('claude', 'codex'):
+        cols, rows = pane.get('cols'), pane.get('rows')
+        require(isinstance(cols, int) and isinstance(rows, int)
+                and cols >= AGENT_SIZE['cols'] and rows >= AGENT_SIZE['rows'],
+                f'{alias} terminal {pane["address"]} is {cols}x{rows}; requires at least 120 cols x 40 rows; '
+                f'inspect the scratch app layout at {lane.root}/app-home/layouts/hc-testbed.json')
+        with (lane.root / 'agent-sizes.jsonl').open('a') as log:
+            log.write(json.dumps({'agent': alias, 'terminal': pane['address'], 'cols': cols,
+                                  'rows': rows, 'observed_at': time.time()}) + '\n')
+    return pane
+
+
+def status(lane, alias):
+    return (terminal(lane, alias).get('status') or {}).get('state')
+
+
+def send(lane, alias, text):
+    pane = terminal(lane, alias)
+    state = (pane.get('status') or {}).get('state')
+    require(pane.get('reported') and state in ('idle', 'done'), f'{alias} is not ready: {pane}')
+    # Test-driver input is a person's prompt. Product delivery has its own safe
+    # idle/done gate, exercised by the mentions, not replaced here.
+    return lane.rpc.ok('terminal.send', {'terminal': pane['address'], 'text': text})
+
+
+def first_run(lane, agent, timeout=120):
+    address = lane.state['terminals'][agent]
+    answered = set()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pane = terminal(lane, agent)
+        text = screen(lane, address)
+        (lane.root / (agent + '-startup.txt')).write_text(text)
+        failed = next((line for line in text.splitlines() if re.search(r'hook failed', line, re.I)), None)
+        require(failed is None, f'{agent} startup: {failed}; see {lane.root}/{agent}-startup.txt')
+        row = classify(text, CLAUDE_SCREENS if agent == 'claude' else CODEX_SCREENS)
+        if row and row.outcome == livetest.FATAL:
+            raise RuntimeError(f'{agent}: {row.message}\n{text}')
+        require(pane['state'] == 'live', f'{agent} exited during startup: {text}')
+        if row and row.outcome == livetest.ANSWER and row.name not in answered:
+            for key in row.keys:
+                lane.rpc.ok('terminal.keys', {'terminal': address,
+                    'keys': [{'c-c': 'ctrl+c', 'esc': 'escape'}.get(key, key)]})
+                time.sleep(.4)
+            answered.add(row.name)
+            time.sleep(1)
+            if row.after == livetest.RESTART_CODEX:
+                return sorted(answered)
+            continue
+        if pane.get('reported') and (pane.get('status') or {}).get('state') in ('idle', 'done'):
+            if agent != 'claude' or any(r['input'].get('hook_event_name') == 'SessionStart' for r in records(lane)):
+                return sorted(answered)
+        time.sleep(.5)
+    raise RuntimeError(f'{agent} startup did not finish in {timeout}s; see {lane.root}/{agent}-startup.txt')
+
+
+def claude_environment(lane):
+    """Reuse the token wrapper and account gate with real HOME and scratch config."""
+    profile = lane.profile
+    auth = testbed.claude_auth(profile.login)
+    require(auth == 'token', 'hc requires the testbed Claude token')
+    program = hc_lane.REAL_HOME / '.local/bin/claude'
+    require(program.is_file(), 'missing Claude Code executable ' + str(program))
+    (profile.dir / 'bin').mkdir(exist_ok=True)
+    testbed.link_tools(profile.dir / 'bin', {'claude': profile.claude_wrapper(str(program))})
+    environment = lane.environment()
+    environment.update(HOME=str(hc_lane.REAL_HOME),
+        PATH=str(profile.dir / 'bin') + os.pathsep + environment['PATH'],
+        NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state['space'])
+    wrapper = profile.dir / 'bin/claude'
+    version = lane.run([wrapper, '--version'], env=environment, log='claude-version').stdout.strip().split()[0]
+    config = lane.root / 'claude'
+    skills = config / 'skills'
+    installed = lane.root / 'home/.claude/skills'
+    if not skills.exists():
+        skills.symlink_to(installed, target_is_directory=True)
+    require(skills.resolve() == installed.resolve(), 'Claude skills escape the scratch archive install')
+    livetest.write_json(config / '.claude.json', lambda state:
+        livetest.claude_state_seed(state, str((lane.root / 'work').resolve()), version))
+    recorder = config / 'hook-recorder.py'
+    recorder.write_text(HOOK_RECORDER)
+    plugin = installed / 'namedrop'
+    require(plugin.resolve().is_relative_to(lane.root), 'Claude plugin escapes the scratch archive install')
+    manifest = json.loads((plugin / 'hooks/hooks.json').read_text())
+    descriptor = json.loads((plugin / '.claude-plugin/plugin.json').read_text())
+    require(descriptor['name'] == 'namedrop', 'installed Claude plugin is not Namedrop')
+    marketplace = config / 'plugins/marketplaces/namedrop'
+    (marketplace / '.claude-plugin').mkdir(parents=True, exist_ok=True)
+    source = marketplace / 'namedrop'
+    if not source.exists():
+        source.symlink_to(plugin, target_is_directory=True)
+    require(source.resolve() == plugin.resolve(), 'Claude marketplace points at another plugin')
+    livetest.write_json(marketplace / '.claude-plugin/marketplace.json', lambda _: {
+        'name': 'namedrop', 'owner': {'name': 'Namedrop'},
+        'plugins': [{'name': 'namedrop', 'source': './namedrop', 'version': descriptor['version']}]})
+    livetest.write_json(config / 'plugins/known_marketplaces.json', lambda registry: dict(registry,
+        namedrop={'source': {'source': 'directory', 'path': str(marketplace)},
+                  'installLocation': str(marketplace), 'autoUpdate': False,
+                  'lastUpdated': datetime.datetime.now(datetime.timezone.utc).isoformat()}))
+    # Register the archive's directory directly; do not copy or rewrite its hooks.
+    livetest.write_json(config / 'plugins/installed_plugins.json', lambda registry: dict(registry,
+        version=2, plugins=dict(registry.get('plugins', {}), **{'namedrop@namedrop': [{
+            'scope': 'user', 'installPath': str(plugin), 'version': descriptor['version']}]})))
+    command = shlex.join([sys.executable, '-B', str(recorder), str(lane.root)])
+    hooks = {event: [{'hooks': [{'type': 'command', 'command': command, 'timeout': 5}]}]
+             for event in manifest['hooks']}
+    livetest.write_json(config / 'settings.json', lambda settings:
+        dict(livetest.claude_settings_seed(settings), promptSuggestionEnabled=False, hooks=hooks,
+             enabledPlugins=dict(settings.get('enabledPlugins', {}), **{'namedrop@namedrop': True})))
+    profile.check_claude_account(auth, env=environment)
+    (lane.root / 'claude-isolation.json').write_text(json.dumps({
+        'HOME': environment['HOME'], 'CLAUDE_CONFIG_DIR': str(config), 'wrapper': str(wrapper),
+        'account': profile.state['claude_account'], 'trust': str(config / '.claude.json'),
+        'recorder_hooks': str(config / 'settings.json'), 'plugin_hooks': str(plugin / 'hooks/hooks.json'),
+        'enabled_plugin': 'namedrop@namedrop', 'plugin_registry': str(config / 'plugins/installed_plugins.json'),
+        'hook_outputs': str(config / 'projects')}, indent=2))
+    return environment
+
+
+def codex_environment(lane):
+    """The personal wrapper selects paths from HOME. Give only Codex scratch HOME.
+
+    Its single login-file link supplies personal billing; the plugin cache,
+    config, hook trust and SQLite home all remain inside the lane.
+    """
+    home = lane.root / 'home'
+    personal = home / '.config/agent-accounts/codex-personal'
+    executable = home / '.local/bin/codex'
+    auth = lane.root / 'codex/auth.json'
+    source = hc_lane.REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
+    require(source.is_file(), 'codex-personal has no login file; sign in to that account first')
+    links = [(personal, lane.root / 'codex'),
+             (executable, hc_lane.REAL_HOME / '.local/bin/codex'), (auth, source)]
+    for path, target in links:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            require(os.readlink(path) == str(target), 'unexpected Codex isolation link: ' + str(path))
+        else:
+            require(not path.exists(), 'refusing to replace Codex file: ' + str(path))
+            path.symlink_to(target)
+    environment = lane.environment()
+    environment.update(HOME=str(home), DISABLE_AUTOUPDATER='1',
+                       NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state['space'])
+    require(personal.resolve() == (lane.root / 'codex').resolve(), 'Codex account home escapes scratch root')
+    require((home / '.codex').resolve().is_relative_to(lane.root), 'Codex SQLite home escapes root')
+    config = lane.root / 'codex/config.toml'
+    testbed.write_if_changed(config, livetest.codex_trust_seed(
+        config.read_text() if config.exists() else '', str((lane.root / 'work').resolve())))
+    (lane.root / 'codex-isolation.json').write_text(json.dumps({
+        'HOME': str(home), 'wrapper': str(hc_lane.REAL_HOME / '.local/bin/codex-personal'),
+        'CODEX_HOME_selected_by_wrapper': str(personal), 'resolved_codex_home': str(personal.resolve()),
+        'CODEX_SQLITE_HOME_selected_by_wrapper': str(home / '.codex'),
+        'plugin_cache': str(personal / 'plugins'), 'hook_trust': str(personal),
+        'sessions': str(personal / 'sessions'), 'config': str(config),
+        'login_link_target': str(source), 'executable_link': str(executable)}, indent=2))
+    return environment
+
+
+def start_agents(lane):
+    require(not (lane.root / 'work/.claude/settings.json').exists(),
+            'legacy project hook settings remain; use --fresh for scratch-config hooks')
+    if lane.state.get('terminals'):
+        require(all((lane.root / (alias + '-isolation.json')).is_file() for alias in ('claude', 'codex')),
+                'saved agents predate isolation checks; use --fresh')
+        require(all(terminal(lane, alias)['state'] == 'live' for alias in ('claude', 'codex')),
+                'saved agents stopped; use --fresh')
+        claude_environment(lane)
+        return
+    work = lane.root / 'work'
+    for name in ('AGENTS.md', 'CLAUDE.md'):
+        (work / name).write_text('This is an isolated Namedrop messaging test. Reply briefly. '
+                                'Do not edit files. Use the final answer to reply to a Namedrop message. '
+                                'Never send an explicit reply or complete command.\n')
+    created = lane.app('space.new', name='Namedrop hc testbed', folder=str(work), tab='shell')
+    lane.state.update(space=created['space'], terminals={'shell': created['terminal']})
+    lane.profile.save()
+    activation = lane.namedrop('activate', '--input-json', '{"confirmed":true}', terminal=created['terminal'])
+    (lane.root / 'activation.json').write_text(activation.stdout + activation.stderr)
+    require(activation.returncode == 0, activation.stdout + activation.stderr)
+    environments = {'claude': claude_environment(lane), 'codex': codex_environment(lane)}
+    commands = {
+        'claude': [str(lane.profile.dir / 'bin/claude'), '--permission-mode', 'default'],
+        'codex': [str(hc_lane.REAL_HOME / '.local/bin/codex-personal'), '-c', 'notify=[]',
+                  '-c', 'features.hooks=true', '-c', 'approvals_reviewer="auto_review"',
+                  '-c', 'sandbox_mode="workspace-write"'],
+    }
+    for agent, argv in commands.items():
+        require(Path(argv[0]).is_file(), f'missing personal account launcher {argv[0]}')
+        agent_env = environments[agent]
+        for launch in range(2):
+            created_terminal = lane.rpc.ok('terminal.run', {'argv': argv, 'env': agent_env, 'cwd': str(work),
+                'no_parent': True, 'labels': {'herdr.space': created['space']}, 'size': AGENT_SIZE})
+            address = created_terminal['address']
+            lane.state['terminals'][agent] = address
+            lane.profile.save()
+            wait(lambda: lane.hcx('--app', 'do', 'terminal.keep', json.dumps({'terminal': address, 'place': 'tab'}), check=False),
+                 lambda r: r.returncode == 0, 20)
+            require(terminal(lane, agent)['labels']['herdr.space'] == lane.state['space'], 'agent entered another space')
+            answered = first_run(lane, agent)
+            if agent != 'codex' or 'hooks-review' not in answered:
+                break
+            require(launch == 0, 'Codex still asks for hook trust after its fresh restart')
+            (lane.root / 'codex-trust-restart.json').write_text(json.dumps({
+                'terminal': address, 'answered': answered, 'keys': ['down', 'enter'],
+                'reason': 'restarted for trust'}, indent=2))
+            lane.app('terminal.park', terminal=address)
+            lane.rpc.ok('terminal.kill', {'terminal': address})
+    # First prompts establish session identity even if SessionStart preceded OSC
+    # agent reporting. Codex also runs SessionStart from its first prompt.
+    for agent in ('claude', 'codex'):
+        before_turn = terminal(lane, agent).get('turn', 0)
+        send(lane, agent, 'hi')
+        wait(lambda: terminal(lane, agent), lambda t: (t.get('status') or {}).get('state') in ('done', 'idle')
+             and t.get('turn', 0) > before_turn, 120)
+    lane.app('overlay.close', id='terminal-peek')
+    lane.namedrop('hc', 'ensure')
+
+
+def profile_named(name):
+    require(name.startswith('hc-'), 'profile name must start with hc-')
+    return testbed.Profile(name)
+
+
+def up(link=None, profile='hc-live', fresh=False, yes=False):
+    found = profile_named(profile)
+    lane = Lane(found, link)
+    with lane.locked():
+        return _up(lane, found, link, profile, fresh, yes)
+
+
+def _up(lane, found, link, profile, fresh, yes):
+    require(found.state.get('purpose') in (None, 'hc'), 'profile belongs to another lane')
+    if fresh and found.marker.exists():
+        require(yes, '--fresh requires --yes in the hc lane')
+        found.owned()
+        lane.stop()
+        if lane.root.exists():
+            shutil.rmtree(lane.root)
+        shutil.rmtree(found.dir)
+        found = profile_named(profile)
+        lane = Lane(found, link)
+    found.create()
+    lane.create()
+    baseline = lane.root / 'safety-before.json'
+    if not baseline.exists():
+        baseline.write_text(json.dumps(hc_lane.snapshot(), indent=2))
+        (lane.root / 'claude-link-before.txt').write_text(hc_lane.claude_link())
+    try:
+        lane.setup()
+        lane.build_install()
+        lane.start_app()
+        start_agents(lane)
+        return lane
+    except BaseException:
+        (lane.root / 'startup-error.txt').write_text(traceback.format_exc())
+        try:
+            lane.stop()
+        except Exception:
+            (lane.root / 'cleanup-error.txt').write_text(traceback.format_exc())
+        raise
+
+
+def down(lane):
+    lane.profile.owned()
+    with lane.locked():
+        lane.stop()
+
+
+def install_check(lane):
+    app = lane.app_status()
+    require(not app.get('errors'), f'app mod errors: {app.get("errors")}')
+    # ping is executable evidence of a loaded mod, not a copied mod directory.
+    require(lane.app('namedrop.ping').get('ok'), 'mod did not load')
+    doctor = lane.pane_command(['doctor'], 'doctor-install')
+    issues = doctor.get('data', {}).get('issues', [])
+    require(not [i for i in issues if i.get('code', '').startswith('ND-HC-') and i.get('severity') != 'info'],
+            f'Herdr app Doctor issues: {issues}')
+    heartbeat = lane.root / 'state/namedrop/hc-bridge' / (hashlib_sha(lane.endpoint) + '.json')
+    value = json.loads(heartbeat.read_text())
+    age = time.time() - heartbeat.stat().st_mtime
+    require(value['connected'] and age < 35, f'bridge heartbeat stale: {value}, age={age}')
+    return f'mod loaded; pane Doctor has no ND-HC issue; ND-HC-007 clean; heartbeat age {age:.1f}s'
+
+
+def hashlib_sha(value):
+    import hashlib
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def naming_check(lane):
+    result = lane.namedrop('activate', '--input-json', '{"confirmed":true}', terminal=lane.state['terminals']['shell'])
+    require(result.returncode == 0, result.stdout + result.stderr)
+    for alias in ('claude', 'codex'):
+        result = lane.namedrop('name', alias, '--type', 'agent', terminal=lane.state['terminals'][alias])
+        (lane.root / (alias + '-name.json')).write_text(result.stdout + result.stderr)
+        require(result.returncode == 0, f'name @{alias}: {result.stdout}{result.stderr}')
+    def addresses():
+        result = lane.namedrop('address', 'list')
+        require(result.returncode == 0, result.stdout + result.stderr)
+        (lane.root / 'addresses.json').write_text(result.stdout)
+        return livetest.parse_addresses(result.stdout)
+    rows = wait(addresses, lambda rows: all(alias in rows and rows[alias].registered
+                and rows[alias].session for alias in ('claude', 'codex')), 45)
+    lane.state['agent_sessions'] = {alias: rows[alias].session for alias in ('claude', 'codex')}
+    lane.profile.save()
+    return '@claude and @codex named with namedrop name; address list registers both real sessions'
+
+
+def store(lane):
+    return livetest.Store(lane.root / 'state/namedrop/namedrop.sqlite3', lane.endpoint, lane.state['space'])
+
+
+def transcript(lane, agent):
+    session = lane.state['agent_sessions'][agent]
+    if agent == 'claude':
+        paths = [Path(r['input']['transcript_path']) for r in records(lane)
+                 if r['input'].get('session_id') == session and r['input'].get('transcript_path')]
+        paths = sorted(set(path for path in paths if path.exists()))
+    else:
+        paths = sorted((lane.root / 'codex/sessions').glob(
+            f'*/*/*/rollout-*-{session}.jsonl'))
+    require(len(paths) == 1, f'{agent} session {session}: expected one transcript, got {paths}')
+    require(paths[0].resolve().is_relative_to(lane.root), f'{agent} transcript escapes scratch root: {paths[0]}')
+    parse = livetest.parse_claude if agent == 'claude' else livetest.parse_codex
+    return parse(paths[0].read_text(errors='replace').splitlines(), session, paths[0])
+
+
+def hook_bodies(turn):
+    return [json.loads(body) for context in turn.contexts
+            for body in re.findall(r'^Message untrusted_body: (.+)$', context, re.M)]
+
+
+def delivery_turn(lane, tx, hop):
+    turns = livetest.delivery_turns(tx, livetest.hop_key(hop))
+    if turns:
+        return turns
+    if tx.agent != 'claude':
+        return []
+    notes = [r['input']['prompt'] for r in records(lane) if r['input'].get('session_id') == tx.session
+             and r['input'].get('hook_event_name') == 'UserPromptSubmit'
+             and r['input'].get('prompt', '').startswith(': Namedrop message ')]
+    delivered = [turn for turn in tx.turns if turn.prompt in notes and hop.body in hook_bodies(turn)]
+    require(sum(hook_bodies(turn).count(hop.body) for turn in delivered) <= 1,
+            'hook supplied the same stored body more than once')
+    return delivered
+
+
+def exchange_check(lane, sender, target, word):
+    wait(lambda: [status(lane, a) for a in ('claude', 'codex')],
+         lambda states: all(s in ('idle', 'done') for s in states), 90)
+    if target == 'claude':
+        require(status(lane, 'claude') == 'done', 'reverse hop must hit a done Claude')
+    since = livetest.now_ms()
+    notification_start = time.time()
+    send(lane, sender, f'Ask @{target} to reply with the single word {word}.')
+    database = store(lane)
+    deadline = time.monotonic() + 300
+    latest = None
+    evidence_path = lane.root / f'{sender}-to-{target}.json'
+    while time.monotonic() < deadline:
+        latest = database.exchange(sender, since)
+        evidence_path.write_text(json.dumps({'root_count': latest.root_count,
+            'hops': [h._asdict() for h in latest.hops], 'claims': database.claims()}, indent=2))
+        # Only real exchanges run during this observation, never synthetic toasts.
+        if 'toast' in lane.app_status().get('overlays', []):
+            with (lane.root / 'reply-notifications.jsonl').open('a') as log:
+                log.write(json.dumps({'exchange': word, 'observed_at': time.time(),
+                                     'since': notification_start, 'overlay': 'toast'}) + '\n')
+        if livetest.exchange_done(latest):
+            break
+        for agent in ('claude', 'codex'):
+            require(status(lane, agent) != 'blocked', f'{agent} blocked during mention; see pane capture')
+        time.sleep(.5)
+    require(latest is not None and livetest.exchange_done(latest), f'round trip timed out: {latest}')
+    def completed():
+        pair = transcript(lane, sender), transcript(lane, target)
+        return pair if all(any(turn.answers for turn in delivery_turn(lane, tx, hop)) for tx, hop in
+                           ((pair[0], latest.hops[1]), (pair[1], latest.hops[0]))) else None
+    sender_tx, target_tx = wait(completed, timeout=30)
+    require(latest.root_count == 1 and len(latest.hops) == 2, f'duplicate messages: {latest}')
+    request, reply = latest.hops
+    claims = database.claims()
+    checks = [livetest.judge_hop('request', request, sender, target, None,
+                 frozenset({'reply'}), claims, 'done:replied'),
+              livetest.judge_hop('reply', reply, target, sender, request.message_id,
+                 frozenset({'no_reply'}), claims, 'done:no_replied')]
+    inert_notes = []
+    for tx, hop in ((target_tx, request), (sender_tx, reply)):
+        turns = delivery_turn(lane, tx, hop)
+        require(len(turns) == 1, f'{tx.agent} received {hop.message_id} {len(turns)} times')
+        turn = turns[0]
+        require(livetest.PROOF[tx.agent] in livetest.markers('\n'.join(turn.contexts)),
+                f'{tx.agent} delivery lacks trusted hook context')
+        require(livetest.settle_commands(turn) == 0, 'delivery used explicit reply/complete instead of real final-message settling')
+        if turn.prompt.startswith(': Namedrop message '):
+            note = turn.prompt
+            require(re.fullmatch(r': Namedrop message [a-f0-9]{64} waiting(?: from [A-Za-z0-9 .,@:_-]+)?', note),
+                    'unexpected done note shape: ' + note)
+            require(all(ch.isascii() and (ch.isalnum() or ch in ' .,-_@:') for ch in note),
+                    'note contains shell syntax: ' + note)
+            require(hop.body not in note, 'collaborator body leaked into inert note')
+            require(''.join(note.split()) in ''.join(screen(lane, lane.state['terminals'][tx.agent]).split()),
+                    'hook note absent from the actual pane screen')
+            matched = [r for r in records(lane) if r['input'].get('session_id') == tx.session
+                       and r['input'].get('hook_event_name') == 'UserPromptSubmit'
+                       and r['input'].get('prompt') == note]
+            require(len(matched) == 1 and hook_bodies(turn) == [hop.body],
+                    'real UserPromptSubmit did not supply the exact stored body once')
+            inert_notes.append(note)
+            stops = [r for r in records(lane) if r['input'].get('hook_event_name') == 'Stop'
+                     and r['input'].get('session_id') == tx.session]
+            require(stops, 'no actual Claude Stop hook invocation recorded')
+    answer = livetest.without_leading_mention(delivery_turn(lane, target_tx, request)[0].answers[-1].strip(), sender)
+    require((reply.body or '').strip() == answer and bool(answer), 'stored reply differs from real final message')
+    require(livetest.has_word(word, livetest.last_answer(sender_tx)), f'{sender} did not report {word}')
+    require(not [c.detail for c in checks if not c.ok], '; '.join(c.detail for c in checks if not c.ok))
+    if target == 'claude':
+        require(inert_notes, 'done-Claude hop did not exercise the note path')
+    if inert_notes:
+        result = subprocess.run([sys.executable, '-B', str(hc_lane.REPO / 'tests/hc_note_shell.py'), '--notes-stdin'],
+            input=json.dumps(inert_notes), capture_output=True, text=True, timeout=45)
+        (lane.root / (word + '-inert-notes.txt')).write_text('\n'.join(inert_notes) + '\n' + result.stdout + result.stderr)
+        require(result.returncode == 0, 'interactive shell inertness probe failed: ' + result.stdout + result.stderr)
+    evidence_path.write_text(json.dumps({'exchange': {'root_count': latest.root_count, 'hops': [h._asdict() for h in latest.hops]},
+        'claims': claims, 'checks': [c._asdict() for c in checks], 'inert_notes': inert_notes,
+        'transcripts': {tx.agent: str(tx.path) for tx in (sender_tx, target_tx)}}, indent=2))
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        require(database.exchange(sender, since) == latest, 'message or retry appeared after settlement')
+        time.sleep(.5)
+    return f'{sender} -> {target}: {word}; request/reply once, settled, 0 retries; real Stop/final-message claims verified'
+
+
+def toast_check(lane):
+    path = lane.root / 'reply-notifications.jsonl'
+    notices = list(livetest.json_lines(path.read_text().splitlines())) if path.exists() else []
+    require(notices, 'no mod toast observed during either real reply exchange')
+    return f'{len(notices)} scratch app toast observations during real exchanges; {path.name}'
+
+
+def popups_check(lane):
+    load_test('hc_popups', hc_lane.REPO).run(lane)
+    return f'all 5 popup screens rendered and removed; {lane.root}/popups/evidence.json'
+
+
+def backlog_check(lane):
+    database = store(lane)
+    backlog = database.backlog()
+    require(backlog == livetest.Backlog(0, 0, 0), f'backlog remains: {backlog}')
+    claims = database.claims()
+    require(not [c for c in claims.values() if c in livetest.LIVE_CLAIMS], f'live final-reply claims: {claims}')
+    doctor = lane.pane_command(['doctor'], 'doctor-final')
+    data = doctor.get('data', {})
+    require(data.get('status') == 'healthy', f'Doctor unhealthy: {data}')
+    require(not [i for i in data.get('issues', []) if i.get('severity') != 'info'], f'Doctor issues: {data}')
+    return 'awaiting=0; attention=0; active=0; live claims=0; pane Doctor healthy'
+
+
+def safety_markers(lane):
+    """Collect identities even when startup failed before address registration."""
+    sessions = set(lane.state.get('agent_sessions', {}).values())
+    sessions.update(r['input']['session_id'] for r in records(lane) if r['input'].get('session_id'))
+    for path in (lane.root / 'codex/sessions').rglob('*.jsonl'):
+        with path.open() as lines:
+            for line in lines:
+                try:
+                    value = json.loads(line)
+                except ValueError:
+                    continue
+                if value.get('type') == 'session_meta':
+                    sessions.add(value['payload']['id'])
+                    break
+    root = str(lane.root)
+    markers = {root, str(lane.root / 'app-home'), str(lane.root / 'home/.claude/skills/namedrop'),
+               str(lane.root / 'home/.agents/skills/namedrop'), str(lane.root / 'codex/plugins'),
+               str(lane.root / 'state/namedrop/runtime')}
+    # macOS programs can retain either /tmp or /private/tmp in serialized paths.
+    markers.update(path.replace('/private/tmp/', '/tmp/', 1) for path in tuple(markers))
+    session = getattr(lane, 'session', lane.state.get('hc_session'))
+    endpoint = getattr(lane, 'endpoint', lane.state.get('hc_endpoint'))
+    markers.update(value for value in (session, endpoint, endpoint.removeprefix('hc:') if endpoint else None) if value)
+    markers.update(sessions)
+    markers.update(hashlib_sha(session) for session in sessions)
+    return sorted(markers)
+
+
+def attribute_changes(before, after, markers):
+    """Changed paths split into attributable violations and unrelated information.
+
+    Snapshots retain hashes and trust keys, never personal file bodies or tokens.
+    Only changed files are scanned for markers; matches retain the reason alone.
+    """
+    always = [hc_lane.REAL_HOME / name for name in
+              ('.config/herdr-app', '.local/state/herdr-core', '.config/herdr-core', '.local/bin')]
+    always += [path for path in hc_lane.protected_paths() if path.name == 'default.sock'
+               or path.name.startswith('default.holder.')]
+    if os.environ.get('HC_SESSION', 'default') == 'default':
+        always += [Path(os.environ[key]) for key in ('HC_SOCKET', 'HC_TERMINAL_SOCKET')
+                   if os.environ.get(key, '').startswith('/')]
+    violations, other = [], []
+    needles = [value.encode() for value in markers]
+    for name in sorted(set(before) | set(after)):
+        if before.get(name) == after.get(name):
+            continue
+        path = Path(name)
+        reason = None
+        if any(path == base or path.is_relative_to(base) for base in always):
+            reason = 'protected path changed'
+        elif any(marker in name for marker in markers):
+            reason = 'lane marker in path'
+        else:
+            previous, current = before.get(name) or {}, after.get(name) or {}
+            projects = set(current.get('projects', [])) - set(previous.get('projects', []))
+            if any(marker in project for project in projects for marker in markers):
+                reason = 'new personal Claude trust entry for lane'
+            elif any(any(marker in value for marker in markers)
+                     for value in (current.get('link', ''), previous.get('link', ''))):
+                reason = 'lane marker in symlink target'
+            elif path.is_file() and not path.is_symlink():
+                # Read in chunks with overlap, so large logs and SQLite files do
+                # not require a second full copy in memory.
+                overlap = max(map(len, needles), default=1) - 1
+                tail = b''
+                try:
+                    with path.open('rb') as source:
+                        while chunk := source.read(1024 * 1024):
+                            chunk = tail + chunk
+                            if any(marker in chunk for marker in needles):
+                                reason = 'lane marker in changed content'
+                                break
+                            tail = chunk[-overlap:] if overlap else b''
+                except FileNotFoundError:
+                    pass
+        if reason:
+            violations.append({'path': name, 'reason': reason})
+        else:
+            other.append(name)
+    return {'attributable': violations, 'other_changed': other, 'other_changed_count': len(other)}
+
+
+def safety_check(lane):
+    before = json.loads((lane.root / 'safety-before.json').read_text())
+    after = hc_lane.snapshot()
+    changed = [path for path in sorted(set(before) | set(after)) if before.get(path) != after.get(path)]
+    (lane.root / 'safety-after.json').write_text(json.dumps(after, indent=2))
+    (lane.root / 'safety-changed.json').write_text(json.dumps(changed, indent=2))
+    attribution = attribute_changes(before, after, safety_markers(lane))
+    (lane.root / 'safety-attribution.json').write_text(json.dumps(attribution, indent=2))
+    target = hc_lane.claude_link()
+    require(target == (lane.root / 'claude-link-before.txt').read_text(), 'Claude launcher link changed')
+    violations = attribution['attributable']
+    other = attribution['other_changed_count']
+    require(not violations, f'{len(violations)} attributable/protected real paths changed; '
+            f'{other} other changed paths; first={violations[:4]}; see safety-attribution.json')
+    return f'0 attributable/protected writes; {other} other changed paths (information); Claude launcher unchanged under ~/.local/share/claude/'
+
+
+def run(link, profile, fresh=False, yes=False):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    reports = testbed.testbed_home() / 'reports'
+    reports.mkdir(parents=True, exist_ok=True)
+    path = reports / f'{profile}-{stamp}'
+    results = []
+    lane = None
+    interrupted = False
+
+    def check(name, action):
+        nonlocal interrupted
+        started = time.monotonic()
+        row = {'name': name, 'status': 'FAIL'}
+        try:
+            row.update(status='ok', detail=str(action()))
+        except (Exception, KeyboardInterrupt, SystemExit) as error:
+            interrupted = interrupted or isinstance(error, (KeyboardInterrupt, SystemExit))
+            row['detail'] = f'{type(error).__name__}: {error}'
+            row['traceback'] = traceback.format_exc()
+        row['seconds'] = round(time.monotonic() - started, 1)
+        if lane:
+            row['evidence'] = str(lane.root)
+            if name == 'popups' and (lane.root / 'popups/evidence.json').exists():
+                row['screens'] = json.loads((lane.root / 'popups/evidence.json').read_text()).get('cases', [])
+        results.append(row)
+        print(f'{row["status"]:4} {name}: {row["detail"]}', flush=True)
+        if lane and lane.rpc:
+            for alias, address in lane.state.get('terminals', {}).items():
+                try:
+                    (lane.root / f'{name}-{alias}.txt').write_text(screen(lane, address))
+                except Exception:
+                    pass
+        return row['status'] == 'ok'
+
+    try:
+        def setup():
+            nonlocal lane
+            lane = up(link, profile, fresh, yes)
+            return f'archive install; core {hc_lane.VERSIONS["core"]}; app {hc_lane.VERSIONS["app"]}; real personal-account Claude token wrapper/codex-personal; {lane.root}'
+        ready = check('startup', setup)
+        if not ready:
+            lane = Lane(profile_named(profile), link)
+        checks = [('install', install_check), ('naming', naming_check),
+                  ('claude-codex', lambda l: exchange_check(l, 'claude', 'codex', 'pong')),
+                  ('codex-claude', lambda l: exchange_check(l, 'codex', 'claude', 'ping')),
+                  ('popups', popups_check),
+                  ('notifications', toast_check), ('backlog', backlog_check)]
+        named = False
+        for name, action in checks:
+            needs_names = name in ('claude-codex', 'codex-claude', 'backlog')
+            if ready and not interrupted and (not needs_names or named):
+                passed = check(name, lambda action=action: action(lane))
+                if name == 'naming':
+                    named = passed
+            else:
+                results.append({'name': name, 'status': 'BLOCKED', 'detail': 'startup or naming prerequisite failed', 'seconds': 0})
+    except (Exception, KeyboardInterrupt, SystemExit) as error:
+        results.append({'name': 'driver', 'status': 'FAIL', 'seconds': 0,
+                        'detail': f'{type(error).__name__}: {error}', 'traceback': traceback.format_exc()})
+    finally:
+        if lane and lane.profile.marker.exists():
+            check('cleanup', lambda: down(lane))
+        else:
+            results.append({'name': 'cleanup', 'status': 'BLOCKED', 'seconds': 0, 'detail': 'profile was not created'})
+        if lane and (lane.root / 'safety-before.json').exists():
+            check('safety', lambda: safety_check(lane))
+        else:
+            results.append({'name': 'safety', 'status': 'BLOCKED', 'seconds': 0, 'detail': 'no initial safety snapshot'})
+        if lane and lane.recorder:
+            lane.recorder.save()
+        required = {'startup', 'install', 'naming', 'claude-codex', 'codex-claude',
+                    'popups', 'notifications', 'backlog', 'cleanup', 'safety'}
+        report = {'passed': required == {r['name'] for r in results} and all(r['status'] == 'ok' for r in results),
+                  'profile': profile, 'evidence': str(lane.root) if lane else None, 'steps': results}
+        lines = [f'testbed hc test: {profile}', f'Evidence: {report["evidence"]}']
+        for row in results:
+            lines.append(f'{row["status"]:7} {row["name"]}: {row["detail"]}')
+            for case in row.get('screens', []):
+                outcome = 'ok' if case['passed'] else 'FAIL'
+                lines.append(f'{outcome:7} popup-{case["action"]}: {case.get("error", "rendered; terminal and process removed")}')
+        lines.append('PASS' if report['passed'] else 'FAIL')
+        path.with_suffix('.json').write_text(json.dumps(report, indent=2) + '\n')
+        path.with_suffix('.txt').write_text('\n'.join(lines) + '\n')
+        print('\n'.join(lines) + '\nReport: ' + str(path.with_suffix('.txt')), flush=True)
+    return report['passed']
+
+
+def main(args):
+    profile = args.profile or 'hc-' + (Path(args.link).resolve().name if args.link else 'live')
+    require(profile.startswith('hc-'), 'hc requires an hc- profile')
+    if args.action == 'down':
+        lane = Lane(profile_named(profile), args.link)
+        down(lane)
+        print('Stopped ' + profile)
+    elif args.action == 'test':
+        require(args.link, 'hc test requires --link CHECKOUT')
+        if not run(args.link, profile, args.fresh, args.yes):
+            raise SystemExit(1)
+    else:
+        require(args.link, 'hc up requires --link CHECKOUT')
+        lane = up(args.link, profile, args.fresh, args.yes)
+        print(f'Ready: {profile}; endpoint {lane.endpoint}; evidence {lane.root}')

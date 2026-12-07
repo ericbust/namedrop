@@ -128,7 +128,11 @@ class Rpc:
 
     def __init__(self, recorder=None, name="api"):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(socket_path())
+        try:
+            self.sock.connect(socket_path())
+        except OSError:
+            self.sock.close()
+            raise
         self.file = self.sock.makefile("rwb")
         self.next_id = 1
         self.recorder = recorder
@@ -240,7 +244,9 @@ def setup(_args):
     dl = base / "dl"
     dl.mkdir(parents=True, exist_ok=True)
     for kind in ("core", "app"):
-        fetch(f"{RELEASES}/{kind}/latest.json", dl / f"{kind}.json")
+        version = os.environ.get(f"ND_HC_{kind.upper()}_VERSION")
+        manifest_url = f"{kind}/{version}/manifest.json" if version else f"{kind}/latest.json"
+        fetch(f"{RELEASES}/{manifest_url}", dl / f"{kind}.json")
         manifest = json.loads((dl / f"{kind}.json").read_text())
         target = manifest["targets"]["macos-aarch64"]
         archive = dl / f"{kind}-{manifest['version']}.tar.gz"
