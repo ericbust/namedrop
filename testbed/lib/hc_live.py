@@ -342,13 +342,14 @@ def _up(lane, found, link, profile, fresh, yes):
     if lane.state.get('hc_installed'):
         lane.require_current_build()
     (lane.root / 'reply-notifications.jsonl').write_text('')
+    (lane.root / 'app-notification-calls.jsonl').write_text('')
     lane.state.pop('notification_hops', None)
     try:
         lane.setup()
-        lane.build_install()
         observe_notifications(lane)
+        lane.build_install()
         lane.start_app()
-        restore_notification_source(lane)
+        lane.hcx('--exec', lane.root / 'bin/observe-herdr-app', 'do', 'namedrop.ping', '{}')
         start_agents(lane)
         return lane
     except BaseException:
@@ -368,49 +369,59 @@ def down(lane):
 
 
 def observe_notifications(lane):
-    """Record the real notify call in the installed scratch mod, after invoking it."""
-    module = lane.root / 'app-home/mods/namedrop/main.js'
-    source = module.read_text()
-    if '// hc-testbed notify observer' in source:
-        return
-    require('nextCommand, notify, props' in source, 'cannot instrument installed mod notify import')
-    (lane.root / 'notification-mod-original.js').write_text(source)
-    script = lane.root / 'record-notify.py'
-    script.write_text("import json, pathlib, sys\n"
-                      "record = json.loads(sys.argv[2])\n"
-                      "with pathlib.Path(sys.argv[1]).open('a') as log:\n"
-                      "    log.write(json.dumps(record) + '\\n')\n")
-    wrapper = '''
-// hc-testbed notify observer
-function notify(notice) {
-  hcNativeNotify(notice);
-  const record = {kind: "notify", observed_at_ms: Date.now(),
-    content: [notice.title ?? "", notice.body ?? ""].join("\\n")};
-  exec(PYTHON, [SCRIPT, LOG, JSON.stringify(record)]).catch(() => {});
-}
-'''
-    for key, value in (('PYTHON', sys.executable), ('SCRIPT', str(script)),
-                       ('LOG', str(lane.root / 'reply-notifications.jsonl'))):
-        wrapper = wrapper.replace(key, json.dumps(value))
-    module.write_text(source.replace('nextCommand, notify, props', 'nextCommand, notify as hcNativeNotify, props') + wrapper)
-    (lane.root / 'notification-observer.json').write_text(json.dumps({
-        'original_sha256': hashlib_sha(source), 'observed_sha256': hashlib_sha(module.read_text()),
-        'scope': 'installed scratch mod only; native notify called before recording'}, indent=2))
-
-
-def restore_notification_source(lane):
-    """Keep the loaded observer, but restore shipped bytes for Doctor and later loads."""
-    module = lane.root / 'app-home/mods/namedrop/main.js'
+    """Record product toast requests accepted by the app, without editing mods."""
+    script = lane.root / 'bin/observe-herdr-app'
+    binary = lane.root / 'Herdr.app/Contents/MacOS/Herdr'
     evidence = lane.root / 'notification-observer.json'
-    observation = json.loads(evidence.read_text())
-    original = (lane.root / 'notification-mod-original.js').read_text()
-    require(hashlib_sha(original) == observation['original_sha256']
-            and hashlib_sha(module.read_text()) == observation['observed_sha256'],
-            'notification observer source changed before restoration')
-    module.write_text(original)
-    observation['source_restored'] = True
-    observation['scope'] = 'loaded scratch mod only; shipped source restored after namedrop.ping'
-    evidence.write_text(json.dumps(observation, indent=2))
+    if lane.state.get('hc_app_started') or lane.state.get('terminals'):
+        previous = json.loads(evidence.read_text()) if evidence.exists() else {}
+        require(previous.get('executable') == str(script) and script.is_file(),
+                'saved hosts predate the app notification observer; pass --fresh')
+    source = r"""import json, os, pathlib, subprocess, sys, time
+binary = BINARY
+root = pathlib.Path(ROOT)
+args = sys.argv[1:]
+if len(args) < 2 or args[0] != 'do':
+    os.execv(binary, [binary, *args])
+started = time.time_ns() // 1000000
+result = subprocess.run([binary, *args], capture_output=True)
+try:
+    response = json.loads(result.stdout)
+except (ValueError, UnicodeError):
+    response = None
+record = {'command': args[1], 'args': args[2:], 'response': response,
+          'returncode': result.returncode, 'stderr': result.stderr.decode(errors='replace'),
+          'started_at_ms': started, 'observed_at_ms': time.time_ns() // 1000000}
+def append(name, row):
+    with (root / name).open('a') as log:
+        log.write(json.dumps(row) + '\n')
+append('app-notification-calls.jsonl', record)
+if args[1].startswith('namedrop.toast:') and result.returncode == 0 and response == {'ok': True}:
+    try:
+        notice = json.loads(args[1][len('namedrop.toast:'):])
+        if (isinstance(notice.get('title'), str) and len(notice['title']) <= 160
+                and isinstance(notice.get('body'), str) and len(notice['body']) <= 1024):
+            append('reply-notifications.jsonl', dict(record, kind='notify', boundary='herdr-app do',
+                   content=notice['title'] + '\n' + notice['body']))
+    except (ValueError, AttributeError):
+        pass
+sys.stdout.buffer.write(result.stdout)
+sys.stderr.buffer.write(result.stderr)
+sys.stdout.buffer.flush()
+sys.stderr.buffer.flush()
+if result.returncode < 0:
+    os.kill(os.getpid(), -result.returncode)
+sys.exit(result.returncode)
+"""
+    source = source.replace('BINARY', json.dumps(str(binary))).replace('ROOT', json.dumps(str(lane.root)))
+    testbed.write_if_changed(script, '#!' + sys.executable + '\n' + source)
+    script.chmod(0o700)
+    for name in ('reply-notifications.jsonl', 'app-notification-calls.jsonl'):
+        (lane.root / name).touch(exist_ok=True)
+    evidence.write_text(json.dumps({
+        'boundary': 'HERDR_APP_BIN_PATH wrapper forwarding to scratch app CLI',
+        'executable': str(script), 'target': str(binary),
+        'scope': 'accepted product namedrop.toast requests; does not prove native toast rendering; no mod edits'}, indent=2))
 
 
 def install_check(lane):
@@ -627,7 +638,7 @@ def exchange_check(lane, sender, target, word):
                           (lane.endpoint, lane.state['space'], reply.message_id))
     require(len(rows) == 1, 'reply creation time unavailable')
     lane.state.setdefault('notification_hops', []).append({
-        'exchange': word, 'message_id': reply.message_id, 'sender': reply.author,
+        'exchange': word, 'message_id': reply.message_id, 'sender': reply.author, 'recipient': sender,
         'body': reply.body, 'recorded_at_ms': rows[0][0], 'settled': True})
     lane.profile.save()
     return f'{sender} -> {target}: {word}; request/reply once, settled, 0 retries; real Stop/final-message claims verified'
@@ -639,16 +650,36 @@ def toast_check(lane):
     hops = lane.state.get('notification_hops', [])
     require({hop['exchange'] for hop in hops} == {'ping', 'pong'} and len(hops) == 2,
             'notifications require both settled reply exchanges')
-    matches = []
+    matches, failures = [], []
     for hop in hops:
         matched = [notice for notice in notices if notice.get('kind') == 'notify'
+                   and notice.get('boundary') == 'herdr-app do'
+                   and notice.get('returncode') == 0 and notice.get('response') == {'ok': True}
                    and notice.get('observed_at_ms', 0) > hop['recorded_at_ms']
                    and (re.search(r'@' + re.escape(hop['sender']) + r'(?![A-Za-z0-9_.-])', notice.get('content', ''))
                         or (hop['body'] and hop['body'] in notice.get('content', '')))]
-        require(hop['settled'] and matched, 'no reply notification after stored reply ' + hop['message_id'])
         matches.append({'hop': hop, 'notices': matched})
+        if not hop['settled'] or not matched:
+            failures.append(f"{hop['sender']} -> {hop['recipient']} ({hop['exchange']}): "
+                            f"no reply notification after stored reply {hop['message_id']}; "
+                            f"expected @{hop['sender']} or body {json.dumps(hop['body'])} "
+                            f"after {hop['recorded_at_ms']} ms")
     (lane.root / 'reply-notification-matches.json').write_text(json.dumps(matches, indent=2))
-    return f'{len(matches)} settled replies have matching mod notify content after recording; {path.name}'
+    evidence = [{'observed_at_ms': n.get('observed_at_ms'), 'content': n.get('content')}
+                for n in notices]
+    calls = lane.root / 'app-notification-calls.jsonl'
+    observed_calls = list(livetest.json_lines(calls.read_text().splitlines())) if calls.exists() else []
+    refused = [call for call in observed_calls
+               if call.get('command', '').startswith('namedrop.toast:')
+               and (call.get('returncode') != 0 or call.get('response') != {'ok': True})]
+    health = [call for call in observed_calls if call.get('command') == 'namedrop.ping'
+              and call.get('returncode') == 0 and call.get('response') == {'ok': True}]
+    observer = (f'accepted ping evidence {json.dumps(health)}' if health
+                else 'observer has no accepted ping receipt; lane observation is unverified')
+    require(not failures, '; '.join(failures) + f'; accepted toast evidence {json.dumps(evidence)}; '
+            f'refused toast evidence {json.dumps(refused)}; {observer}; receipts {path}; app calls {calls}; '
+            f"observer {lane.root / 'notification-observer.json'}")
+    return f'{len(matches)} settled replies have matching accepted app toast requests after recording; {path.name}'
 
 
 def popups_check(lane):

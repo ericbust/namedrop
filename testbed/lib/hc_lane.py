@@ -8,6 +8,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import shlex
@@ -191,8 +192,9 @@ class Lane:
                      self.root / 'state', self.root / 'run', self.root / 'home', self.root / 'bin',
                      self.root / 'work', self.root / 'Herdr.app',
                      self.root / 'app-home/mods/namedrop/main.js',
-                     self.root / 'record-notify.py', self.root / 'reply-notifications.jsonl',
-                     self.root / 'notification-mod-original.js', self.root / 'notification-observer.json',
+                     self.root / 'bin/observe-herdr-app', self.root / 'reply-notifications.jsonl',
+                     self.root / 'app-notification-calls.jsonl', self.root / 'notification-observer.json',
+                     self.root / 'Herdr.app/Contents/MacOS/Herdr',
                      self.root / 'cleanup-errors.json', self.root / 'started.json', self.root / 'source.json',
                      self.root / 'codex-isolation.json',
                      self.root / 'state/namedrop', self.root / 'home/.config',
@@ -295,7 +297,7 @@ class Lane:
     def environment(self):
         result = self.hcx('--env')
         environment = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
-        environment.update(HERDR_APP_BIN_PATH=str(self.root / 'Herdr.app/Contents/MacOS/Herdr'),
+        environment.update(HERDR_APP_BIN_PATH=str(self.root / 'bin/observe-herdr-app'),
                            NAMEDROP_STATE_DIR=str(self.root / 'state/namedrop'),
                            CLAUDE_CONFIG_DIR=str(self.root / 'claude'), CODEX_HOME=str(self.codex_home),
                            DISABLE_AUTOUPDATER='1', XDG_CACHE_HOME=str(self.root / 'cache'),
@@ -588,9 +590,8 @@ class Lane:
             result = subprocess.run([LSREGISTER, '-u', str(bundle)],
                                     capture_output=True, text=True, timeout=15)
             diagnostic = result.stdout + result.stderr
-            gone = not bundle.exists() and not bundle.is_symlink()
             require(result.returncode == 0 or
-                    (gone and '-10814' in diagnostic and 'failed to scan' in diagnostic),
+                    re.search(r'(?<![0-9])-10814(?![0-9])', diagnostic),
                     f'lsregister -u {bundle} failed: ' + diagnostic)
 
         attempt('app quit', quit_app)

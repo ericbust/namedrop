@@ -470,7 +470,7 @@ failed launch commands. Cleanup uses the marked lane root and current process ow
 even without a profile marker or usable HOME. The HOME guard cannot block cleanup;
 the final report checks HOME links separately after cleanup. Cleanup unregisters every
 `.app` under the lane root, including the scratch Herdr app and Claude's URL handler.
-A `failed to scan` error with `-10814` is harmless only when the bundle is already gone.
+LaunchServices `-10814` means the bundle is not registered, including existing download copies.
 Other unregister errors remain failures and do not skip other bundles.
 Saved PIDs never authorize a signal
 without current ownership evidence.
@@ -510,17 +510,28 @@ as `src/pointer/hc_note.rs` computes it. A Claude Stop must occur after that del
 recorded prompt and before the next prompt; the warm-up Stop does not count.
 The captured note is also executed in isolated interactive zsh, bash and sh.
 It opens every popup, reads its first screen and checks that closing removes
-the terminal and process. Reply notification evidence comes from a testbed observer
-added only to the installed scratch mod. The observer calls native `notify()` first,
-then records its content and observation time. `notification-mod-original.js` and
-`notification-observer.json` retain the original source and both hashes. After the
-mod answers `namedrop.ping`, the driver restores the shipped source on disk and
-records `source_restored`. The loaded observer still supplies receipts; a reload
-that discards it cannot pass notification verification without new receipts.
-Doctor compares the actual restored files without filtering `ND-HC-003`. No product
-source or installed hook is rewritten. Each run truncates `reply-notifications.jsonl`.
-Both exchanges must settle, and each reply needs a notification naming its sender
-or body observed after its store creation time. Overlay presence alone does not count.
+the terminal and process. Reply notification evidence comes from a lane-owned
+`bin/observe-herdr-app` wrapper selected by `HERDR_APP_BIN_PATH` for the installer,
+app, agents and product helpers. It forwards unchanged arguments and environment to
+the actual scratch app executable. For `do` calls, it preserves stdout, stderr and
+exit status, and records the command, response and timestamps in
+`app-notification-calls.jsonl`. A valid `namedrop.toast:<JSON>` call counts only
+when the app returns exit 0 and `{"ok":true}`. Such calls also enter
+`reply-notifications.jsonl` with the real title and body. This observes the product's
+notify effect at the app control boundary, not rendered toast pixels or a native
+`notify()` invocation. Startup sends a harmless `namedrop.ping` through the wrapper
+to verify that boundary. `notification-observer.json` records its target and scope.
+The installed mod stays byte-identical to the shipped source for Doctor's
+`ND-HC-003` check. Mod hot reload, docking and `hc ensure` cannot unload this
+process wrapper. Saved hosts from the former mod observer require `--fresh`
+because their process environments retain the old app path. Each run truncates
+both call logs. Both exchanges must settle,
+and each reply needs an accepted toast naming its sender or body after its store
+creation time. Overlay presence alone does not count. A missing match reports each
+reply direction, message id, expected content and time, quotes accepted and refused
+toast evidence, and names both logs. `reply-notification-matches.json` retains both
+directions even on failure. An absent ping receipt identifies unverified lane
+observation instead of attributing silence to the product.
 It then checks an empty backlog,
 no live claims and healthy Doctor. Safety retains before/after mtimes and hashes.
 A changed real path fails if its path or content contains a lane root, core,
