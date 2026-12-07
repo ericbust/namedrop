@@ -78,6 +78,14 @@ struct TestMux {
 }
 impl TestMux {
     fn new(replies: Vec<(&'static str, Value)>, budget: Budget, delay_input: bool) -> Self {
+        Self::with_before_reply(replies, budget, delay_input, |_| {})
+    }
+    fn with_before_reply(
+        replies: Vec<(&'static str, Value)>,
+        budget: Budget,
+        delay_input: bool,
+        mut before_reply: impl FnMut(&Value) + Send + 'static,
+    ) -> Self {
         let state = Scratch::new();
         let path = state.path().join("s");
         let listener = UnixListener::bind(&path).unwrap();
@@ -95,6 +103,7 @@ impl TestMux {
                 assert!(request["params"].get("caller").is_none());
                 assert!(request["params"].get("force").is_none());
                 observed.lock().unwrap().push(request.clone());
+                before_reply(&request);
                 if delay_input && method == "terminal.send" {
                     thread::sleep(Duration::from_millis(80));
                 }
@@ -122,12 +131,12 @@ impl TestMux {
             server: Some(server),
         }
     }
-    fn doctor_owner(&self) -> InputOwner {
-        InputOwner::DoctorAssistance(crate::hc_assistance::Destination {
+    fn doctor_destination(&self) -> crate::hc_assistance::Destination {
+        crate::hc_assistance::Destination {
             state_directory: self.state.path().to_owned(),
             endpoint: "hc:runtime-key".into(),
             now_ms: 100,
-        })
+        }
     }
     fn prompt(&self, expect: &AgentIdentity) -> InputOutcome {
         self.prompt_with_owner(
@@ -145,6 +154,17 @@ impl TestMux {
         effects.prompt(
             &self.mux,
             owner,
+            PromptRequest {
+                expect,
+                text: "hello",
+            },
+        )
+    }
+    fn doctor_prompt(&self, expect: &AgentIdentity) -> InputOutcome {
+        let effects = PaneEffects::acquire(self.state.path(), "hc:test", "t7").unwrap();
+        effects.doctor_prompt(
+            &self.mux,
+            &self.doctor_destination(),
             PromptRequest {
                 expect,
                 text: "hello",
@@ -380,10 +400,7 @@ fn doctor_uses_full_idle_prompt_and_only_an_inert_note_after_done_recheck() {
             json!({"status":state,"started":true,"turn":1}),
         ));
         let test = TestMux::new(replies, Budget::ADAPTER_DEFAULT, false);
-        assert_eq!(
-            test.prompt_with_owner(&expect, &test.doctor_owner()),
-            InputOutcome::Delivered
-        );
+        assert_eq!(test.doctor_prompt(&expect), InputOutcome::Delivered);
         if state == "idle" {
             assert!(!std::fs::read_dir(test.state.path()).unwrap().any(|entry| {
                 entry
@@ -455,7 +472,7 @@ fn doctor_done_keeps_guidance_only_when_the_note_may_have_landed() {
             Budget::ADAPTER_DEFAULT,
             false,
         );
-        let outcome = test.prompt_with_owner(&expect, &test.doctor_owner());
+        let outcome = test.doctor_prompt(&expect);
         assert_eq!(
             matches!(
                 outcome,
@@ -489,7 +506,7 @@ fn doctor_done_keeps_guidance_only_when_the_note_may_have_landed() {
 }
 
 #[test]
-fn doctor_done_refuses_oversized_guidance_before_saving_or_sending() {
+fn doctor_done_declines_oversized_guidance_before_saving_or_sending() {
     let mut t = doctor_terminal();
     t["status"]["state"] = "done".into();
     let expect = expected(&t);
@@ -499,15 +516,15 @@ fn doctor_done_refuses_oversized_guidance_before_saving_or_sending() {
         false,
     );
     let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
-    let outcome = effects.prompt(
+    let outcome = effects.doctor_prompt(
         &test.mux,
-        &test.doctor_owner(),
+        &test.doctor_destination(),
         PromptRequest {
             expect: &expect,
             text: &"x".repeat(10000),
         },
     );
-    assert!(matches!(outcome, InputOutcome::Refused(why) if why.contains("too large")));
+    assert!(matches!(outcome, InputOutcome::Declined(_, why) if why.contains("too large")));
     assert!(!std::fs::read_dir(test.state.path()).unwrap().any(|entry| {
         entry
             .unwrap()
@@ -517,6 +534,199 @@ fn doctor_done_refuses_oversized_guidance_before_saving_or_sending() {
     }));
     drop(effects);
     assert_eq!(test.finish().len(), 2);
+}
+
+#[test]
+fn doctor_idle_accepts_a_non_utf8_destination_and_records_only_the_owner_tag() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let t = doctor_terminal();
+    let expect = expected(&t);
+    let test = TestMux::new(
+        vec![
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"status":"idle","started":true,"turn":1}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+    );
+    let destination = crate::hc_assistance::Destination {
+        state_directory: test.state.path().join(OsStr::from_bytes(b"state-\xff")),
+        endpoint: "hc:runtime-key".into(),
+        now_ms: 100,
+    };
+    let effects = PaneEffects::acquire(test.state.path(), "hc:test", "t7").unwrap();
+    assert_eq!(
+        effects.doctor_prompt(
+            &test.mux,
+            &destination,
+            PromptRequest {
+                expect: &expect,
+                text: "hello"
+            }
+        ),
+        InputOutcome::Delivered
+    );
+    let marker = std::fs::read_dir(test.state.path().join("pane-effects"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(marker).unwrap(), br#""DoctorAssistance""#);
+    drop(effects);
+    let requests = test.finish();
+    assert_eq!(
+        requests[1]["params"],
+        json!({"terminal":"t7","text":"hello","if":"idle"})
+    );
+}
+
+#[test]
+fn doctor_done_reports_a_failure_to_clear_rejected_guidance() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = doctor_terminal();
+    t["status"]["state"] = "done".into();
+    let expect = expected(&t);
+    let destination = Arc::new(Mutex::new(None::<std::path::PathBuf>));
+    let captured = destination.clone();
+    let test = TestMux::with_before_reply(
+        vec![
+            ("terminal.get", t.clone()),
+            ("terminal.get", t),
+            (
+                "terminal.send",
+                json!({"error":{"message":"agent blocked","data":{"kind":"blocked"}}}),
+            ),
+        ],
+        Budget::ADAPTER_DEFAULT,
+        false,
+        move |request| {
+            if request["method"] == "terminal.send" {
+                let directory = captured.lock().unwrap().clone().unwrap();
+                let saved = std::fs::read_dir(directory)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| {
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with("hc-doctor-")
+                    })
+                    .unwrap();
+                std::fs::set_permissions(saved, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        },
+    );
+    *destination.lock().unwrap() = Some(test.state.path().to_owned());
+    assert!(matches!(
+        test.doctor_prompt(&expect),
+        InputOutcome::Refused(why) if why.contains("agent blocked; could not clear Doctor request: Doctor request file is not private to you")
+    ));
+    assert_eq!(test.finish().len(), 3);
+}
+
+#[test]
+fn doctor_health_reports_nothing_sent_when_done_request_save_is_contended() {
+    use std::os::fd::AsRawFd;
+    let state = Scratch::new();
+    crate::hc_assistance::save(
+        state.path(),
+        "hc:test",
+        "t7",
+        "doctor-session",
+        "existing",
+        100,
+    )
+    .unwrap();
+    let saved = std::fs::read_dir(state.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let held = std::fs::File::open(saved).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let socket = state.path().join("s");
+    let listener = UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let directory = state.path().to_owned();
+    let server = thread::spawn(move || {
+        let mut t = doctor_terminal();
+        t["status"]["state"] = "done".into();
+        let mut requests = Vec::new();
+        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            let (mut stream, _) = match listener.accept() {
+                Ok(stream) => stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "terminal.list" => json!({"terminals":[t]}),
+                "terminal.get" => t.clone(),
+                "doc.get" => {
+                    json!({"version":1,"value":{"spaces":[{"id":"sp1","folder":directory}]}})
+                }
+                "terminal.send" => json!({"status":"done","started":true,"turn":1}),
+                method => panic!("unexpected RPC {method}"),
+            };
+            writeln!(
+                stream,
+                "{}",
+                json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+            )
+            .unwrap();
+            requests.push(request);
+        }
+        requests
+    });
+    let mux = HcMux {
+        socket: super::super::rpc::Socket::new(socket, Budget::ADAPTER_DEFAULT, Arc::default()),
+        endpoint: Endpoint::parse("hc:test"),
+    };
+    let runtime = crate::LifecycleRuntime {
+        state_directory: state.path(),
+        home_directory: None,
+        agent_config: crate::AgentConfigDirectories::default(),
+        cwd: state.path(),
+        workspace_id: Some("sp1"),
+        current_pane_id: Some("t7"),
+        session_socket_id: "hc:test",
+        mux: &mux,
+        clock: &crate::SystemClock,
+        ids: &crate::ProcessIds::default(),
+    };
+    let result = crate::request_doctor_assistance(&runtime, "doctor-session");
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let requests = server.join().unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request["method"] != "terminal.send"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        "Nothing was sent: Doctor is already asking this agent; try again"
+    );
 }
 
 #[test]
@@ -590,7 +800,7 @@ fn done_recheck_declines_every_changed_or_unready_program_without_typing() {
                 false,
             );
             let outcome = if doctor {
-                test.prompt_with_owner(&expect, &test.doctor_owner())
+                test.doctor_prompt(&expect)
             } else {
                 test.prompt(&expect)
             };

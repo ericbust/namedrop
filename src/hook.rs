@@ -211,10 +211,14 @@ where
     };
     let Some(outcome) = outcome else {
         if let Some(prompt) = assistance {
-            let guidance = with_way_back(&prompt);
+            let guidance = if held.is_empty() {
+                prompt.clone()
+            } else {
+                format!("{held}\n\n{prompt}")
+            };
             let guidance = if context_size(&guidance) > CONTEXT_BUDGET - 1024 {
                 format!(
-                    "{prompt}\n\nNamedrop deliveries from earlier turns remain open. Run namedrop delivery inbox for the bound commands to settle them."
+                    "Namedrop deliveries from earlier turns remain open. Run namedrop delivery inbox for the bound commands to settle them.\n\n{prompt}"
                 )
             } else {
                 guidance

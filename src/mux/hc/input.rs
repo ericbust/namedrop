@@ -109,7 +109,7 @@ impl HcMux {
                                 request.text,
                                 destination.now_ms,
                             ) {
-                                return InputOutcome::Refused(error.to_string());
+                                return declined(Retry::AfterDelay, &error.to_string());
                             }
                             saved_doctor_request = Some(destination);
                         }

@@ -3178,9 +3178,18 @@ fn a_doctor_note_records_its_turn_and_preserves_held_delivery_guidance() {
         );
         if large {
             assert!(context.contains("Run namedrop delivery inbox"), "{context}");
+            assert!(
+                context.find("Run namedrop delivery inbox").unwrap()
+                    < context.find(prompt).unwrap(),
+                "held-delivery fallback must precede Doctor instructions: {context}"
+            );
             assert!(!extra.is_empty());
         } else {
             assert!(context.contains(&held_guidance), "{context}");
+            assert!(
+                context.find(&held_guidance).unwrap() < context.find(prompt).unwrap(),
+                "held-delivery commands must precede Doctor instructions: {context}"
+            );
             assert!(
                 context.lines().any(|line| line.starts_with("reply: ")
                     && line.contains(&format!(r#""attempt_id":"{attempt}""#))),

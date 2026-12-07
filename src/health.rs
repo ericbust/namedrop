@@ -1119,19 +1119,23 @@ where
         expect: &expect,
         text: &prompt,
     };
-    let owner = match runtime.mux.endpoint().kind {
-        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
-            crate::pane_effects::InputOwner::Other
-        }
-        crate::mux::MuxKind::Hc => {
-            crate::pane_effects::InputOwner::DoctorAssistance(crate::hc_assistance::Destination {
+    let outcome = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => effects.prompt(
+            runtime.mux,
+            &crate::pane_effects::InputOwner::Other,
+            request,
+        ),
+        crate::mux::MuxKind::Hc => effects.doctor_prompt(
+            runtime.mux,
+            &crate::hc_assistance::Destination {
                 state_directory: runtime.state_directory.to_owned(),
                 endpoint: runtime.session_socket_id.to_owned(),
                 now_ms: runtime.clock.now_unix_ms(),
-            })
-        }
+            },
+            request,
+        ),
     };
-    match effects.prompt(runtime.mux, &owner, request) {
+    match outcome {
         // The pane's agent may be unnamed, so this names the pane rather than
         // echoing a mention that may not exist.
         InputOutcome::Delivered => Ok(runtime.mux.endpoint().kind.text(
@@ -1148,9 +1152,12 @@ where
              Go back to the pane you opened Doctor from for the agent's\n\
              report and any steps it needs from you.\n",
         )),
-        InputOutcome::Declined(_, error) => {
-            Err(format!("Not sent, the agent did not accept it: {error}"))
-        }
+        InputOutcome::Declined(_, error) => match runtime.mux.endpoint().kind {
+            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
+                Err(format!("Not sent, the agent did not accept it: {error}"))
+            }
+            crate::mux::MuxKind::Hc => Err(format!("Nothing was sent: {error}")),
+        },
         InputOutcome::Refused(error) | InputOutcome::Ambiguous(error) => {
             Err(format!("Unconfirmed, do not assume it arrived: {error}"))
         }

@@ -15,8 +15,7 @@ use std::{
 const TTL_MS: u64 = 10 * 60 * 1000;
 const LIMIT: u64 = 1024 * 1024;
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Destination {
     pub state_directory: PathBuf,
     pub endpoint: String,

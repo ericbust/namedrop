@@ -74,7 +74,7 @@ pub(crate) enum InputOwner {
     },
     /// A person typing a line into the dashboard's live peek.
     Dashboard,
-    DoctorAssistance(crate::hc_assistance::Destination),
+    DoctorAssistance,
     Other,
 }
 
@@ -176,6 +176,7 @@ pub(crate) struct PaneEffects {
 ///     pane: &pane,
 ///     kind: InputKind::Line("ls"),
 ///     owner: None,
+///     doctor_destination: None,
 /// };
 /// ```
 ///
@@ -190,6 +191,7 @@ pub struct PaneInput<'lock> {
     pane: &'lock PaneId,
     kind: InputKind<'lock>,
     owner: Option<&'lock InputOwner>,
+    doctor_destination: Option<&'lock crate::hc_assistance::Destination>,
 }
 
 impl<'lock> PaneInput<'lock> {
@@ -199,6 +201,7 @@ impl<'lock> PaneInput<'lock> {
             pane: &effects.pane,
             kind,
             owner: None,
+            doctor_destination: None,
         }
     }
 
@@ -216,8 +219,8 @@ impl<'lock> PaneInput<'lock> {
         }
         match self.owner {
             Some(InputOwner::Delivery { .. }) => Some(HcNoteOwner::Delivery),
-            Some(InputOwner::DoctorAssistance(destination)) => {
-                Some(HcNoteOwner::DoctorAssistance(destination))
+            Some(InputOwner::DoctorAssistance) => {
+                self.doctor_destination.map(HcNoteOwner::DoctorAssistance)
             }
             Some(InputOwner::Dashboard | InputOwner::Other) | None => None,
         }
@@ -450,6 +453,7 @@ impl PaneEffects {
         mux: &impl MuxInput,
         owner: &InputOwner,
         kind: InputKind<'_>,
+        doctor_destination: Option<&crate::hc_assistance::Destination>,
     ) -> InputOutcome {
         if let Err(error) = self.record(owner) {
             return InputOutcome::Ambiguous(format!(
@@ -458,6 +462,7 @@ impl PaneEffects {
         }
         mux.deliver(PaneInput {
             owner: Some(owner),
+            doctor_destination,
             ..PaneInput::new(self, kind)
         })
     }
@@ -468,7 +473,21 @@ impl PaneEffects {
         owner: &InputOwner,
         request: PromptRequest<'_>,
     ) -> InputOutcome {
-        self.owned_input(mux, owner, InputKind::Prompt(request))
+        self.owned_input(mux, owner, InputKind::Prompt(request), None)
+    }
+
+    pub(crate) fn doctor_prompt(
+        &self,
+        mux: &impl MuxInput,
+        destination: &crate::hc_assistance::Destination,
+        request: PromptRequest<'_>,
+    ) -> InputOutcome {
+        self.owned_input(
+            mux,
+            &InputOwner::DoctorAssistance,
+            InputKind::Prompt(request),
+            Some(destination),
+        )
     }
 
     /// Presses the key that deletes a line of Claude Code's prompt box,
@@ -494,7 +513,7 @@ impl PaneEffects {
         owner: &InputOwner,
         command: &str,
     ) -> InputOutcome {
-        self.owned_input(mux, owner, InputKind::Line(command))
+        self.owned_input(mux, owner, InputKind::Line(command), None)
     }
 }
 
@@ -556,7 +575,7 @@ impl DashboardPane {
                 // An ambiguous one keeps the person as owner, as a doctor's
                 // or registration's does, since their line may have landed.
                 let outcome =
-                    effects.owned_input(mux, &InputOwner::Dashboard, InputKind::Line(text));
+                    effects.owned_input(mux, &InputOwner::Dashboard, InputKind::Line(text), None);
                 if matches!(
                     outcome,
                     InputOutcome::Declined(..) | InputOutcome::Refused(_)
@@ -696,6 +715,7 @@ pub(crate) fn interrupt_if_current(
                     recipient: Recipient::Agent,
                     keys: &[Key::CtrlC],
                 },
+                None,
             ) {
                 InputOutcome::Delivered => Ok(()),
                 InputOutcome::Declined(_, error)
