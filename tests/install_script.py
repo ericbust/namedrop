@@ -617,7 +617,7 @@ class Installer(unittest.TestCase):
                     self.assertEqual(result.stderr,
                         'Warning: Rex repair did not complete: Start Rex to repair its installation. '
                         'Run sh scripts/install.sh --host rex to repair it. '
-                        'The requested installation and new runtime remain installed.\n')
+                        'Namedrop stays installed for the Herdr app; the updated runtime and agent packages stay installed.\n')
                 self.assertNotEqual((state / 'runtime/current').readlink(), old_revision)
                 self.assertEqual(secondary_record.read_bytes(), before_record)
                 self.assertEqual(self.snapshot(secondary_home), before_files)

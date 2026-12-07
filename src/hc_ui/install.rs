@@ -452,8 +452,8 @@ fn uninstall(
         crate::install::remove_all(&lease, home, state, directories.agent_config())?;
     }
     installed_runtime::packages::remove_host_record(&path, &record, || {
-        if installed_runtime::packages::hosts(home, state).rex
-            && installed_runtime::standalone(state)?
+        if (!installed_runtime::standalone(state)?
+            || installed_runtime::packages::hosts(home, state).rex)
             && record_owner
                 .as_deref()
                 .is_none_or(|r| installed_runtime::packages::same(r, state))

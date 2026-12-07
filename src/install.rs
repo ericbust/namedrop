@@ -586,11 +586,7 @@ fn prepare_integration_package(
     let package = integration_package(runtime);
     let kind = crate::installed_runtime::packages::prose_kind(root, state_directory)
         .unwrap_or(MuxKind::Herdr);
-    let hosts = if crate::installed_runtime::standalone(state_directory).unwrap_or(false) {
-        crate::installed_runtime::packages::hosts(root, state_directory)
-    } else {
-        crate::installed_runtime::packages::Hosts::default()
-    };
+    let hosts = crate::installed_runtime::packages::hosts(root, state_directory);
     let instructions = installed_instructions(
         package.instructions,
         runtime,
@@ -887,7 +883,13 @@ fn installed_instructions(
             .replace("agents or terminals in Herdr", description)
     } else {
         match kind {
-            MuxKind::Herdr | MuxKind::Rex => instructions.to_owned(),
+            MuxKind::Herdr | MuxKind::Rex => {
+                if hosts.hc {
+                    format!("{}{}", instructions, crate::integration::hc_skill_notes())
+                } else {
+                    instructions.to_owned()
+                }
+            }
             MuxKind::Hc => format!("{}{}", instructions, crate::integration::hc_skill_notes()),
         }
     };
@@ -1857,7 +1859,7 @@ mod permission_tests {
     use crate::StateNamespace;
 
     #[test]
-    fn installed_packages_use_only_standalone_host_records() {
+    fn installed_packages_use_recorded_hosts_independently_of_owner() {
         let root =
             std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1913,6 +1915,22 @@ mod permission_tests {
                     .unwrap()
                     .1;
                 assert!(instructions.contains(expected), "{owner}/{rex}/{hc}");
+                assert_eq!(
+                    instructions.contains(crate::integration::hc_skill_notes().trim()),
+                    hc,
+                    "{owner}/{rex}/{hc} app instructions"
+                );
+                let session_start = &package
+                    .files
+                    .iter()
+                    .find(|(name, _, _)| *name == SESSION_START_SCRIPT_FILE)
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    session_start.contains("Herdr app pane"),
+                    hc && runtime == AgentRuntime::Codex,
+                    "{owner}/{rex}/{hc} app-server notice"
+                );
                 match (owner, rex, hc) {
                     ("standalone", false, false) => legacy = Some(package.files),
                     ("standalone", true, false) => {
@@ -1923,6 +1941,7 @@ mod permission_tests {
                         assert!(instructions.contains(crate::integration::hc_skill_notes().trim()))
                     }
                     ("herdr", false, false) => herdr = Some(package.files),
+                    ("herdr", false, true) => {}
                     _ => assert_eq!(herdr.as_ref().unwrap(), &package.files),
                 }
             }

@@ -46,6 +46,8 @@ The default bindings are `alt-shift-i` for Name this pane, `alt-shift-m` for Man
 
 For a standalone runtime, run the installer again to update. For an adopted runtime, update Namedrop in Herdr and run **Activate Namedrop** there. The installer also repairs the app integration against Herdr's current runtime. Repairs replace managed mod files and refresh hooks without duplicating keys or restoring default keys you deleted. Avoid editing managed mod files; keep key customizations in `keys.json`.
 
+If the recorded app home is gone, activation warns and skips the app repair. It does not recreate the home. Run `sh scripts/install.sh --host hc` again. If you moved the home, set `HERDR_APP_HOME` to its new path before reinstalling. Moving the app home is your responsibility; activation does not search for it.
+
 To remove the app integration, run:
 
 ```sh

@@ -381,8 +381,17 @@ def preflight(live=False):
                 and p.get("workspace_id") == os.environ["HERDR_WORKSPACE_ID"]
                 and p['_socket'] == current_socket for p in panes),
             "The source pane/workspace is not present on this server.")
-    rex_panes, stopped, unchecked = rex_session_panes()
-    panes.extend(rex_panes)
+    from runtime_install import HcInstall, installed_hosts
+    if 'hc' in installed_hosts(Path(os.environ['HERDR_PLUGIN_STATE_DIR'])):
+        bound_panes, stopped, unchecked = rex_session_panes(
+            all_endpoints=True, check_endpoint=HcInstall.socket_check)
+        surveyed = {(p['_socket'], p.get('workspace_id'), p.get('pane_id')) for p in panes}
+        panes.extend(p for p in bound_panes
+                     if (p['_socket'], p.get('workspace_id'), p.get('pane_id')) not in surveyed)
+        unverified.extend(endpoint for endpoint, _ in unchecked if endpoint not in unverified)
+    else:
+        rex_panes, stopped, unchecked = rex_session_panes()
+        panes.extend(rex_panes)
     return preflight_panes(panes, unverified, stopped, unchecked, live)
 
 

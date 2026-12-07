@@ -221,6 +221,8 @@ class AppInstall(unittest.TestCase):
                     self.assertEqual(output.getvalue().count('Namedrop is docked in layout my-layout. To undock, run namedrop hc dock --undock.'), 1)
 
     def test_stale_record_does_not_override_explicit_state(self):
+        import contextlib
+        import io
         import hc_install
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -232,9 +234,12 @@ class AppInstall(unittest.TestCase):
             (herdr / 'runtime/namedrop').touch()
             record.write_text(str(herdr))
             explicit = home / 'explicit'
+            output = io.StringIO()
             with mock.patch.dict(os.environ, dict(HOME=tmp, NAMEDROP_STATE_DIR=str(explicit)), clear=True), \
-                    mock.patch('sys.stdin.readline', return_value='n\n'):
+                    mock.patch('sys.stdin.readline', return_value='n\n'), contextlib.redirect_stdout(output):
                 self.assertEqual(hc_install.main(ROOT, False), 0)
+            self.assertIn(f'State directory: {explicit}\n', output.getvalue())
+            self.assertNotIn(f'State directory: {herdr}\n', output.getvalue())
             self.assertFalse(explicit.exists())
 
 

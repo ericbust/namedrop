@@ -65,6 +65,14 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     assert (source / 'main.js').read_bytes() == (release / 'integrations/herdr-app/mods/namedrop/main.js').read_bytes()
     assert not (place / 'home/.config/namedrop/hc.json').exists(), 'Herdr-only activation installed the app'
     packages = place / 'home/.agents/skills/namedrop'
+    def app_sections(present):
+        for package in (packages, place / 'home/.claude/skills/namedrop'):
+            instructions = (package / 'SKILL.md').read_text()
+            assert ('Herdr app terminals' in instructions) is present, package
+            assert ('its CLI can start one' in instructions) is present, package
+        assert ('Herdr app pane' in (packages / 'scripts/session-start').read_text()) is present
+
+    app_sections(False)
     package_bytes = {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()}
     runtime_before = {str(p.relative_to(state / 'runtime')): p.read_bytes()
                       for p in (state / 'runtime').rglob('*') if p.is_file() and not p.name.endswith('.lock')}
@@ -78,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             for p in (state / 'runtime').rglob('*') if p.is_file() and not p.name.endswith('.lock')} == runtime_before
     module = place / 'app/mods/namedrop'
     assert json.loads((module / 'config.json').read_text())['namedrop'] == str(launcher)
-    assert {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()} == package_bytes
+    app_sections(True)
     removed = subprocess.run([str(launcher), '--plugin-state', str(state), '--json', 'hc', 'install',
                               '--remove', '--input-json', '{"confirmed":true}'],
                              env=env, cwd=release, capture_output=True, text=True, timeout=45)
@@ -86,6 +94,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     assert json.loads(removed.stdout)['data']['packages_removed'] is False
     assert not (state / 'runtime/retired.json').exists(), 'app-only removal retired Herdr'
     assert (state / 'runtime/owner').read_text() == 'herdr\n'
+    app_sections(False)
     assert {str(p.relative_to(packages)): p.read_bytes() for p in packages.rglob('*') if p.is_file()} == package_bytes
     result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--yes', '--herdr-app'],
                             env=env, cwd=release, capture_output=True, text=True, timeout=45)
@@ -126,6 +135,38 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             assert (rex_record.read_bytes(), config.read_bytes(), config.with_name('namedrop.lua').read_bytes()) == rex_before
         finally:
             main.write_bytes(original)
+        app_sections(True)
+        keys_before = keys.read_bytes()
+        record = place / 'home/.config/namedrop/hc.json'
+        record_before = record.read_bytes()
+        staged_before = (source / 'main.js').read_bytes()
+        try:
+            keys.write_text('invalid JSON')
+            main.write_bytes(original + b'\n// failed repair source\n')
+            failed_repair = runtime_activation.invoke(release, env)
+            assert failed_repair.returncode == 0, (failed_repair.stdout, failed_repair.stderr)
+            assert json.loads(failed_repair.stdout)['data']['activated'] is True
+            assert 'Warning: Herdr app repair did not complete:' in failed_repair.stderr, failed_repair.stderr
+            assert 'Herdr activation succeeded; the updated Namedrop runtime and agent packages stay installed.' in failed_repair.stderr
+            assert (state / 'runtime/owner').read_text() == 'herdr\n'
+            assert record.read_bytes() == record_before
+            assert keys.read_text() == 'invalid JSON'
+            assert (source / 'main.js').read_bytes() == main.read_bytes()
+            assert (module / 'main.js').read_bytes() == staged_before
+            app_sections(True)
+        finally:
+            keys.write_bytes(keys_before)
+            main.write_bytes(original)
+        moved = place / 'moved-app'
+        (place / 'app').rename(moved)
+        gone = runtime_activation.invoke(release, env)
+        assert gone.returncode == 0, (gone.stdout, gone.stderr)
+        assert not (place / 'app').exists(), 'activation recreated the missing app home'
+        assert f'Herdr app home {place / "app"} is gone; run sh scripts/install.sh --host hc again' in gone.stderr
+        assert 'If you moved it, set HERDR_APP_HOME to its new path before reinstalling.' in gone.stderr
+        assert record.read_bytes() == record_before
+        assert (moved / 'keys.json').read_bytes() == keys_before
+        moved.rename(place / 'app')
         removed = subprocess.run([str(launcher), '--plugin-state', str(state), '--json', 'hc', 'install',
                                   '--remove', '--input-json', '{"confirmed":true}'],
                                  env=env, cwd=release, capture_output=True, text=True, timeout=45)
@@ -293,7 +334,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
                         f'then run namedrop install again. could not reach Rex at {server.socket}: '
                         f'{os.strerror(errno.ECONNREFUSED)} (os error {errno.ECONNREFUSED}) '
                         'Run sh scripts/install.sh --host rex to repair it. '
-                        'The requested installation and new runtime remain installed.\n')
+                        'Namedrop stays installed for the Herdr app; the updated runtime and agent packages stay installed.\n')
             assert repaired.stderr.decode() == expected, repaired.stderr
             assert (rex_record.read_bytes(), rex_module.read_bytes(), config.read_bytes()) == before_rex
             server.socket.unlink()
