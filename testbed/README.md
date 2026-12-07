@@ -415,7 +415,8 @@ build and the real-agent exchanges. Every run bills a few real turns.
 checks its checksum, and runs its `install.sh --host hc --yes`. Unlike the
 older `--link` lanes, this builds the current working files, including
 uncommitted changes; `source.json` records HEAD and the tracked diff hash.
-Use `--fresh` after changing the checkout. No Herdr or Rex executable is on
+An installed profile refuses a different checkout HEAD with `was built from <old>; pass --fresh`.
+Use `--fresh` after changing working files too. No Herdr or Rex executable is on
 the install's PATH. The driver uses its own checkout's test helpers even when
 `--link` selects another product checkout; popup coverage checks that product's enum.
 
@@ -443,7 +444,14 @@ A trust dialog is fatal and receives no keypress. Claude never uses the personal
 Claude configuration or `~/.claude`. The token is neither copied nor logged.
 Codex uses its personal launcher with scratch HOME and a symlink to the personal account login file.
 Its account directory points to the scratch Codex configuration; the driver
-never copies credentials or writes the login file. Installation writes only the scratch HOME.
+never copies credentials or explicitly writes the login file. Codex itself can refresh
+credentials through this symlink. OpenAI's [file auth backend](https://github.com/openai/codex/blob/main/codex-rs/login/src/auth/storage.rs)
+resolves the auth path with [resolve_auth_file](https://github.com/openai/codex/blob/main/codex-rs/login/src/auth/storage_file.rs),
+then replaces the resolved file when saving. This can update the personal login file;
+it is not credential write isolation. The snapshot retains only its hash and metadata,
+and reports any change as information with a token-refresh note. No token is copied
+into evidence. This source check describes upstream main, not a version guarantee
+for the locally installed Codex. Installation writes only the scratch HOME.
 Claude loads the archive-installed Namedrop directory as an enabled plugin through
 scratch marketplace and installation records. Its `hooks/hooks.json`, scripts,
 matchers, timeouts and async flags remain unchanged. Separate settings hooks record
@@ -468,15 +476,32 @@ both agents with `namedrop name`, and requires both registered sessions in
 checks one delivery/attempt/ack/reply, no retry, settled claims and the real
 Stop hook's final-message reply. The reverse hop must hit a `done` Claude;
 its shell-inert note must get exactly one body from the actual prompt hook.
+The note's digest must equal SHA256 of that hop's full pointer and JSON-quoted body,
+as `src/pointer/hc_note.rs` computes it. A Claude Stop must occur after that delivery's
+recorded prompt and before the next prompt; the warm-up Stop does not count.
 The captured note is also executed in isolated interactive zsh, bash and sh.
 It opens every popup, reads its first screen and checks that closing removes
-the terminal and process. It then checks reply notifications, an empty backlog,
+the terminal and process. Reply notification evidence comes from a testbed observer
+added only to the installed scratch mod. The observer calls native `notify()` first,
+then records its content and observation time. `notification-mod-original.js` and
+`notification-observer.json` retain the original source and both hashes. No product
+source or installed hook is rewritten. Each run truncates `reply-notifications.jsonl`.
+Both exchanges must settle, and each reply needs a notification naming its sender
+or body observed after its store creation time. Overlay presence alone does not count.
+It then checks an empty backlog,
 no live claims and healthy Doctor. Safety retains before/after mtimes and hashes.
 A changed real path fails if its path or content contains a lane root, core,
 endpoint, session id, session-id SHA256, app home, or scratch plugin/runtime path.
 New personal Claude trust keys naming the lane also fail. Any change under
 `~/.config/herdr-app`, `~/.config/herdr-core`, `~/.local/state/herdr-core`,
 the default hc socket, or `~/.local/bin` fails regardless of attribution.
+The same applies to `~/.local/state/herdr/plugins/namedrop/runtime/`, Herdr's
+`plugins.json`, `~/.claude/settings.json`, `~/.codex/config.toml`, and the
+codex-personal `config.toml`. Deletion, truncation, or a mode change anywhere in
+the protected snapshot fails, apart from the informational auth-file exception.
+The snapshot also hashes files under `~/.claude/skills` and `~/.agents/skills`,
+and immediate files in `~/.claude/projects` and `~/.local/share/claude`; the latter
+two directories are shallow snapshots. Personal file contents are never saved.
 Other changed paths, including concurrent personal Herdr logs and hook receipts,
 are counted as information. `safety-attribution.json` records violations and
 other drift; `safety-changed.json` retains the full changed-path list. The real
@@ -493,7 +518,14 @@ Both passing and failing runs write `.txt` and `.json` reports under
 `~/.namedrop-testbed/reports/`, or `$TESTBED_HOME/reports/`. They retain the
 scratch evidence and stop their app, terminals and core. A prerequisite failure
 is reported as `BLOCKED`, never as a pass. `up` leaves its agents running;
-`down` stops them and keeps all evidence. Popups can also run standalone with
+`down` stops them and keeps all evidence. Cleanup attempts every stage despite
+stale sockets or removed terminals, always reaches server stop and a process sweep,
+and reports collected errors. The sweep signals only this uid's processes with
+an executable or cwd under the marked lane root, or the exact lane `HC_SESSION`
+in their readable kernel environment. TERM has a grace period before KILL;
+survivors fail cleanup. Stop and destroy unregister the scratch `Herdr.app` with
+`lsregister -u`. SIGTERM and SIGINT trigger cleanup and a failed test report.
+Popups can also run standalone with
 the final command above. No check focuses or drives a personal host.
 
 ### Install orders

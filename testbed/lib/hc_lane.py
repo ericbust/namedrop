@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import time
 
@@ -18,6 +19,39 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 REAL_HOME = Path.home().resolve()
 VERSIONS = {'core': '0.1.23', 'app': '0.1.20'}
+LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+
+
+def darwin_environment(pid):
+    import ctypes
+    import struct
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2.
+    size = ctypes.c_size_t(1024 * 1024)
+    buffer = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        raise OSError(ctypes.get_errno(), 'process environment unavailable')
+    raw = buffer.raw[:size.value]
+    argc = struct.unpack_from('i', raw)[0]
+    offset = raw.index(b'\0', 4)
+    while offset < len(raw) and raw[offset] == 0:
+        offset += 1
+    for _ in range(argc):
+        offset = raw.index(b'\0', offset) + 1
+    return raw[offset:].decode(errors='replace').split('\0')
+
+
+def remove_stale_socket(path):
+    if not path.is_socket():
+        return False
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            path.unlink(missing_ok=True)
+            return True
+    return False
 
 
 def require(condition, message):
@@ -45,6 +79,8 @@ def protected_paths():
              '.config/agent-accounts/claude-personal/settings.json',
              '.config/agent-accounts/claude-personal/plugins',
              '.codex/config.toml', '.codex/plugins',
+             '.claude/skills', '.agents/skills',
+             '.config/agent-accounts/codex-personal/auth.json',
              '.config/agent-accounts/codex-personal/config.toml',
              '.config/agent-accounts/codex-personal/plugins', 'Library/Application Support/rex')]
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'herdr-core'
@@ -62,10 +98,11 @@ def protected_paths():
 
 def snapshot():
     result = {}
-    for base in protected_paths():
+    shallow = [REAL_HOME / name for name in ('.claude/projects', '.local/share/claude')]
+    for base in protected_paths() + shallow:
         paths = [base]
         if base.is_dir() and not base.is_symlink():
-            paths += sorted(base.rglob('*'))
+            paths += sorted(base.iterdir() if base in shallow else base.rglob('*'))
         for path in paths:
             key = str(path)
             if not path.exists() and not path.is_symlink():
@@ -78,7 +115,8 @@ def snapshot():
             entry = {'mtime_ns': stat.st_mtime_ns, 'mode': stat.st_mode, 'size': stat.st_size}
             if path.is_symlink():
                 entry['link'] = os.readlink(path)
-            if path.is_file() and (not path.is_symlink() or path.name == '.claude.json'):
+            if path.is_file() and (not path.is_symlink() or path.name in ('.claude.json', 'auth.json',
+                                                                         'settings.json', 'config.toml', 'plugins.json')):
                 try:
                     content = path.read_bytes()
                 except FileNotFoundError:
@@ -136,6 +174,10 @@ class Lane:
                      self.root / 'config',
                      self.root / 'state', self.root / 'run', self.root / 'home', self.root / 'bin',
                      self.root / 'work', self.root / 'Herdr.app',
+                     self.root / 'app-home/mods/namedrop/main.js',
+                     self.root / 'record-notify.py', self.root / 'reply-notifications.jsonl',
+                     self.root / 'notification-mod-original.js', self.root / 'notification-observer.json',
+                     self.root / 'cleanup-errors.json', self.root / 'source.json',
                      self.root / 'state/namedrop', self.root / 'home/.config',
                      self.root / 'home/.codex',
                      self.root / 'home/.codex/hooks', self.root / 'codex/plugins',
@@ -237,6 +279,7 @@ class Lane:
 
     def build_install(self):
         if self.state.get('hc_installed'):
+            self.require_current_build()
             return
         env = dict(os.environ)
         env.pop('CODEX_HOME', None)
@@ -260,6 +303,12 @@ class Lane:
         require(not shutil.which('rex', path=self.environment()['PATH']), 'Rex found on install PATH')
         self.state.update(hc_installed=True, archive_root=str(package))
         self.profile.save()
+
+    def require_current_build(self):
+        source = self.root / 'source.json'
+        built = json.loads(source.read_text()).get('head') if source.exists() else 'unknown'
+        head = subprocess.check_output(['git', '-C', str(self.link), 'rev-parse', 'HEAD'], text=True).strip()
+        require(built == head, f'{self.profile.name} was built from {built}; checkout is {head}; pass --fresh')
 
     def start_app(self):
         running = False
@@ -327,55 +376,140 @@ class Lane:
              lambda rows: all(t['address'] != result['address'] for t in rows), 60)
         return json.loads(target.read_text())
 
+    def owned_processes(self):
+        """Only kernel executable/cwd or an exact environment session proves ownership."""
+        rows = subprocess.run(['/bin/ps', '-axo', 'uid=,pid=,comm='],
+                              capture_output=True, text=True, check=True)
+        candidates = {}
+        for line in rows.stdout.splitlines():
+            parts = line.split(None, 2)
+            if len(parts) == 3 and int(parts[0]) == os.getuid():
+                pid = int(parts[1])
+                if pid != os.getpid():
+                    candidates[pid] = parts[2]
+        cwd = {}
+        if sys.platform == 'darwin':
+            result = subprocess.run(['/usr/sbin/lsof', '-a', '-u', str(os.getuid()),
+                                     '-d', 'cwd', '-Fpn'], capture_output=True, text=True, timeout=15)
+            require(result.returncode == 0, 'cannot inspect process working directories')
+            pid = None
+            for line in result.stdout.splitlines():
+                if line.startswith('p'):
+                    pid = int(line[1:])
+                elif line.startswith('n') and pid in candidates:
+                    cwd[pid] = line[1:]
+        owned = {}
+        for pid, executable in candidates.items():
+            variables = []
+            try:
+                if sys.platform == 'darwin':
+                    variables = darwin_environment(pid)
+                else:
+                    proc = Path('/proc') / str(pid)
+                    if proc.stat().st_uid != os.getuid():
+                        continue
+                    executable = os.readlink(proc / 'exe')
+                    cwd[pid] = os.readlink(proc / 'cwd')
+                    variables = (proc / 'environ').read_bytes().decode(errors='replace').split('\0')
+            except (OSError, ValueError):
+                pass  # Executable and cwd evidence can remain readable after env access is denied.
+            for label, value in (('executable', executable), ('cwd', cwd.get(pid, ''))):
+                if value.startswith('/') and Path(value).resolve().is_relative_to(self.root):
+                    owned[pid] = label
+                    break
+            if f'HC_SESSION={self.session}' in variables:
+                owned[pid] = 'HC_SESSION'
+        return owned
+
+    def sweep_processes(self, grace=3):
+        signalled = {}
+        errors = []
+        for number in (signal.SIGTERM, signal.SIGKILL):
+            deadline = time.monotonic() + grace
+            while True:
+                owned = self.owned_processes()
+                for pid in owned:
+                    if signalled.get(pid) == number:
+                        continue
+                    # Recheck uid and root evidence immediately before signalling a PID.
+                    if pid in self.owned_processes():
+                        try:
+                            os.kill(pid, number)
+                        except ProcessLookupError:
+                            pass
+                        except OSError as error:
+                            errors.append(f'pid {pid}, signal {number}: {error}')
+                        signalled[pid] = number
+                if not owned or time.monotonic() >= deadline:
+                    break
+                time.sleep(.1)
+        remaining = self.owned_processes()
+        require(not remaining and not errors, f'lane processes survived cleanup: {remaining}; signal errors: {errors}')
+
     def stop(self):
         self.validate()
         if not self.root.exists():
             return
-        if self.state.get('hc_app_started'):
-            if (self.root / 'app-home/herdr-app.sock').is_socket():
+        errors = []
+
+        def attempt(name, action):
+            try:
+                action()
+            except (Exception, KeyboardInterrupt, SystemExit) as error:
+                errors.append(f'{name}: {type(error).__name__}: {error}')
+
+        def quit_app():
+            path = self.root / 'app-home/herdr-app.sock'
+            if path.is_socket():
                 result = self.hcx('--app', 'do', 'app.quit', '{}', check=False, timeout=15)
-                require(result.returncode == 0, 'scratch app quit failed: ' + result.stdout + result.stderr)
-            # A launched GUI may have failed before creating its control socket.
-            # Match the exclusive scratch executable, never a bare process name.
-            executable = str(self.root / 'Herdr.app/Contents/MacOS/Herdr')
-            def owned_app_pids():
-                result = subprocess.run(['/bin/ps', '-axo', 'pid=,comm='],
-                                        capture_output=True, text=True, check=True)
-                return [int(parts[0]) for line in result.stdout.splitlines()
-                        if len(parts := line.strip().split(None, 1)) == 2 and parts[1] == executable]
-            for pid in owned_app_pids():
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            wait(owned_app_pids, lambda pids: not pids, 15)
-            self.state.pop('hc_app_started', None)
-            self.profile.save()
-        heartbeat = self.root / 'state/namedrop/hc-bridge' / (hashlib.sha256(self.endpoint.encode()).hexdigest() + '.json')
-        if heartbeat.exists():
-            pid = json.loads(heartbeat.read_text())['pid']
-            command = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'command='],
-                                     capture_output=True, text=True, check=False).stdout.strip()
-            if command:
-                require(str(self.root / 'state/namedrop') in command and ' hc bridge' in command,
-                        f'bridge PID {pid} belongs to another process; refusing to signal it')
-                os.kill(pid, signal.SIGTERM)
-        if self.socket.exists():
+                if result.returncode:
+                    require(not path.exists() or remove_stale_socket(path),
+                            'scratch app quit failed: ' + result.stdout + result.stderr)
+
+        def kill_terminals():
+            if not self.socket.exists() or remove_stale_socket(self.socket):
+                return
             if self.rpc is None:
                 self.connect()
-            for terminal in self.rpc.ok('terminal.list', {'all': True})['terminals']:
+            for terminal in self.rpc.ok('terminal.list', {'all': True}, timeout=15)['terminals']:
                 if terminal['state'] == 'live':
-                    self.rpc.ok('terminal.kill', {'terminal': terminal['address']})
-            self.hcx('server', 'stop')
-            wait(lambda: self.socket.exists(), lambda exists: not exists, 15)
-        if self.recorder:
-            self.recorder.save()
-        if self.events:
-            self.events.close()
-        if self.rpc:
-            self.rpc.close()
-        self.state.pop('terminals', None)
-        self.state.pop('space', None)
-        self.state.pop('hc_app_started', None)
-        self.profile.save()
-        claude_link()
+                    def kill(terminal=terminal):
+                        reply = self.rpc.call('terminal.kill', {'terminal': terminal['address']}, timeout=15)
+                        error = reply.get('error')
+                        require(not error or error.get('data', {}).get('kind') in ('not_found', 'finished'),
+                                f'terminal.kill: {error}')
+                    attempt('terminal ' + terminal['address'], kill)
+
+        def stop_server():
+            # A stale socket must be removed before hcx, whose CLI otherwise autostarts.
+            if self.socket.exists() and not remove_stale_socket(self.socket):
+                result = self.hcx('server', 'stop', check=False, timeout=15)
+                require(result.returncode == 0 or not self.socket.exists() or remove_stale_socket(self.socket),
+                        'server stop failed: ' + result.stdout + result.stderr)
+
+        def unregister():
+            if sys.platform == 'darwin' and (self.root / 'Herdr.app').exists():
+                result = subprocess.run([LSREGISTER, '-u', str(self.root / 'Herdr.app')],
+                                        capture_output=True, text=True, timeout=15)
+                require(result.returncode == 0, 'lsregister -u failed: ' + result.stderr)
+
+        attempt('app quit', quit_app)
+        attempt('terminals', kill_terminals)
+        attempt('server stop', stop_server)
+        attempt('process sweep', self.sweep_processes)
+        def verify_socket():
+            remove_stale_socket(self.socket)
+            require(not self.socket.exists(), 'scratch core socket survives cleanup')
+        attempt('core socket', verify_socket)
+        attempt('LaunchServices unregister', unregister)
+        for name, action in (('recorder', self.recorder.save if self.recorder else None),
+                             ('events', self.events.close if self.events else None),
+                             ('rpc', self.rpc.close if self.rpc else None)):
+            if action:
+                attempt(name, action)
+        for key in ('terminals', 'space', 'hc_app_started'):
+            self.state.pop(key, None)
+        attempt('profile save', self.profile.save)
+        attempt('Claude launcher', claude_link)
+        (self.root / 'cleanup-errors.json').write_text(json.dumps(errors, indent=2))
+        require(not errors, 'cleanup errors: ' + '; '.join(errors))

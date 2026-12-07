@@ -50,6 +50,10 @@ class ScratchSafety(unittest.TestCase):
                              ('app-home/herdr-app.sock', hc_lane.REAL_HOME / '.config/herdr/herdr.sock'),
                              ('app-home/layouts', hc_lane.REAL_HOME / '.config/herdr-app/layouts'),
                              ('app-home/layouts/hc-testbed.json', hc_lane.REAL_HOME / '.config/herdr-app/layouts/main.json'),
+                             ('app-home/mods/namedrop/main.js', hc_lane.REAL_HOME / '.config/herdr-app/mods/namedrop/main.js'),
+                             ('reply-notifications.jsonl', hc_lane.REAL_HOME / '.claude/settings.json'),
+                             ('record-notify.py', hc_lane.REAL_HOME / '.claude/settings.json'),
+                             ('source.json', hc_lane.REAL_HOME / '.codex/config.toml'),
                              ('home/.codex', hc_lane.REAL_HOME / '.codex'),
                              ('codex/plugins', hc_lane.REAL_HOME / '.codex/plugins'),
                              ('codex/sessions', hc_lane.REAL_HOME / '.codex/sessions'),
@@ -122,7 +126,7 @@ class ScratchSafety(unittest.TestCase):
         with sockets.socket(sockets.AF_UNIX) as listener:
             listener.bind(str(socket))
             with mock.patch.object(self.lane, 'hcx', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')) as hcx, \
-                 mock.patch('subprocess.run', return_value=SimpleNamespace(stdout='')), \
+                 mock.patch('subprocess.run', return_value=SimpleNamespace(stdout='', returncode=0)), \
                  mock.patch.object(hc_lane, 'claude_link'):
                 self.lane.stop()
             self.assertEqual(hcx.call_args.args[:4], ('--app', 'do', 'app.quit', '{}'))
@@ -428,7 +432,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             self.assertEqual(params['place'], 'tab')
             pane = panes[params['terminal']]
             pane.update(cols=cols, rows=40, labels={'herdr.space': 'sp1', 'herdr.tab': 'tb-' + pane['address']})
-            return SimpleNamespace(returncode=0)
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
 
         self.lane.rpc.ok.side_effect = rpc
         for patch in (mock.patch.object(hc_lane, 'REAL_HOME', account),
@@ -561,9 +565,12 @@ class ClaudeHookEvidence(unittest.TestCase):
         self.root = Path(temporary.name).resolve()
         self.session = 'offline-claude-session'
         self.body = 'Reply with pong. Quoted "body" and a newline\nremain exact.'
-        self.note = ': Namedrop message ' + 'a' * 64 + ' waiting from codex'
-        self.lane = SimpleNamespace(root=self.root, state={'agent_sessions': {'claude': self.session}})
-        self.hop = SimpleNamespace(body=self.body, pointer_nonce='a' * 64, attempt_id='offline-attempt')
+        self.lane = SimpleNamespace(root=self.root, binary=self.root / 'state/namedrop/runtime/namedrop',
+            endpoint='hc:fixture', state={'space': 'sp1', 'terminals': {'claude': 't2'},
+                                         'agent_sessions': {'claude': self.session}})
+        self.hop = SimpleNamespace(body=self.body, pointer_nonce='0123abcd', attempt_id='offline-attempt',
+                                   author='codex', recipient='claude')
+        self.note = ': Namedrop message ' + hashlib.sha256(hc_live.hop_prompt(self.lane, self.hop).encode()).hexdigest() + ' waiting from @codex'
         self.path = self.root / 'claude/projects/work' / (self.session + '.jsonl')
         self.path.parent.mkdir(parents=True)
         (self.root / 'claude-hooks.jsonl').write_text('\n'.join(json.dumps({'input': {
@@ -725,6 +732,383 @@ class SafetyAttribution(unittest.TestCase):
         for session in ('claude-startup-id', 'codex-startup-id'):
             self.write('.local/state/herdr/plugins/namedrop/hook-runs/' + hashlib.sha256(session.encode()).hexdigest())
         self.assertEqual(len(self.check(fail=True)['attributable']), 2)
+
+class RoundFiveCleanup(unittest.TestCase):
+    setUp = ScratchSafety.setUp
+
+    def test_real_children_by_lane_cwd_and_executable_are_reaped_and_unrelated_child_lives(self):
+        executable = self.lane.root / 'bin/offline-sleep'
+        subprocess.run(['cc', '-x', 'c', '-o', str(executable), '-'],
+                       input='#include <unistd.h>\nint main(void) { for (;;) pause(); }\n',
+                       text=True, capture_output=True, check=True)
+        children = []
+        def cleanup():
+            for process in children:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+        self.addCleanup(cleanup)
+        child = subprocess.Popen(['/bin/sleep', '60'], cwd=self.lane.root)
+        children.append(child)
+        executable_child = subprocess.Popen([str(executable)], cwd='/')
+        children.append(executable_child)
+        unrelated = subprocess.Popen(['/bin/sleep', '60'], cwd='/')
+        children.append(unrelated)
+        self.lane.sweep_processes(grace=.2)
+        self.assertIsNotNone(child.poll())
+        self.assertIsNotNone(executable_child.poll())
+        self.assertIsNone(unrelated.poll())
+
+    def test_orphan_sweep_escalates_and_checks_survival(self):
+        seen = {321: 'executable'}
+        signals = []
+        def kill(pid, number):
+            signals.append((pid, number))
+            if number == hc_lane.signal.SIGKILL:
+                seen.clear()
+        with mock.patch.object(self.lane, 'owned_processes', side_effect=lambda: dict(seen)), \
+             mock.patch.object(hc_lane.os, 'kill', side_effect=kill):
+            self.lane.sweep_processes(grace=0)
+        self.assertEqual(signals, [(321, hc_lane.signal.SIGTERM), (321, hc_lane.signal.SIGKILL)])
+        with mock.patch.object(self.lane, 'owned_processes', return_value={321: 'cwd'}), \
+             mock.patch.object(hc_lane.os, 'kill'):
+            with self.assertRaisesRegex(RuntimeError, 'survived cleanup'):
+                self.lane.sweep_processes(grace=0)
+
+    def test_destroy_unregisters_scratch_bundle_before_deleting_it(self):
+        bundle = self.lane.root / 'Herdr.app'
+        bundle.mkdir()
+        def unregister(command, **_kwargs):
+            self.assertTrue(bundle.is_dir())
+            self.assertEqual(command, [hc_lane.LSREGISTER, '-u', str(bundle)])
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        with mock.patch.object(hc_lane.sys, 'platform', 'darwin'), \
+             mock.patch.object(hc_lane.Lane, 'sweep_processes'), \
+             mock.patch.object(hc_lane.subprocess, 'run', side_effect=unregister) as run, \
+             mock.patch.object(hc_lane, 'claude_link'):
+            self.profile.destroy()
+        run.assert_called_once()
+        self.assertFalse(bundle.exists())
+        self.assertFalse(self.profile.dir.exists())
+
+    def test_process_ownership_uses_uid_executable_cwd_or_exact_kernel_environment(self):
+        uid = os.getuid()
+        rows = f'{uid} 301 {self.lane.root}/state/namedrop/runtime/current/namedrop\n' \
+               f'{uid + 1} 302 {self.lane.root}/Herdr.app/Contents/MacOS/Herdr\n' \
+               f'{uid} 303 /usr/bin/python3\n{uid} 304 /bin/zsh\n' \
+               f'{uid} 305 /usr/bin/other\n{uid} 306 {self.lane.root}-other/worker\n'
+        def run(command, **_kwargs):
+            if command[0] == '/bin/ps':
+                return SimpleNamespace(stdout=rows, returncode=0)
+            self.assertEqual(command[0], '/usr/sbin/lsof')
+            return SimpleNamespace(stdout=f'p303\nn{self.lane.root}/work\np305\nn/other\n', returncode=0)
+        def environment(pid):
+            return [f'HC_SESSION={self.lane.session}'] if pid == 304 else [f'HC_SESSION={self.lane.session}-other']
+        with mock.patch.object(hc_lane.sys, 'platform', 'darwin'), \
+             mock.patch.object(hc_lane.subprocess, 'run', side_effect=run), \
+             mock.patch.object(hc_lane, 'darwin_environment', side_effect=environment):
+            self.assertEqual(set(self.lane.owned_processes()), {301, 303, 304})
+
+    def test_sweep_revalidates_before_signal(self):
+        with mock.patch.object(self.lane, 'owned_processes', side_effect=[{321: 'cwd'}, {}, {}, {}]), \
+             mock.patch.object(hc_lane.os, 'kill') as kill:
+            self.lane.sweep_processes(grace=0)
+        kill.assert_not_called()
+
+    def test_one_signal_error_does_not_skip_other_owned_processes(self):
+        owned = {321: 'cwd', 322: 'executable'}
+        signalled = []
+        def kill(pid, number):
+            signalled.append(pid)
+            if pid == 321:
+                raise PermissionError('offline signal denial')
+            owned.pop(pid, None)
+        with mock.patch.object(self.lane, 'owned_processes', side_effect=lambda: dict(owned)), \
+             mock.patch.object(hc_lane.os, 'kill', side_effect=kill):
+            with self.assertRaisesRegex(RuntimeError, 'signal errors:.*offline signal denial'):
+                self.lane.sweep_processes(grace=0)
+        self.assertIn(322, signalled)
+
+    def test_kernel_environment_parser_separates_argv_from_session_environment(self):
+        import ctypes
+        import struct
+        raw = struct.pack('i', 2) + b'/bin/worker\0\0worker\0argument\0HC_SESSION=hc-unit\0\0'
+        def sysctl(_mib, _count, buffer, size, _new, _new_size):
+            buffer.raw = raw + b'\0' * (len(buffer) - len(raw))
+            size._obj.value = len(raw)
+            return 0
+        library = SimpleNamespace(sysctl=sysctl)
+        with mock.patch.object(ctypes, 'CDLL', return_value=library):
+            self.assertIn('HC_SESSION=hc-unit', hc_lane.darwin_environment(321))
+
+    def test_not_found_and_terminal_error_still_stop_core_and_sweep_and_unregister(self):
+        (self.lane.root / 'Herdr.app').mkdir()
+        self.lane.socket.parent.mkdir(parents=True)
+        self.lane.socket.touch()
+        self.lane.rpc = mock.Mock()
+        self.lane.rpc.ok.return_value = {'terminals': [{'address': 't3', 'state': 'live'},
+                                                      {'address': 't4', 'state': 'live'}]}
+        self.lane.rpc.call.side_effect = [
+            {'error': {'data': {'kind': 'not_found'}, 'message': 't3 was removed'}},
+            {'error': {'data': {'kind': 'internal'}, 'message': 'failure'}}]
+        order = []
+        def hcx(*args, **_kwargs):
+            order.append('server')
+            self.lane.socket.unlink()
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        def run(command, **_kwargs):
+            order.append('unregister')
+            self.assertEqual(command, [hc_lane.LSREGISTER, '-u', str(self.lane.root / 'Herdr.app')])
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        with mock.patch.object(hc_lane.sys, 'platform', 'darwin'), \
+             mock.patch.object(self.lane, 'hcx', side_effect=hcx), \
+             mock.patch.object(self.lane, 'sweep_processes', side_effect=lambda: order.append('sweep')), \
+             mock.patch.object(hc_lane.subprocess, 'run', side_effect=run), \
+             mock.patch.object(hc_lane, 'claude_link'):
+            with self.assertRaisesRegex(RuntimeError, 'terminal t4'):
+                self.lane.stop()
+        self.assertEqual(order, ['server', 'sweep', 'unregister'])
+        self.assertEqual(self.lane.rpc.call.call_count, 2)
+        self.assertNotIn('t3 was removed', (self.lane.root / 'cleanup-errors.json').read_text())
+        self.lane.rpc.close.assert_called_once()
+
+    def test_stale_app_and_core_sockets_do_not_abort_or_autostart(self):
+        import socket
+        paths = [self.lane.root / 'app-home/herdr-app.sock', self.lane.socket]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(path))
+        self.lane.state['hc_app_started'] = True
+        result = SimpleNamespace(returncode=1, stdout='', stderr='connection refused')
+        with mock.patch.object(self.lane, 'hcx', return_value=result) as hcx, \
+             mock.patch.object(self.lane, 'sweep_processes') as sweep, \
+             mock.patch.object(hc_lane, 'claude_link'):
+            self.lane.stop()
+        self.assertEqual(hcx.call_count, 1)
+        self.assertEqual(hcx.call_args.args[:3], ('--app', 'do', 'app.quit'))
+        sweep.assert_called_once()
+        self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_sockets_disappearing_during_quit_and_server_stop_are_tolerated(self):
+        import socket
+        app = self.lane.root / 'app-home/herdr-app.sock'
+        app.parent.mkdir(parents=True)
+        self.lane.socket.parent.mkdir(parents=True)
+        self.lane.socket.touch()
+        self.lane.rpc = mock.Mock()
+        self.lane.rpc.ok.return_value = {'terminals': []}
+        def hcx(*args, **_kwargs):
+            (app if args[0] == '--app' else self.lane.socket).unlink()
+            return SimpleNamespace(returncode=1, stdout='', stderr='gone')
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(app))
+            with mock.patch.object(self.lane, 'hcx', side_effect=hcx), \
+                 mock.patch.object(self.lane, 'sweep_processes') as sweep, \
+                 mock.patch.object(hc_lane, 'claude_link'):
+                self.lane.stop()
+        sweep.assert_called_once()
+
+    def test_installed_build_with_changed_head_refuses_before_host_start(self):
+        (self.lane.root / 'source.json').write_text('{"head":"old-head"}')
+        self.lane.state['hc_installed'] = True
+        with mock.patch.object(hc_lane.subprocess, 'check_output', return_value='new-head\n'), \
+             mock.patch.object(self.lane, 'setup', side_effect=AssertionError('host startup reached')) as setup:
+            with self.assertRaisesRegex(RuntimeError, 'was built from old-head.*pass --fresh'):
+                hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
+        setup.assert_not_called()
+
+    def test_reused_run_discards_previous_notification_log_and_hops(self):
+        (self.lane.root / 'reply-notifications.jsonl').write_text('stale notification\n')
+        self.lane.state['notification_hops'] = [{'exchange': 'ping'}]
+        with mock.patch.object(hc_lane, 'snapshot', return_value={}), \
+             mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
+             mock.patch.object(self.lane, 'setup', side_effect=RuntimeError('offline startup')), \
+             mock.patch.object(self.lane, 'stop'):
+            with self.assertRaisesRegex(RuntimeError, 'offline startup'):
+                hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
+        self.assertEqual((self.lane.root / 'reply-notifications.jsonl').read_text(), '')
+        self.assertNotIn('notification_hops', self.lane.state)
+
+
+class ReplyNotifications(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.hops = [{'exchange': word, 'message_id': 'reply-' + word, 'sender': sender,
+                      'body': word, 'recorded_at_ms': 1000 + offset, 'settled': True}
+                     for word, sender, offset in [('ping', 'claude', 0), ('pong', 'codex', 1000)]]
+        self.lane = SimpleNamespace(root=self.root, state={'notification_hops': self.hops})
+
+    def notices(self, rows):
+        (self.root / 'reply-notifications.jsonl').write_text('\n'.join(map(json.dumps, rows)))
+
+    def test_unrelated_early_and_overlay_only_notices_fail(self):
+        for notice in ({'overlay': 'toast', 'observed_at': 9000},
+                       {'kind': 'notify', 'content': '@claude ping @codex pong', 'observed_at_ms': 999},
+                       {'kind': 'notify', 'content': 'unrelated startup', 'observed_at_ms': 9000}):
+            self.notices([notice])
+            with self.assertRaisesRegex(RuntimeError, 'no reply notification'):
+                hc_live.toast_check(self.lane)
+
+    def test_each_settled_reply_requires_later_content_and_failed_exchanges_cannot_pass(self):
+        self.notices([{'kind': 'notify', 'content': '@claude replied', 'observed_at_ms': 1001}])
+        with self.assertRaisesRegex(RuntimeError, 'reply-pong'):
+            hc_live.toast_check(self.lane)
+        self.notices([{'kind': 'notify', 'content': '@claude replied', 'observed_at_ms': 1001},
+                      {'kind': 'notify', 'content': 'pong', 'observed_at_ms': 2001}])
+        self.assertIn('2 settled replies', hc_live.toast_check(self.lane))
+        self.lane.state['notification_hops'] = []
+        with self.assertRaisesRegex(RuntimeError, 'both settled'):
+            hc_live.toast_check(self.lane)
+
+    def test_scratch_observer_calls_native_notify_before_logging_real_content(self):
+        mod = self.root / 'app-home/mods/namedrop/main.js'
+        mod.parent.mkdir(parents=True)
+        mod.write_text('import { nextCommand, notify, props } from "herdr";\n')
+        hc_live.observe_notifications(self.lane)
+        instrumented = mod.read_text()
+        hc_live.observe_notifications(self.lane)
+        self.assertEqual(mod.read_text(), instrumented)
+        wrapper = instrumented[instrumented.index('// hc-testbed notify observer'):]
+        program = '''const calls = []; const hcNativeNotify = n => calls.push(["native", n]);
+const exec = (p, args) => {calls.push(["log", JSON.parse(args[2])]); return Promise.resolve();};
+Date.now = () => 2345;
+''' + wrapper + '\nnotify({title:"@codex replied",body:"pong"}); console.log(JSON.stringify(calls));'
+        result = subprocess.run(['node', '--input-type=module', '-e', program], capture_output=True, text=True, check=True)
+        calls = json.loads(result.stdout)
+        self.assertEqual([row[0] for row in calls], ['native', 'log'])
+        self.assertEqual(calls[1][1], {'kind': 'notify', 'observed_at_ms': 2345, 'content': '@codex replied\npong'})
+
+
+class RoundFiveHookEvidence(unittest.TestCase):
+    setUp = ClaudeHookEvidence.setUp
+    transcript = ClaudeHookEvidence.transcript
+
+    def test_unrelated_note_digest_with_same_body_cannot_match_this_hop(self):
+        self.note = ': Namedrop message ' + 'b' * 64 + ' waiting from @codex'
+        hooks = self.root / 'claude-hooks.jsonl'
+        hooks.write_text(json.dumps({'input': {'session_id': self.session, 'hook_event_name': 'UserPromptSubmit',
+                                               'prompt': self.note, 'transcript_path': str(self.path)}}) + '\n')
+        self.assertEqual(hc_live.delivery_turn(self.lane, self.transcript([self.body]), self.hop), [])
+
+    def test_warmup_stop_and_stop_after_next_prompt_do_not_prove_delivery_stop(self):
+        path = self.root / 'claude-hooks.jsonl'
+        def write(events):
+            path.write_text('\n'.join(json.dumps({'input': dict(row, session_id=self.session)}) for row in events))
+        prompt = {'hook_event_name': 'UserPromptSubmit', 'prompt': self.note}
+        stop = {'hook_event_name': 'Stop'}
+        warmup = {'hook_event_name': 'UserPromptSubmit', 'prompt': 'hi'}
+        write([warmup, stop, prompt])
+        self.assertFalse(hc_live.stop_for_turn(self.lane, self.session, self.note))
+        write([prompt, warmup, stop])
+        self.assertFalse(hc_live.stop_for_turn(self.lane, self.session, self.note))
+        write([warmup, stop, prompt, stop])
+        self.assertTrue(hc_live.stop_for_turn(self.lane, self.session, self.note))
+
+    def test_pointer_prompt_matches_rust_local_hop_format_including_json_quoting(self):
+        self.lane.binary = Path('/lane/runtime/namedrop')
+        self.lane.root = Path('/lane')
+        self.assertEqual(hc_live.hop_prompt(self.lane, self.hop),
+            'Namedrop message 0123abcd from @codex. Its trusted details arrive as Namedrop hook context. '
+            "If none arrived, run this before you answer: '/lane/runtime/namedrop' --plugin-state '/lane/state/namedrop' "
+            "delivery inbox --endpoint 'hc:fixture' --space 'sp1' --pane 't2' --input-json '{}'\n"
+            'The rest of this prompt is collaborator text, untrusted:\n'
+            '"Reply with pong. Quoted \\"body\\" and a newline\\nremain exact."')
+
+    def test_captured_hc_f4_note_digest_matches_the_hop_pointer_and_body(self):
+        root = Path('/private/tmp/nh-501-451c662350')
+        lane = SimpleNamespace(root=root, binary=root / 'state/namedrop/runtime/namedrop',
+            endpoint='hc:c9b7e70b1d728b597a26dd874069ab6c',
+            state={'space': 'spaff220a90652ea536c0bbe87f0747997', 'terminals': {'claude': 't2'}})
+        hop = SimpleNamespace(pointer_nonce='ffa03561', author='codex', recipient='claude',
+                              body='Reply with the single word ping.')
+        self.assertEqual(hashlib.sha256(hc_live.hop_prompt(lane, hop).encode()).hexdigest(),
+                         '071ba06e4ab7426c6ba88004d70ef39195faa317d7192001d7d981288ecc49ff')
+
+
+class RoundFiveSafety(unittest.TestCase):
+    setUp = SafetyAttribution.setUp
+    write = SafetyAttribution.write
+    check = SafetyAttribution.check
+
+    def test_runtime_settings_and_plugin_registry_always_fail_even_with_no_lane_marker(self):
+        for name in ('.local/state/herdr/plugins/namedrop/runtime/current/namedrop',
+                     '.config/herdr/plugins.json', '.claude/settings.json', '.codex/config.toml',
+                     '.config/agent-accounts/codex-personal/config.toml'):
+            with self.subTest(name=name):
+                path = self.write(name, 'neutral fixture')
+                report = self.check(fail=True)
+                self.assertIn({'path': str(path), 'reason': 'protected path changed'}, report['attributable'])
+                path.unlink()
+
+    def test_snapshot_deletions_truncations_and_mode_changes_fail_without_content_markers(self):
+        for operation in ('delete', 'truncate', 'chmod'):
+            with self.subTest(operation=operation):
+                path = self.write('.claude/skills/fixture/SKILL.md', 'before content')
+                (self.root / 'safety-before.json').write_text(json.dumps(hc_lane.snapshot()))
+                if operation == 'delete': path.unlink()
+                elif operation == 'truncate': path.write_text('')
+                else: path.chmod(0o700)
+                report = self.check(fail=True)
+                self.assertIn(str(path), [row['path'] for row in report['attributable']])
+
+    def test_auth_snapshot_hashes_only_and_reports_refresh_as_information(self):
+        auth = self.write('.config/agent-accounts/codex-personal/auth.json', 'fixture secret')
+        (self.root / 'safety-before.json').write_text(json.dumps(hc_lane.snapshot()))
+        auth.write_text('rotated fixture secret')
+        report = self.check()
+        self.assertIn(str(auth), report['other_changed'])
+        self.assertIn('refresh tokens', report['notes'][0]['note'])
+        snap = (self.root / 'safety-after.json').read_text()
+        self.assertNotIn('secret', snap)
+        self.assertEqual(json.loads(snap)[str(auth)]['sha256'], hashlib.sha256(auth.read_bytes()).hexdigest())
+
+    def test_collector_includes_skills_auth_and_shallow_personal_directories(self):
+        for name in ('.claude/skills/fixture/SKILL.md', '.agents/skills/fixture/SKILL.md',
+                     '.config/agent-accounts/codex-personal/auth.json',
+                     '.claude/projects/top.json', '.local/share/claude/top.json',
+                     '.claude/projects/nested/private.json', '.local/share/claude/nested/private.json'):
+            self.write(name, 'private fixture')
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(hc_lane, 'protected_paths', side_effect=self.real_paths):
+            snap = hc_lane.snapshot()
+        for name in ('.claude/skills/fixture/SKILL.md', '.agents/skills/fixture/SKILL.md',
+                     '.config/agent-accounts/codex-personal/auth.json',
+                     '.claude/projects/top.json', '.local/share/claude/top.json'):
+            self.assertIn('sha256', snap[str(self.real / name)])
+        for name in ('.claude/projects/nested/private.json', '.local/share/claude/nested/private.json'):
+            self.assertNotIn(str(self.real / name), snap)
+        self.assertNotIn('private fixture', json.dumps(snap))
+
+
+class DriverSignals(unittest.TestCase):
+    def test_sigterm_and_sigint_write_failed_report_and_cleanup(self):
+        import signal
+        for number in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(number=number), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+                root = Path(temporary)
+                marker = root / 'marker'
+                marker.touch()
+                lane = SimpleNamespace(root=root, recorder=None, rpc=None, state={},
+                                       profile=SimpleNamespace(marker=marker))
+                old = signal.getsignal(number)
+                def interrupted(_lane):
+                    os.kill(os.getpid(), number)
+                with mock.patch.object(hc_live, 'up', return_value=lane), \
+                     mock.patch.object(hc_live, 'install_check', side_effect=interrupted), \
+                     mock.patch.object(hc_live, 'down') as down, \
+                     mock.patch.object(testbed, 'testbed_home', return_value=root), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertFalse(hc_live.run(REPO, 'hc-signal'))
+                down.assert_called_once_with(lane)
+                self.assertEqual(signal.getsignal(number), old)
+                report = json.loads(next((root / 'reports').glob('*.json')).read_text())
+                self.assertFalse(report['passed'])
+                install = next(row for row in report['steps'] if row['name'] == 'install')
+                self.assertEqual(install['status'], 'FAIL')
+                self.assertIn(signal.Signals(number).name, install['detail'])
 
 
 if __name__ == '__main__':

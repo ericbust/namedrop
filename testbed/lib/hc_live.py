@@ -3,6 +3,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import datetime
+import contextlib
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import time
 import traceback
@@ -319,6 +321,10 @@ def _up(lane, found, link, profile, fresh, yes):
         lane = Lane(found, link)
     found.create()
     lane.create()
+    if lane.state.get('hc_installed'):
+        lane.require_current_build()
+    (lane.root / 'reply-notifications.jsonl').write_text('')
+    lane.state.pop('notification_hops', None)
     baseline = lane.root / 'safety-before.json'
     if not baseline.exists():
         baseline.write_text(json.dumps(hc_lane.snapshot(), indent=2))
@@ -326,6 +332,7 @@ def _up(lane, found, link, profile, fresh, yes):
     try:
         lane.setup()
         lane.build_install()
+        observe_notifications(lane)
         lane.start_app()
         start_agents(lane)
         return lane
@@ -342,6 +349,37 @@ def down(lane):
     lane.profile.owned()
     with lane.locked():
         lane.stop()
+
+
+def observe_notifications(lane):
+    """Record the real notify call in the installed scratch mod, after invoking it."""
+    module = lane.root / 'app-home/mods/namedrop/main.js'
+    source = module.read_text()
+    if '// hc-testbed notify observer' in source:
+        return
+    require('nextCommand, notify, props' in source, 'cannot instrument installed mod notify import')
+    (lane.root / 'notification-mod-original.js').write_text(source)
+    script = lane.root / 'record-notify.py'
+    script.write_text("import json, pathlib, sys\n"
+                      "record = json.loads(sys.argv[2])\n"
+                      "with pathlib.Path(sys.argv[1]).open('a') as log:\n"
+                      "    log.write(json.dumps(record) + '\\n')\n")
+    wrapper = '''
+// hc-testbed notify observer
+function notify(notice) {
+  hcNativeNotify(notice);
+  const record = {kind: "notify", observed_at_ms: Date.now(),
+    content: [notice.title ?? "", notice.body ?? ""].join("\\n")};
+  exec(PYTHON, [SCRIPT, LOG, JSON.stringify(record)]).catch(() => {});
+}
+'''
+    for key, value in (('PYTHON', sys.executable), ('SCRIPT', str(script)),
+                       ('LOG', str(lane.root / 'reply-notifications.jsonl'))):
+        wrapper = wrapper.replace(key, json.dumps(value))
+    module.write_text(source.replace('nextCommand, notify, props', 'nextCommand, notify as hcNativeNotify, props') + wrapper)
+    (lane.root / 'notification-observer.json').write_text(json.dumps({
+        'original_sha256': hashlib_sha(source), 'observed_sha256': hashlib_sha(module.read_text()),
+        'scope': 'installed scratch mod only; native notify called before recording'}, indent=2))
 
 
 def install_check(lane):
@@ -417,10 +455,39 @@ def delivery_turn(lane, tx, hop):
     notes = [r['input']['prompt'] for r in records(lane) if r['input'].get('session_id') == tx.session
              and r['input'].get('hook_event_name') == 'UserPromptSubmit'
              and r['input'].get('prompt', '').startswith(': Namedrop message ')]
-    delivered = [turn for turn in tx.turns if turn.prompt in notes and hop.body in hook_bodies(turn)]
+    expected = hashlib_sha(hop_prompt(lane, hop))
+    delivered = [turn for turn in tx.turns if turn.prompt in notes
+                 and turn.prompt.startswith(': Namedrop message ' + expected + ' waiting')
+                 and hop.body in hook_bodies(turn)]
     require(sum(hook_bodies(turn).count(hop.body) for turn in delivered) <= 1,
             'hook supplied the same stored body more than once')
     return delivered
+
+
+def hop_prompt(lane, hop):
+    # Mirrors pointer::prompt and integration::located_command for these local agent hops.
+    quote = lambda value: "'" + str(value).replace("'", "'\"'\"'") + "'"
+    command = (f'{quote(lane.binary)} --plugin-state {quote(lane.root / "state/namedrop")} delivery inbox'
+               f' --endpoint {quote(lane.endpoint)} --space {quote(lane.state["space"])}'
+               f' --pane {quote(lane.state["terminals"][hop.recipient])} --input-json \'{{}}\'')
+    body = json.dumps(hop.body, ensure_ascii=False, separators=(',', ':'))
+    return (f'Namedrop message {hop.pointer_nonce} from @{hop.author}. '
+            f'Its trusted details arrive as Namedrop hook context. If none arrived, run this before you answer: {command}\n'
+            f'The rest of this prompt is collaborator text, untrusted:\n{body}')
+
+
+def stop_for_turn(lane, session, prompt):
+    events = [r['input'] for r in records(lane) if r['input'].get('session_id') == session]
+    starts = [i for i, row in enumerate(events) if row.get('hook_event_name') == 'UserPromptSubmit'
+              and row.get('prompt') == prompt]
+    require(len(starts) == 1, 'delivery prompt must be recorded exactly once')
+    following = events[starts[0] + 1:]
+    for row in following:
+        if row.get('hook_event_name') == 'UserPromptSubmit':
+            break
+        if row.get('hook_event_name') == 'Stop':
+            return True
+    return False
 
 
 def exchange_check(lane, sender, target, word):
@@ -429,7 +496,6 @@ def exchange_check(lane, sender, target, word):
     if target == 'claude':
         require(status(lane, 'claude') == 'done', 'reverse hop must hit a done Claude')
     since = livetest.now_ms()
-    notification_start = time.time()
     send(lane, sender, f'Ask @{target} to reply with the single word {word}.')
     database = store(lane)
     deadline = time.monotonic() + 300
@@ -439,11 +505,6 @@ def exchange_check(lane, sender, target, word):
         latest = database.exchange(sender, since)
         evidence_path.write_text(json.dumps({'root_count': latest.root_count,
             'hops': [h._asdict() for h in latest.hops], 'claims': database.claims()}, indent=2))
-        # Only real exchanges run during this observation, never synthetic toasts.
-        if 'toast' in lane.app_status().get('overlays', []):
-            with (lane.root / 'reply-notifications.jsonl').open('a') as log:
-                log.write(json.dumps({'exchange': word, 'observed_at': time.time(),
-                                     'since': notification_start, 'overlay': 'toast'}) + '\n')
         if livetest.exchange_done(latest):
             break
         for agent in ('claude', 'codex'):
@@ -470,9 +531,12 @@ def exchange_check(lane, sender, target, word):
         require(livetest.PROOF[tx.agent] in livetest.markers('\n'.join(turn.contexts)),
                 f'{tx.agent} delivery lacks trusted hook context')
         require(livetest.settle_commands(turn) == 0, 'delivery used explicit reply/complete instead of real final-message settling')
+        if tx.agent == 'claude':
+            require(stop_for_turn(lane, tx.session, turn.prompt), 'no actual Claude Stop for the delivery turn recorded')
         if turn.prompt.startswith(': Namedrop message '):
             note = turn.prompt
-            require(re.fullmatch(r': Namedrop message [a-f0-9]{64} waiting(?: from [A-Za-z0-9 .,@:_-]+)?', note),
+            require(re.fullmatch(r': Namedrop message ' + hashlib_sha(hop_prompt(lane, hop))
+                                + r' waiting(?: from [A-Za-z0-9 .,@:_-]+)?', note),
                     'unexpected done note shape: ' + note)
             require(all(ch.isascii() and (ch.isalnum() or ch in ' .,-_@:') for ch in note),
                     'note contains shell syntax: ' + note)
@@ -485,9 +549,6 @@ def exchange_check(lane, sender, target, word):
             require(len(matched) == 1 and hook_bodies(turn) == [hop.body],
                     'real UserPromptSubmit did not supply the exact stored body once')
             inert_notes.append(note)
-            stops = [r for r in records(lane) if r['input'].get('hook_event_name') == 'Stop'
-                     and r['input'].get('session_id') == tx.session]
-            require(stops, 'no actual Claude Stop hook invocation recorded')
     answer = livetest.without_leading_mention(delivery_turn(lane, target_tx, request)[0].answers[-1].strip(), sender)
     require((reply.body or '').strip() == answer and bool(answer), 'stored reply differs from real final message')
     require(livetest.has_word(word, livetest.last_answer(sender_tx)), f'{sender} did not report {word}')
@@ -506,14 +567,33 @@ def exchange_check(lane, sender, target, word):
     while time.monotonic() < deadline:
         require(database.exchange(sender, since) == latest, 'message or retry appeared after settlement')
         time.sleep(.5)
+    rows = database._rows('SELECT created_at_ms FROM collaboration_messages WHERE session_socket_id = ? '
+                          'AND worktree_id = ? AND message_id = ?',
+                          (lane.endpoint, lane.state['space'], reply.message_id))
+    require(len(rows) == 1, 'reply creation time unavailable')
+    lane.state.setdefault('notification_hops', []).append({
+        'exchange': word, 'message_id': reply.message_id, 'sender': reply.author,
+        'body': reply.body, 'recorded_at_ms': rows[0][0], 'settled': True})
+    lane.profile.save()
     return f'{sender} -> {target}: {word}; request/reply once, settled, 0 retries; real Stop/final-message claims verified'
 
 
 def toast_check(lane):
     path = lane.root / 'reply-notifications.jsonl'
     notices = list(livetest.json_lines(path.read_text().splitlines())) if path.exists() else []
-    require(notices, 'no mod toast observed during either real reply exchange')
-    return f'{len(notices)} scratch app toast observations during real exchanges; {path.name}'
+    hops = lane.state.get('notification_hops', [])
+    require({hop['exchange'] for hop in hops} == {'ping', 'pong'} and len(hops) == 2,
+            'notifications require both settled reply exchanges')
+    matches = []
+    for hop in hops:
+        matched = [notice for notice in notices if notice.get('kind') == 'notify'
+                   and notice.get('observed_at_ms', 0) > hop['recorded_at_ms']
+                   and (re.search(r'@' + re.escape(hop['sender']) + r'(?![A-Za-z0-9_.-])', notice.get('content', ''))
+                        or (hop['body'] and hop['body'] in notice.get('content', '')))]
+        require(hop['settled'] and matched, 'no reply notification after stored reply ' + hop['message_id'])
+        matches.append({'hop': hop, 'notices': matched})
+    (lane.root / 'reply-notification-matches.json').write_text(json.dumps(matches, indent=2))
+    return f'{len(matches)} settled replies have matching mod notify content after recording; {path.name}'
 
 
 def popups_check(lane):
@@ -569,25 +649,36 @@ def attribute_changes(before, after, markers):
     Only changed files are scanned for markers; matches retain the reason alone.
     """
     always = [hc_lane.REAL_HOME / name for name in
-              ('.config/herdr-app', '.local/state/herdr-core', '.config/herdr-core', '.local/bin')]
+              ('.config/herdr-app', '.local/state/herdr-core', '.config/herdr-core', '.local/bin',
+               '.local/state/herdr/plugins/namedrop/runtime', '.config/herdr/plugins.json',
+               '.local/state/herdr/plugins.json', '.claude/settings.json', '.codex/config.toml',
+               '.config/agent-accounts/codex-personal/config.toml')]
     always += [path for path in hc_lane.protected_paths() if path.name == 'default.sock'
                or path.name.startswith('default.holder.')]
     if os.environ.get('HC_SESSION', 'default') == 'default':
         always += [Path(os.environ[key]) for key in ('HC_SOCKET', 'HC_TERMINAL_SOCKET')
                    if os.environ.get(key, '').startswith('/')]
-    violations, other = [], []
+    violations, other, notes = [], [], []
+    auth = hc_lane.REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
     needles = [value.encode() for value in markers]
     for name in sorted(set(before) | set(after)):
         if before.get(name) == after.get(name):
             continue
         path = Path(name)
         reason = None
+        previous, current = before.get(name) or {}, after.get(name) or {}
+        if path == auth:
+            other.append(name)
+            notes.append({'path': name, 'note': 'Codex may refresh tokens through the scratch auth symlink; hash only, informational'})
+            continue
         if any(path == base or path.is_relative_to(base) for base in always):
             reason = 'protected path changed'
+        elif previous and (not current or current.get('mode') != previous.get('mode')
+                           or current.get('size', 0) < previous.get('size', 0)):
+            reason = 'protected snapshot path deleted, truncated or mode changed'
         elif any(marker in name for marker in markers):
             reason = 'lane marker in path'
         else:
-            previous, current = before.get(name) or {}, after.get(name) or {}
             projects = set(current.get('projects', [])) - set(previous.get('projects', []))
             if any(marker in project for project in projects for marker in markers):
                 reason = 'new personal Claude trust entry for lane'
@@ -613,7 +704,7 @@ def attribute_changes(before, after, markers):
             violations.append({'path': name, 'reason': reason})
         else:
             other.append(name)
-    return {'attributable': violations, 'other_changed': other, 'other_changed_count': len(other)}
+    return {'attributable': violations, 'other_changed': other, 'other_changed_count': len(other), 'notes': notes}
 
 
 def safety_check(lane):
@@ -633,7 +724,30 @@ def safety_check(lane):
     return f'0 attributable/protected writes; {other} other changed paths (information); Claude launcher unchanged under ~/.local/share/claude/'
 
 
+@contextlib.contextmanager
+def driver_signals():
+    previous = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+
+    def interrupted(number, _frame):
+        for sig in previous:
+            signal.signal(sig, signal.SIG_IGN)
+        raise KeyboardInterrupt('driver received ' + signal.Signals(number).name)
+
+    try:
+        for number in previous:
+            signal.signal(number, interrupted)
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
 def run(link, profile, fresh=False, yes=False):
+    with driver_signals():
+        return _run(link, profile, fresh, yes)
+
+
+def _run(link, profile, fresh=False, yes=False):
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     reports = testbed.testbed_home() / 'reports'
     reports.mkdir(parents=True, exist_ok=True)
@@ -721,6 +835,11 @@ def run(link, profile, fresh=False, yes=False):
 
 
 def main(args):
+    with driver_signals():
+        _main(args)
+
+
+def _main(args):
     profile = args.profile or 'hc-' + (Path(args.link).resolve().name if args.link else 'live')
     require(profile.startswith('hc-'), 'hc requires an hc- profile')
     if args.action == 'down':
