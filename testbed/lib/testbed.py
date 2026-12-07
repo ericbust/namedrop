@@ -525,11 +525,11 @@ class Profile:
         wrapper.chmod(0o700)
         return str(wrapper)
 
-    def check_claude_account(self, auth):
+    def check_claude_account(self, auth, *, env=None):
         """Asks the profile's Claude Code which account it signs in to, before any prompt, and
         records the report's account line. Refuses an organization --claude-org does not name."""
         try:
-            result = subprocess.run(env_command(self.env, ["claude", "auth", "status", "--json"]),
+            result = subprocess.run(env_command(self.env if env is None else env, ["claude", "auth", "status", "--json"]),
                                     cwd=str(self.dir), text=True, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             fail("claude auth status did not answer in 60 seconds in profile " + self.name)
@@ -600,6 +600,9 @@ class Profile:
                     label, self.name, login))
 
     def running(self):
+        if self.state.get("purpose") == "hc":
+            import hc_lane
+            return hc_lane.Lane(self).socket.is_socket()
         return self.socket.exists() and self.herdr("workspace", "list", check=False) is not None
 
     def start_server(self):
@@ -637,6 +640,12 @@ class Profile:
         fail("profile server did not become ready\n" + log.read_text())
 
     def stop_server(self):
+        if self.state.get("purpose") == "hc":
+            import hc_lane
+            lane = hc_lane.Lane(self)
+            with lane.locked():
+                lane.stop()
+            return
         if self.socket.exists():
             self.run(["herdr", "server", "stop"], capture=False)
             deadline = time.monotonic() + 10
@@ -1008,6 +1017,16 @@ class Profile:
         self.doctor()
 
     def destroy(self):
+        if self.state.get("purpose") == "hc":
+            import hc_lane
+            lane = hc_lane.Lane(self)
+            with lane.locked():
+                lane.stop()
+                self.owned()
+                if lane.root.exists():
+                    shutil.rmtree(lane.root)
+                shutil.rmtree(str(self.dir))
+            return
         self.stop_server()
         self.owned()
         shutil.rmtree(str(self.dir))
@@ -1244,6 +1263,11 @@ def cmd_rex_remote(args):
     rex_remote.main(args)
 
 
+def cmd_hc(args):
+    import hc_live
+    hc_live.main(args)
+
+
 def cmd_status(args):
     profile = chosen_profile(args.profile)
     profile.owned()
@@ -1453,6 +1477,12 @@ def main():
                           "and the server")
     add_source_options(rex)
     rex.add_argument("--agents", help="comma-separated agents (default: claude,codex)")
+    hc = command("hc", cmd_hc, "test the Herdr app with a scratch core and real personal-account agents",
+                 profile="profile name starting with hc- (default: hc- and the checkout name)")
+    hc.add_argument("action", choices=("up", "down", "test"))
+    hc.add_argument("--link", help="checkout to build, including uncommitted edits")
+    hc.add_argument("--fresh", action="store_true", help="stop and replace this hc profile first")
+    hc.add_argument("--yes", action="store_true", help="confirm replacing the scratch profile")
     remote = command("rex-remote", cmd_rex_remote,
                      "run the remote-host lab: scratch Rex A here, Linux Rex B in Docker over ssh",
                      profile=None)

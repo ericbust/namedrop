@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Exercise every Namedrop popup on a dedicated hc_live scratch lane.
+
+Importing this module starts nothing. run(lane) retains screens and a JSON report
+under lane.root/popups, including failed cases, then raises if any case failed.
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+REPO = Path(__file__).resolve().parents[1]
+# enum variant, action, text belonging to the first real screen (not an error card).
+SCREENS = (
+    ('Name', 'name', ('Name this pane', 'mention name')),
+    ('Manage', 'manage', ('Namedrop', 'Names', 'esc close')),
+    ('Doctor', 'doctor', ('Doctor', 'agents', 'r refresh')),
+    ('Status', 'status', ('facts ', 'elsewhere in', 'esc close')),
+    ('Tour', 'tour', ('Welcome to Namedrop', '1 / 4', 'esc close')),
+)
+
+
+def assert_exhaustive(repo=REPO):
+    """Fail when the Rust enum or adapter gains a screen absent from this test."""
+    effect = (repo / 'src/mux/effect.rs').read_text()
+    match = re.search(r'pub enum PopupScreen\s*\{([^}]+)\}', effect)
+    if match is None:
+        raise AssertionError('cannot locate PopupScreen enum')
+    variants = set(re.findall(r'^\s*(\w+)\s*,', match.group(1), re.M))
+    actions = (repo / 'src/mux/hc/act.rs').read_text()
+    mappings = dict(re.findall(r'PopupScreen::(\w+)\s*=>\s*"([^"]+)"', actions))
+    expected = {variant: action for variant, action, _ in SCREENS}
+    if variants != set(expected) or mappings != expected:
+        raise AssertionError({'enum': sorted(variants), 'adapter': mappings, 'tested': expected})
+    popup = actions.split('fn popup_with(', 1)[1].split('fn new_pane(', 1)[0]
+    if '"rm":true' not in re.sub(r'\s+', '', popup):
+        raise AssertionError('popup adapter no longer requests rm:true')
+    return expected
+
+
+def wait_for(fetch, accepts, description, timeout=25):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = fetch()
+            if accepts(last):
+                return last
+        except (OSError, RuntimeError, AssertionError, ValueError) as error:
+            last = repr(error)
+        time.sleep(.1)
+    raise AssertionError(f'{description}: {last!r}')
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def run(lane):
+    """Use rpc.ok, app, app_status, namedrop, root and state from hc_live.Lane.
+
+    Returns the persisted report on success; raises AssertionError after all
+    feasible cases on failure. Cleanup failures remain separate case evidence.
+    """
+    output = Path(lane.root) / 'popups'
+    output.mkdir(parents=True, exist_ok=True)
+    report = {'endpoint': lane.endpoint, 'binary': str(lane.binary), 'cases': []}
+
+    def save():
+        (output / 'evidence.json').write_text(json.dumps(report, indent=2) + '\n')
+
+    def terminals():
+        return lane.rpc.ok('terminal.list', {'all': True})['terminals']
+
+    def retire(popup, evidence):
+        wait_for(terminals, lambda rows: all(t['address'] != popup['address'] for t in rows),
+                 'rm:true removes popup record')
+        evidence['record_removed'] = True
+        wait_for(lambda: alive(popup['pid']), lambda value: not value, 'popup process ends')
+        evidence['pid_alive'] = False
+
+    try:
+        report['coverage'] = assert_exhaustive(lane.link)
+        lane.app('mod.open', name='namedrop')
+        wait_for(lambda: lane.app('namedrop.ping'), lambda reply: reply.get('ok'), 'Namedrop mod ready')
+        target = lane.state['terminals']['claude']
+        for variant, action, needles in SCREENS:
+            case = {'screen': variant, 'action': action, 'target': target, 'passed': False}
+            report['cases'].append(case)
+            popup = None
+            before = {t['address'] for t in terminals()}
+            baseline = lane.app_status()['overlays'].count('layout')
+            try:
+                result = lane.namedrop('hc', 'action', action, '--terminal', target)
+                case['command'] = {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
+                if result.returncode:
+                    raise AssertionError(f'{action} exited {result.returncode}: {result.stderr or result.stdout}')
+                def candidates():
+                    return [t for t in terminals() if t['address'] not in before
+                            and t.get('labels', {}).get('namedrop.popup') == 'true']
+                opened = wait_for(candidates, bool, action + ' creates popup terminal')
+                if len(opened) != 1:
+                    raise AssertionError({'unexpected_popup_count': opened})
+                popup = opened[0]
+                case['terminal'] = popup
+                if popup.get('parent') is not None:
+                    raise AssertionError({'popup_has_parent': popup})
+                if popup.get('argv', [])[-3:] != ['ui', 'run', action]:
+                    raise AssertionError({'unexpected_popup_argv': popup})
+                case['overlay'] = wait_for(lane.app_status,
+                    lambda status: status['overlays'].count('layout') > baseline, action + ' opens overlay')
+                def screen():
+                    text = lane.rpc.ok('terminal.read', {'terminal': popup['address']})['text']
+                    (output / (action + '.txt')).write_text(text)
+                    return text
+                text = wait_for(screen, lambda text: all(needle in text for needle in needles),
+                                action + ' renders its first screen')
+                if any(refusal in text for refusal in ('any key close', 'Press any key to close', 'Namedrop: ')):
+                    raise AssertionError('popup rendered refusal/error card: ' + text)
+                case['screen_file'] = action + '.txt'
+                case['no_parent'] = True
+                case['popup_label'] = True
+                case['rm_requested'] = True
+                if not alive(popup['pid']):
+                    raise AssertionError('popup process already exited before close')
+                lane.app('overlay.close', id='terminal-peek')
+                retire(popup, case)
+                wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
+                         action + ' overlay closes')
+                case['passed'] = True
+            except Exception as error:
+                case['error'] = f'{type(error).__name__}: {error}'
+            finally:
+                # An action may create a terminal and then fail before returning it.
+                # Only close/kill newly created, explicitly labelled popup helpers.
+                try:
+                    pending = [t for t in terminals() if t['address'] not in before
+                               and t.get('labels', {}).get('namedrop.popup') == 'true']
+                    if pending:
+                        lane.app('overlay.close', id='terminal-peek')
+                    for orphan in pending:
+                        cleanup = {'terminal': orphan['address']}
+                        case.setdefault('cleanup', []).append(cleanup)
+                        try:
+                            retire(orphan, cleanup)
+                        except Exception as error:
+                            cleanup['error'] = f'{type(error).__name__}: {error}'
+                            case['passed'] = False
+                            lane.rpc.ok('terminal.kill', {'terminal': orphan['address']})
+                except Exception as error:
+                    case['cleanup_error'] = f'{type(error).__name__}: {error}'
+                    case['passed'] = False
+                save()
+    except Exception as error:
+        report['error'] = f'{type(error).__name__}: {error}'
+    finally:
+        save()
+    failed = [case['action'] for case in report['cases'] if not case['passed']]
+    if report.get('error') or failed:
+        raise AssertionError(f'popup checks failed: {failed or report["error"]}; evidence: {output}')
+    print(f'PASS {len(SCREENS)} hc popup screens; evidence: {output}')
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--link', type=Path, default=REPO, help='Namedrop checkout to build/run')
+    parser.add_argument('--profile', default='hc-popups')
+    parser.add_argument('--fresh', action='store_true')
+    parser.add_argument('--yes', action='store_true')
+    args = parser.parse_args(argv)
+    # Lazy loading avoids setup and live calls when a test runner imports us.
+    path = REPO / 'testbed/lib/hc_live.py'
+    spec = importlib.util.spec_from_file_location('hc_live', path)
+    hc_live = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = hc_live
+    spec.loader.exec_module(hc_live)
+    lane = hc_live.up(link=args.link, profile=args.profile, fresh=args.fresh, yes=args.yes)
+    try:
+        run(lane)
+    finally:
+        try:
+            hc_live.down(lane)
+        except Exception as error:
+            evidence = Path(lane.root) / 'popups/evidence.json'
+            report = json.loads(evidence.read_text()) if evidence.exists() else {}
+            report['lane_cleanup_error'] = f'{type(error).__name__}: {error}'
+            evidence.parent.mkdir(parents=True, exist_ok=True)
+            evidence.write_text(json.dumps(report, indent=2) + '\n')
+            raise
+
+
+if __name__ == '__main__':
+    main()

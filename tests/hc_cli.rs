@@ -115,14 +115,17 @@ fn hc_identity_shares_one_deadline_between_both_reads() {
                     Err(error) => panic!("{error}"),
                 }
             };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
             let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
+            let read = stream
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(2))))
+                .and_then(|()| stream.try_clone())
+                .and_then(|stream| BufReader::new(stream).read_line(&mut line));
+            match read {
+                Ok(_) => {}
+                Err(_) if method == "terminal.get" => break 'reads,
+                Err(error) => panic!("{error}"),
+            }
             if !line.ends_with('\n') {
                 assert_eq!(method, "terminal.get", "{line:?}");
                 break;
