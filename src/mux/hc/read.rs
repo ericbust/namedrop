@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 struct Reader<'a> {
     mux: &'a HcMux,
@@ -11,7 +12,7 @@ struct Reader<'a> {
     parent: Option<&'a Reader<'a>>,
 }
 impl Reader<'_> {
-    fn call(&self, method: &str, params: Value) -> Result<Value, MuxError> {
+    fn limits(&self) -> Result<(Budget, Option<&AtomicBool>), MuxError> {
         let mut budget = Budget::ADAPTER_DEFAULT;
         let mut cancelled = None;
         let mut layer = Some(self);
@@ -23,6 +24,10 @@ impl Reader<'_> {
             }
             layer = reader.parent;
         }
+        Ok((budget, cancelled))
+    }
+    fn call(&self, method: &str, params: Value) -> Result<Value, MuxError> {
+        let (budget, cancelled) = self.limits()?;
         self.mux.socket.call(method, params, budget, cancelled)
     }
     fn terminal(&self, pane: &PaneId) -> Result<wire::Terminal, MuxError> {
@@ -262,16 +267,24 @@ impl MuxRead for Reader<'_> {
     }
     fn screen(&self, pane: &PaneId, request: ScreenRequest) -> Result<Screen, MuxError> {
         wire::local_terminal(pane.as_str())?;
-        let reply: wire::ReadResult = wire::decode(self.call(
-            "terminal.read",
-            json!({"terminal":pane.as_str(),"lines":request.lines}),
-        )?)?;
-        let mut text = crate::mux::rex::wire::port_ansi(&reply.text).map_err(MuxError::Protocol)?;
-        if request.style == Style::Plain {
-            text = plain(&text);
-        }
+        let text = match request.style {
+            // Plain reads omit the faint style that separates a placeholder from a draft.
+            Style::Ansi => {
+                let (budget, cancelled) = self.limits()?;
+                self.mux
+                    .socket
+                    .observe_screen(pane.as_str(), budget, cancelled)?
+            }
+            Style::Plain => {
+                let reply: wire::ReadResult = wire::decode(self.call(
+                    "terminal.read",
+                    json!({"terminal":pane.as_str(),"lines":request.lines}),
+                )?)?;
+                plain(&crate::mux::rex::wire::port_ansi(&reply.text).map_err(MuxError::Protocol)?)
+            }
+        };
         let lines: Vec<_> = text.split('\n').collect();
-        text = lines[lines.len().saturating_sub(request.lines)..].join("\n");
+        let text = lines[lines.len().saturating_sub(request.lines)..].join("\n");
         Ok(Screen { text })
     }
     fn process(&self, pane: &PaneId) -> Result<PaneProcess, MuxError> {

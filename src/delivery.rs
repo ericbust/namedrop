@@ -1911,3 +1911,22 @@ mod observation_tests {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) fn prompt_cells_for_test(screen: &str) -> Vec<Vec<(char, bool, bool)>> {
+    let mut rows: Vec<Vec<_>> = cells(screen)
+        .into_iter()
+        .map(|mut row| {
+            while row.last().is_some_and(|cell| cell.character == ' ') {
+                row.pop();
+            }
+            row.into_iter()
+                .map(|cell| (cell.character, cell.faint, cell.cursor))
+                .collect()
+        })
+        .collect();
+    while rows.last().is_some_and(Vec::is_empty) {
+        rows.pop();
+    }
+    rows
+}

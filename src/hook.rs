@@ -150,6 +150,22 @@ where
             session,
             pane: runtime.current_pane_id,
         });
+    let assistance = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => None,
+        crate::mux::MuxKind::Hc => runtime
+            .current_pane_id
+            .zip(input.session_id.as_deref())
+            .and_then(|(pane, session)| {
+                crate::hc_assistance::take(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                    pane,
+                    session,
+                    &input.prompt,
+                    runtime.clock.now_unix_ms(),
+                )
+            }),
+    };
     let carried = carried_delivery(&input.prompt);
     let delivery = carried.as_ref().and_then(|carried| {
         crate::integration::authenticate_delivery_prompt(
@@ -194,6 +210,21 @@ where
         }
     };
     let Some(outcome) = outcome else {
+        if let Some(prompt) = assistance {
+            let guidance = if held.is_empty() {
+                prompt.clone()
+            } else {
+                format!("{held}\n\n{prompt}")
+            };
+            let guidance = if context_size(&guidance) > CONTEXT_BUDGET - 1024 {
+                format!(
+                    "Namedrop deliveries from earlier turns remain open. Run namedrop delivery inbox for the bound commands to settle them.\n\n{prompt}"
+                )
+            } else {
+                guidance
+            };
+            return Some(under_roster(&guidance, reader, runtime));
+        }
         if !held.is_empty() {
             return Some(under_roster(&held, reader, runtime));
         }

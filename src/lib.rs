@@ -19,6 +19,7 @@ mod domain;
 pub mod final_reply;
 mod groups;
 mod handoff;
+mod hc_assistance;
 pub mod hc_ui;
 mod health;
 mod hook;

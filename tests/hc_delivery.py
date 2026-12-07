@@ -37,9 +37,10 @@ if event == "SessionStart":
     os.dup2(source, 0)
     os.close(source)
     os.execve(binary, [binary, "hook", "session-start", "--state-directory", str(root / "binding-state")], env)
-elif event == "Stop" or data.get("prompt", "").startswith(("Namedrop message ", ": Namedrop message ")):
+elif event == "Stop" or data.get("prompt", "").startswith(("Namedrop message ", ": Namedrop message ", ": Namedrop Doctor request ")):
     env.update(json.loads((root / "hook-env.json").read_text()))
-    env["ND_HC_LIVE_MODE"] = "stop" if event == "Stop" else "hook"
+    env["ND_HC_LIVE_MODE"] = ("stop" if event == "Stop" else "doctor-hook"
+                               if data.get("prompt", "").startswith(": Namedrop Doctor request ") else "hook")
 else:
     print("{}")
     sys.exit(0)
@@ -232,10 +233,14 @@ def main():
                                 ND_HC_LIVE_PROMPT=str(root / "registration.prompt"))
         registration = subprocess.run([helper, "--ignored", "--exact", "live_note", "--nocapture"],
                                       env=registration_env, cwd=REPO, capture_output=True, text=True, timeout=60)
-        recorder.note("done registration declined", rc=registration.returncode,
+        recorder.note("done custom role automatic registration", rc=registration.returncode,
                       stdout=registration.stdout, stderr=registration.stderr)
         assert registration.returncode == 0, registration.stdout + registration.stderr
-        assert 'ND_HC_INPUT_OUTCOME Declined(OnEvent' in registration.stdout, registration.stdout
+        assert 'ND_HC_INPUT_OUTCOME' not in registration.stdout, registration.stdout
+        report = next(json.loads(line[len("ND_HC_REGISTRATION "):]) for line in registration.stdout.splitlines()
+                      if line.startswith("ND_HC_REGISTRATION "))
+        assert report["registration_rows"] == 1 and report["repeated_passes"] == 3, report
+        assert report["transitions"][-1] == "registered", report
         assert not (root / "registration.prompt").exists()
         print(registration.stdout, end="", flush=True)
         done_marker = "HC_DELIVERY_DONE_ONCE"
@@ -276,12 +281,49 @@ def main():
         print("done inert note once, trusted body from real hook/inbox, exact real reply, delivery settled", flush=True)
         doctor_env = dict(base_env)
         doctor_env.update(json.loads((root / "hook-env.json").read_text()))
-        doctor_env["ND_HC_LIVE_MODE"] = "doctor"
+        doctor_prompt_path = root / "doctor.prompt"
+        doctor_env.update(ND_HC_LIVE_MODE="doctor", ND_HC_LIVE_PROMPT=str(doctor_prompt_path))
+        doctor_hook_env = {key: value for key, value in doctor_env.items() if key.startswith("ND_HC_")}
+        doctor_hook_env["ND_HC_LIVE_MODE"] = "doctor-hook"
+        (root / "hook-env.json").write_text(json.dumps(doctor_hook_env))
         doctor = subprocess.run([helper, "--ignored", "--exact", "live_note", "--nocapture"],
                                 env=doctor_env, cwd=REPO, capture_output=True, text=True, timeout=60)
-        recorder.note("done Doctor declined", rc=doctor.returncode, stdout=doctor.stdout, stderr=doctor.stderr)
+        recorder.note("done Doctor accepted", command=[helper, "--ignored", "--exact", "live_note", "--nocapture"],
+                      rc=doctor.returncode, stdout=doctor.stdout, stderr=doctor.stderr)
         assert doctor.returncode == 0, doctor.stdout + doctor.stderr
-        print(doctor.stdout, end="", flush=True)
+        assert doctor.stdout.count("ND_HC_INPUT_OUTCOME Delivered") == 1, doctor.stdout
+        doctor_prompt = doctor_prompt_path.read_text()
+        assert doctor_prompt.startswith("Namedrop Doctor assistance request for this exact pane"), doctor_prompt
+        doctor_note = (f": Namedrop Doctor request {hashlib.sha256(doctor_prompt.encode()).hexdigest()} waiting. "
+                       "Read Namedrop hook context. If absent, run namedrop doctor.")
+        doctor_records = p.wait_for(hook_records, lambda records: any(
+            item["input"].get("prompt") == doctor_note for item in records), 90)
+        doctor_hooks = [item for item in doctor_records if item["input"].get("prompt") == doctor_note]
+        assert len(doctor_hooks) == 1, doctor_hooks
+        doctor_context = doctor_hooks[0]["output"].get("hookSpecificOutput", {}).get("additionalContext", "")
+        assert doctor_prompt in doctor_context, doctor_hooks
+        (root / "doctor.context").write_text(doctor_context)
+        (root / "doctor.note").write_text(doctor_note)
+        replay_env = dict(doctor_env, ND_HC_LIVE_MODE="doctor-replay")
+        doctor_replay = subprocess.run([helper, "--ignored", "--exact", "live_note", "--nocapture"],
+                                      input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": session,
+                                                        "prompt": doctor_note}),
+                                      env=replay_env, cwd=REPO, capture_output=True, text=True, timeout=60)
+        recorder.note("Doctor hook consumed replay", command=[helper, "--ignored", "--exact", "live_note", "--nocapture"],
+                      rc=doctor_replay.returncode, stdout=doctor_replay.stdout, stderr=doctor_replay.stderr)
+        assert doctor_replay.returncode == 0, doctor_replay.stdout + doctor_replay.stderr
+        replay_output = next(json.loads(line[len("ND_HC_HOOK_RESULT "):]) for line in doctor_replay.stdout.splitlines()
+                             if line.startswith("ND_HC_HOOK_RESULT "))
+        replay_context = replay_output.get("hookSpecificOutput", {}).get("additionalContext", "")
+        assert doctor_prompt not in replay_context and "Namedrop Doctor assistance request" not in replay_context, replay_output
+        doctor_terminal = p.wait_for(lambda: poll.ok("terminal.get", {"terminal": address}),
+                   lambda item: (item.get("status") or {}).get("state") in ("done", "blocked"), 120)
+        if (doctor_terminal.get("status") or {}).get("state") == "blocked":
+            recorder.note("Doctor reached a repair permission, decline in scratch test", terminal=doctor_terminal)
+            rpc.ok("terminal.keys", {"terminal": address, "keys": ["esc"]})
+            p.wait_for(lambda: poll.ok("terminal.get", {"terminal": address}),
+                       lambda item: (item.get("status") or {}).get("state") in ("idle", "done"), 60)
+        print("done Doctor accepted, full assistance context from real hook once, replay consumed", flush=True)
         terminal = rpc.ok("terminal.get", {"terminal": address})
         rpc.ok("terminal.send", {"terminal": address, "text": "/exit"})
         p.wait_for(lambda: poll.ok("terminal.get", {"terminal": address}), lambda t: t.get("state") == "live" and t.get("status") is None and (t.get("foreground") or {}).get("pid") != (terminal.get("foreground") or {}).get("pid"), 60)
