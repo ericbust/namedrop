@@ -1840,7 +1840,8 @@
         [242, "Herdr app's core meets the version floor."],
         [242, "Herdr app's core needs an update."],
         [252, "Open the intended Herdr app session and run namedrop doctor again."],
-        [340, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."],
+        [372, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."],
+        [365, "Some Herdr app keys use retired Namedrop actions."],
         [141, "Herdr app is running without Namedrop launcher errors."],
         [143, "Herdr app's Namedrop launchers have errors."],
         [145, "Herdr app's status could not be checked."],
@@ -1975,18 +1976,18 @@
       "file": "src/mux/hc/read.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [23, "Herdr app RPC cancelled"],
-        [40, "Herdr app terminal is no longer live"],
-        [47, "herdr-app"],
-        [55, "herdr.space"],
-        [70, "herdr.space"],
-        [92, "herdr.space"],
-        [236, "herdr.space"],
-        [106, "Herdr app space {} is no longer live"],
-        [118, "Expected exactly one Herdr app space for this checkout"],
-        [237, "Herdr app terminal has no space"],
-        [238, "herdr.tab"],
-        [356, "herdr.tab"]
+        [24, "Herdr app RPC cancelled"],
+        [41, "Herdr app terminal is no longer live"],
+        [48, "herdr-app"],
+        [56, "herdr.space"],
+        [71, "herdr.space"],
+        [93, "herdr.space"],
+        [227, "herdr.space"],
+        [107, "Herdr app space {} is no longer live"],
+        [119, "Expected exactly one Herdr app space for this checkout"],
+        [228, "Herdr app terminal has no space"],
+        [229, "herdr.tab"],
+        [347, "herdr.tab"]
       ]
     },
     {
@@ -2091,8 +2092,8 @@
       "file": "src/health/hc.rs",
       "reason": "Doctor checks effective app keys, including preserved personal actions; only hc diagnostics use these messages.",
       "literals": [
-        [335, "Herdr app keys retain their effective bindings."],
-        [337, "Some Herdr app keys are unmapped."]
+        [367, "Herdr app keys retain their effective bindings."],
+        [369, "Some Herdr app keys are unmapped."]
       ]
     },
     {
@@ -2329,8 +2330,12 @@
       "file": "src/mux/hc/popups.rs",
       "reason": "Herdr app adapter or launcher-only paths and diagnostics. Herdr and Rex retain their existing behavior.",
       "literals": [
-        [33, "herdr-app.sock"],
-        [109, "Herdr app returned no view result"]
+        [27, "No HOME for the Herdr app install record"],
+        [69, "Herdr app popup {address} view check failed: {error}"],
+        [88, "Invalid recorded Herdr app mod path"],
+        [92, "Invalid recorded Herdr app home"],
+        [93, "herdr-app.sock"],
+        [133, "Herdr app returned no view result"]
       ]
     }
   ],
