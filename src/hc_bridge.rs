@@ -247,7 +247,7 @@ fn wait_deadline(
     pending: Option<Instant>,
     last_received: Instant,
     popup_due: Instant,
-    popups: &[String],
+    popups: &[crate::mux::hc::popups::Popup],
 ) -> Instant {
     let deadline = pending
         .unwrap_or(last_received + HEARTBEAT_TIMEOUT)
@@ -301,7 +301,8 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
     let mut opened = Instant::now();
     let mut update_due = Instant::now();
     let mut popup_due = Instant::now();
-    let mut popups = crate::mux::hc::popups::Janitor::default();
+    let popups =
+        crate::mux::hc::popups::Worker::start(socket.clone()).map_err(|e| e.to_string())?;
     let mut last_received = Instant::now();
     while !STOP.load(Ordering::Relaxed)
         && lock.held()
@@ -366,8 +367,8 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
             flush(state, endpoint, &mut pending, &lock, &workers);
         }
         let popup_terminals = stream.popups();
-        if connected && !popup_terminals.is_empty() && popup_due <= Instant::now() {
-            popups.sweep(&socket, popup_terminals);
+        if connected && popup_due <= Instant::now() {
+            popups.submit(popup_terminals);
             popup_due = Instant::now() + crate::mux::hc::popups::INTERVAL;
         }
         if update_due <= Instant::now() {
@@ -394,7 +395,12 @@ mod tests {
     fn popup_polling_stops_when_no_popups_are_tracked() {
         let now = Instant::now();
         let popup_due = now + crate::mux::hc::popups::INTERVAL;
-        let popup = vec!["t7".to_owned()];
+        let terminal = serde_json::from_value(serde_json::json!({
+            "address":"t7", "state":"live", "cwd":"/tmp", "created_ms":0, "rows":24, "labels":{"namedrop.popup":"true",
+                "namedrop.popup_socket":"/tmp/nd-fake-app/herdr-app.sock"}
+        }))
+        .unwrap();
+        let popup = vec![crate::mux::hc::popups::Popup::from_terminal(&terminal).unwrap()];
         assert_eq!(wait_deadline(None, now, popup_due, &popup), popup_due);
         assert_eq!(
             wait_deadline(None, now, popup_due, &[]),

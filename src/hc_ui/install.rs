@@ -402,9 +402,7 @@ fn install_files_inner(
             crate::install::replace_if_changed(&lease, &module.join(name), &text, Some(0o600))?;
         }
     }
-    if same_app && recorded.is_some_and(|path| path.ends_with("mods/namedrop")) {
-        remove_owned_mod(recorded.unwrap(), &["main.js","mod.json","model.js","keys.json","config.json"])?;
-    }
+    remove_owned_mod(&app.join("mods/namedrop"), &["main.js","mod.json","model.js","keys.json","config.json"])?;
     let shell = crate::install::install_shell_command(&lease, home, launcher, state)?;
     crate::install::codex_sandbox::activate(
         &lease,
@@ -499,9 +497,15 @@ fn remove_app_files(
             }
             remove_owned_mod(path, &["main.js", "mod.json", "config.json"])?;
         }
-    } else {
+    }
+    for path in std::iter::once(app.join("mods/namedrop")).chain(
+        record["modules"]
+            .as_array()
+            .is_none()
+            .then(|| module.to_path_buf()),
+    ) {
         remove_owned_mod(
-            module,
+            &path,
             &[
                 "main.js",
                 "mod.json",
@@ -857,6 +861,100 @@ mod tests {
             );
             assert!(record_path(&home).is_file());
             fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn interrupted_legacy_upgrade_retries_or_removes_without_stranding_panel() {
+        for recorded_new in [true, false] {
+            for failure in ["record", "keys", "modules", "legacy"] {
+                for retry in [true, false] {
+                    let root = std::env::temp_dir().join(format!(
+                        "nd-hc-legacy-retry-{}-{failure}-{retry}-{recorded_new}",
+                        std::process::id()
+                    ));
+                    let _ = fs::remove_dir_all(&root);
+                    let home = root.join("home");
+                    let state = root.join("state");
+                    let app = root.join("app");
+                    let legacy = app.join("mods/namedrop");
+                    let source = state.join("runtime/herdr-app/namedrop");
+                    fs::create_dir_all(&source).unwrap();
+                    fs::create_dir_all(&legacy).unwrap();
+                    fs::write(source.join("main.js"), "main").unwrap();
+                    fs::write(source.join("mod.json"), "{}").unwrap();
+                    fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
+                    let launcher = state.join("runtime/namedrop");
+                    crate::executable::write_executable(&launcher, "#!/bin/sh\n");
+                    for name in [
+                        "main.js",
+                        "mod.json",
+                        "model.js",
+                        "keys.json",
+                        "config.json",
+                        "personal.txt",
+                    ] {
+                        fs::write(legacy.join(name), name).unwrap();
+                    }
+                    let record = if recorded_new {
+                        let module = app.join("mods/namedrop-name");
+                        json!({"module":module,"modules":[module],"state":state})
+                    } else {
+                        json!({"module":legacy,"state":state})
+                    };
+                    installed_runtime::retirement::atomic_json(&record_path(&home), &record)
+                        .unwrap();
+                    let blocked = match failure {
+                        "keys" => app.clone(),
+                        "modules" => app.join("mods"),
+                        _ => legacy.clone(),
+                    };
+                    let dirs = InheritedDirectories::default();
+                    if failure != "record" {
+                        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+                        let failed = install_files(&home, &state, &app, &launcher, &source, &dirs);
+                        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+                        assert!(failed.is_err(), "{failure}: {failed:?}");
+                    }
+                    if retry {
+                        install_files(&home, &state, &app, &launcher, &source, &dirs).unwrap();
+                        assert_eq!(
+                            fs::read_to_string(legacy.join("main.js")).ok(),
+                            None,
+                            "failure={failure}, recorded_new={recorded_new}"
+                        );
+                        assert_eq!(
+                            read_json(&record_path(&home)).unwrap()["module"],
+                            json!(app.join("mods/namedrop-name"))
+                        );
+                    }
+                    uninstall(&home, &state, &app, &dirs).unwrap();
+                    let remaining: Vec<_> = [
+                        "main.js",
+                        "mod.json",
+                        "model.js",
+                        "keys.json",
+                        "config.json",
+                    ]
+                    .into_iter()
+                    .filter(|name| legacy.join(name).exists())
+                    .collect();
+                    assert_eq!(
+                        remaining,
+                        Vec::<&str>::new(),
+                        "failure={failure}, retry={retry}"
+                    );
+                    assert_eq!(
+                        fs::read_to_string(legacy.join("personal.txt")).unwrap(),
+                        "personal.txt"
+                    );
+                    for (action, _) in LAUNCHER_ACTIONS {
+                        assert!(!app.join(format!("mods/namedrop-{action}")).exists());
+                    }
+                    assert!(!record_path(&home).exists());
+                    fs::remove_dir_all(root).unwrap();
+                }
+            }
         }
     }
 

@@ -2,7 +2,7 @@ use super::{HcMux, wire};
 use crate::{AgentRuntime, SpaceId, WorktreeId, mux::*};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, btree_map::Entry},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
@@ -78,9 +78,10 @@ impl Reader<'_> {
                 continue;
             }
             let space_id = space.clone();
-            let entry = spaces
-                .entry(space_id.clone())
-                .or_insert_with(|| space_view(&space_id, &document));
+            let entry = match spaces.entry(space_id.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(space_view(&space_id, &document, scope)?),
+            };
             if depth == Depth::Panes || matches!(scope, Scope::PanesOf(_)) {
                 entry
                     .panes
@@ -91,10 +92,9 @@ impl Reader<'_> {
             for doc in docs {
                 if let Some(id) = doc["id"].as_str()
                     && labels.get("herdr.space").is_none_or(|wanted| *wanted == id)
+                    && let Entry::Vacant(entry) = spaces.entry(id.to_owned())
                 {
-                    spaces
-                        .entry(id.to_owned())
-                        .or_insert_with(|| space_view(id, &document));
+                    entry.insert(space_view(id, &document, scope)?);
                 }
             }
         }
@@ -131,56 +131,71 @@ impl Reader<'_> {
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(a),Ok(b)) if a==b)
 }
-fn checkout_root(folder: &Path) -> Option<PathBuf> {
+fn checkout_root(folder: &Path) -> std::io::Result<Option<PathBuf>> {
     // Only the fixed space folder's own marker determines checkout identity.
     if !folder.is_absolute() {
-        return None;
+        return Ok(None);
     }
     let marker = folder.join(".git");
-    let metadata = marker.metadata().ok()?;
+    let metadata = match marker.metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if !metadata.is_dir() {
         if !metadata.is_file() {
-            return None;
+            return Ok(None);
         }
         let mut first = Vec::new();
-        BufReader::new(std::fs::File::open(marker).ok()?)
-            .read_until(b'\n', &mut first)
-            .ok()?;
+        BufReader::new(std::fs::File::open(marker)?).read_until(b'\n', &mut first)?;
         if first
             .strip_prefix(b"gitdir: ")
             .is_none_or(|path| path.trim_ascii().is_empty())
         {
-            return None;
+            return Ok(None);
         }
     }
-    folder.canonicalize().ok()
+    folder.canonicalize().map(Some)
 }
 
-fn space_view(id: &str, document: &Value) -> SpaceView {
+fn space_view(id: &str, document: &Value, scope: Scope<'_>) -> Result<SpaceView, MuxError> {
     let doc = document["spaces"]
         .as_array()
         .and_then(|spaces| spaces.iter().find(|s| s["id"] == id));
     let folder = doc.and_then(|d| d["folder"].as_str());
-    let checkout = folder.map(Path::new).and_then(checkout_root);
-    SpaceView {
+    let identity = folder.map_or(Ok(None), |folder| checkout_root(Path::new(folder)));
+    let (checkout, worktree) = match identity {
+        Ok(Some(folder)) => {
+            let worktree = WorktreeId::new(folder.to_string_lossy());
+            (Some(folder), Some(worktree))
+        }
+        Ok(None) => (None, Some(WorktreeId::new(format!("hc-space:{id}")))),
+        Err(error) => match scope {
+            Scope::Space(_) => {
+                return Err(MuxError::Unavailable(format!(
+                    "Cannot inspect checkout for Herdr app space {id} at {}: {error}",
+                    folder.unwrap_or_default()
+                )));
+            }
+            Scope::All | Scope::CheckoutOf(_) | Scope::PanesOf(_) => (None, None),
+        },
+    };
+    Ok(SpaceView {
         id: SpaceId::new(id),
         label: doc.and_then(|d| d["name"].as_str()).map(str::to_owned),
         number: None,
-        checkout: checkout.as_ref().map(|folder| Checkout {
-            path: folder.clone(),
+        checkout: checkout.map(|folder| Checkout {
+            path: folder,
             label: None,
             branch: None,
             repo_key: None,
             repo_name: None,
         }),
-        worktree: Some(
-            checkout
-                .map(|folder| WorktreeId::new(folder.to_string_lossy()))
-                .unwrap_or_else(|| WorktreeId::new(format!("hc-space:{id}"))),
-        ),
+        worktree,
         panes: vec![],
-    }
+    })
 }
+
 fn project_space(space: &mut SpaceView, scope: Scope<'_>, depth: Depth) {
     match (scope, depth) {
         (Scope::PanesOf(_), _) | (Scope::All, Depth::Panes) => {
@@ -495,7 +510,12 @@ mod tests {
         let home = fixture.0.join("home");
         std::fs::create_dir(&home).unwrap();
         for folder in [&home, &nested] {
-            let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":folder}]}));
+            let view = space_view(
+                "sp1",
+                &json!({"spaces":[{"id":"sp1","folder":folder}]}),
+                Scope::All,
+            )
+            .unwrap();
             assert!(view.checkout.is_none());
             assert_eq!(view.worktree, Some(WorktreeId::new("hc-space:sp1")));
         }
@@ -525,7 +545,12 @@ mod tests {
         );
         assert!(linked.join(".git").is_file());
         for folder in [&repo, &linked] {
-            let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":folder}]}));
+            let view = space_view(
+                "sp1",
+                &json!({"spaces":[{"id":"sp1","folder":folder}]}),
+                Scope::All,
+            )
+            .unwrap();
             let canonical = folder.canonicalize().unwrap();
             assert_eq!(view.checkout.unwrap().path, canonical);
             assert_eq!(
@@ -549,7 +574,12 @@ mod tests {
         for folder in [&repo, &linked] {
             let canonical = folder.canonicalize().unwrap();
             for _ in 0..2 {
-                let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":folder}]}));
+                let view = space_view(
+                    "sp1",
+                    &json!({"spaces":[{"id":"sp1","folder":folder}]}),
+                    Scope::All,
+                )
+                .unwrap();
                 assert_eq!(
                     view.worktree,
                     Some(WorktreeId::new(canonical.to_string_lossy()))
@@ -566,15 +596,25 @@ mod tests {
             "ignored\ngitdir: /repo\n",
         ] {
             std::fs::write(malformed.join(".git"), text).unwrap();
-            let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":malformed}]}));
+            let view = space_view(
+                "sp1",
+                &json!({"spaces":[{"id":"sp1","folder":malformed}]}),
+                Scope::All,
+            )
+            .unwrap();
             assert!(view.checkout.is_none());
             assert_eq!(view.worktree, Some(WorktreeId::new("hc-space:sp1")));
         }
     }
     #[test]
-    fn home_space_activation_uses_a_synthetic_key_but_checkout_state_is_refused() {
+    fn space_activation_refuses_checkout_errors_without_blocking_other_spaces() {
         use std::sync::atomic::Ordering;
-        for (checkout, git_works) in [(false, false), (true, true), (true, false)] {
+        for (checkout, git_works, broken) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, false),
+            (false, false, true),
+        ] {
             let fixture = TestFolder::new("activate");
             let home = fixture.0.join("home");
             std::fs::create_dir(&home).unwrap();
@@ -583,6 +623,13 @@ mod tests {
             } else if checkout {
                 std::fs::create_dir(home.join(".git")).unwrap();
             }
+            if broken {
+                std::os::unix::fs::symlink(".git", home.join(".git")).unwrap();
+            }
+            let healthy = fixture.0.join("healthy");
+            init_git(&healthy);
+            let healthy = healthy.canonicalize().unwrap();
+            let healthy_folder = healthy.clone();
             let state = home.join("state");
             let path = fixture.0.join("core.sock");
             let listener = UnixListener::bind(&path).unwrap();
@@ -610,7 +657,7 @@ mod tests {
                     let result = match request["method"].as_str().unwrap() {
                         "terminal.list" => json!({"terminals":[]}),
                         "doc.get" => {
-                            json!({"value":{"spaces":[{"id":"sp1","name":"Home","folder":folder}]},"version":1})
+                            json!({"value":{"spaces":[{"id":"sp1","name":"Home","folder":folder},{"id":"sp2","name":"Healthy","folder":healthy_folder}]},"version":1})
                         }
                         method => panic!("unexpected request {method}"),
                     };
@@ -643,10 +690,37 @@ mod tests {
                 clock: &crate::SystemClock,
                 ids: &ids,
             };
-            let discovered = crate::discover_worktree_for_workspace(&mux, "sp1").unwrap();
+            let discovered = crate::discover_worktree_for_workspace(&mux, "sp1");
+            let broad = mux.survey(Scope::All, Depth::Spaces).unwrap();
+            assert_eq!(broad.spaces.len(), 2);
+            assert_eq!(broad.spaces[1].checkout.as_ref().unwrap().path, healthy);
+            assert!(
+                mux.survey(Scope::CheckoutOf(&healthy), Depth::Panes)
+                    .is_ok()
+            );
+            assert!(
+                mux.survey(Scope::All, Depth::Panes)
+                    .unwrap()
+                    .spaces
+                    .is_empty()
+            );
             let result = crate::lifecycle::activate_from_naming_screen(&runtime);
             stopped.store(true, Ordering::Relaxed);
             server.join().unwrap();
+            if broken {
+                let error = result.expect_err("checkout inspection failure must refuse activation");
+                assert!(
+                    error.contains("sp1") && error.contains("checkout"),
+                    "{error}"
+                );
+                assert_eq!(discovered.unwrap_err(), error);
+                assert!(error.contains(home.to_str().unwrap()), "{error}");
+                assert!(broad.spaces[0].checkout.is_none());
+                assert!(broad.spaces[0].worktree.is_none());
+                assert!(!state.exists());
+                continue;
+            }
+            let discovered = discovered.unwrap();
             if checkout {
                 let error = result.unwrap_err();
                 assert!(error.contains("trusted Namedrop state"), "{error}");
@@ -678,25 +752,25 @@ mod tests {
         let document = json!({"spaces":[{"id":"sp1","name":"Work","folder":"/work"}]});
         let id = SpaceId::new("sp1");
         for depth in [Depth::Spaces, Depth::Panes] {
-            let mut full = space_view("sp1", &document);
+            let mut full = space_view("sp1", &document, Scope::All).unwrap();
             project_space(&mut full, Scope::Space(&id), depth);
             assert!(full.checkout.is_none());
             match depth {
                 Depth::Spaces => assert!(full.worktree.is_none()),
                 Depth::Panes => assert_eq!(full.worktree, Some(WorktreeId::new("hc-space:sp1"))),
             }
-            let mut partial = space_view("sp1", &document);
+            let mut partial = space_view("sp1", &document, Scope::All).unwrap();
             project_space(&mut partial, Scope::PanesOf(&id), depth);
             assert!(partial.label.is_none());
             assert!(partial.checkout.is_none());
             assert!(partial.worktree.is_none());
         }
-        let mut all = space_view("sp1", &document);
+        let mut all = space_view("sp1", &document, Scope::All).unwrap();
         project_space(&mut all, Scope::All, Depth::Panes);
         assert!(all.label.is_none());
         assert!(all.checkout.is_none());
         assert!(all.worktree.is_none());
-        let absent = space_view("sp1", &Value::Null);
+        let absent = space_view("sp1", &Value::Null, Scope::All).unwrap();
         assert!(absent.checkout.is_none());
         assert_eq!(absent.worktree, Some(WorktreeId::new("hc-space:sp1")));
     }

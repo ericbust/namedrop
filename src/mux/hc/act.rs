@@ -2,7 +2,7 @@ use super::{HcMux, wire};
 use crate::{SpaceId, mux::*};
 use serde_json::{Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
     time::{Duration, Instant},
@@ -10,7 +10,11 @@ use std::{
 
 pub(super) trait Actions {
     fn core(&self, method: &str, params: Value) -> Result<Value, MuxError>;
-    fn app(&self, command: &str, params: Value) -> Result<Value, MuxError>;
+    fn app_home(&self) -> Result<PathBuf, MuxError>;
+    fn app_at(&self, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError>;
+    fn app(&self, command: &str, params: Value) -> Result<Value, MuxError> {
+        self.app_at(&self.app_home()?, command, params)
+    }
 }
 
 impl Actions for HcMux {
@@ -18,17 +22,18 @@ impl Actions for HcMux {
         self.socket
             .call(method, params, Budget::ADAPTER_DEFAULT, None)
     }
-    fn app(&self, command: &str, params: Value) -> Result<Value, MuxError> {
-        app(&self.socket.path, command, params)
+    fn app_home(&self) -> Result<PathBuf, MuxError> {
+        let home = std::env::var_os("HOME")
+            .ok_or_else(|| MuxError::Unavailable("HOME is missing".into()))?;
+        crate::hc_ui::install::app_home_from(Path::new(&home), |name| std::env::var_os(name))
+            .map_err(MuxError::Unavailable)
+    }
+    fn app_at(&self, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
+        app(&self.socket.path, directory, command, params)
     }
 }
 
-fn app(socket: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
-    let home =
-        std::env::var_os("HOME").ok_or_else(|| MuxError::Unavailable("HOME is missing".into()))?;
-    let directory =
-        crate::hc_ui::install::app_home_from(Path::new(&home), |name| std::env::var_os(name))
-            .map_err(MuxError::Unavailable)?;
+fn app(socket: &Path, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
     // The CLI must address an existing window, never launch one on an action.
     std::os::unix::net::UnixStream::connect(directory.join("herdr-app.sock"))
         .map_err(|e| MuxError::Unavailable(e.to_string()))?;
@@ -40,7 +45,7 @@ fn app(socket: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
         let mut process = Command::new(binary);
         process
             .env_clear()
-            .env("HERDR_APP_HOME", &directory)
+            .env("HERDR_APP_HOME", directory)
             .env("HC_SOCKET", socket)
             .env("HC_SESSION", "namedrop");
         for name in [
@@ -215,10 +220,11 @@ fn popup_with(
         Some(SessionClaim::Reported(session)) => session.as_str(),
         _ => "",
     };
+    let directory = actions.app_home()?;
     let terminal = actions.core("terminal.run", json!({
         "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
         "cwd":target.cwd, "no_parent":true, "rm":true,
-        "labels":{"namedrop.popup":"true"}, "size":{"cols":80,"rows":24},
+        "labels":{"namedrop.popup":"true", (super::popups::SOCKET_LABEL):directory.join("herdr-app.sock")}, "size":{"cols":80,"rows":24},
         "env":{"NAMEDROP_TARGET_WORKSPACE":target.space.as_str(), "NAMEDROP_TARGET_PANE":target.id.as_str(),
             "NAMEDROP_TARGET_TERMINAL":target.terminal.as_str(), "NAMEDROP_TARGET_SESSION":session,
             "NAMEDROP_STATE_DIR":popup.state_dir}
@@ -227,7 +233,7 @@ fn popup_with(
         .as_str()
         .ok_or_else(|| MuxError::Protocol("Herdr app returned no popup terminal".into()))?;
     wire::local_terminal(address)?;
-    match actions.app("terminal.peek", json!({"terminal":address})) {
+    match actions.app_at(&directory, "terminal.peek", json!({"terminal":address})) {
         Ok(reply) => Ok(Applied::Opened(reply)),
         Err(error) => {
             let _ = actions.core("terminal.kill", json!({"terminal":address}));
@@ -295,6 +301,7 @@ mod tests {
     struct Fake {
         calls: RefCell<Vec<(String, Value)>>,
         replies: RefCell<VecDeque<Result<Value, MuxError>>>,
+        app_directories: RefCell<Vec<PathBuf>>,
     }
     impl Fake {
         fn request(&self, method: &str, params: Value) -> Result<Value, MuxError> {
@@ -310,7 +317,11 @@ mod tests {
         fn core(&self, method: &str, params: Value) -> Result<Value, MuxError> {
             self.request(method, params)
         }
-        fn app(&self, method: &str, params: Value) -> Result<Value, MuxError> {
+        fn app_home(&self) -> Result<PathBuf, MuxError> {
+            Ok(PathBuf::from("/tmp/nd-fake-app"))
+        }
+        fn app_at(&self, directory: &Path, method: &str, params: Value) -> Result<Value, MuxError> {
+            self.app_directories.borrow_mut().push(directory.to_owned());
             self.request(method, params)
         }
     }
@@ -485,7 +496,10 @@ mod tests {
             let calls = fake.calls.borrow();
             assert_eq!(calls[0].0, "terminal.run");
             assert_eq!(calls[0].1["rm"], true);
-            assert_eq!(calls[0].1["labels"], json!({"namedrop.popup":"true"}));
+            assert_eq!(
+                calls[0].1["labels"]["namedrop.popup_socket"], "/tmp/nd-fake-app/herdr-app.sock",
+                "janitor must address the window used by peek"
+            );
             assert_eq!(calls[0].1["no_parent"], true);
             assert_eq!(calls[0].1["size"], json!({"cols":80,"rows":24}));
             assert!(calls[0].1.get("parent").is_none());
@@ -498,6 +512,10 @@ mod tests {
                 json!({"NAMEDROP_TARGET_WORKSPACE":"sp1","NAMEDROP_TARGET_PANE":"t1","NAMEDROP_TARGET_TERMINAL":"t1","NAMEDROP_TARGET_SESSION":"","NAMEDROP_STATE_DIR":"/tmp/state with spaces"})
             );
             assert_eq!(calls[1], ("terminal.peek".into(), json!({"terminal":"t2"})));
+            assert_eq!(
+                fake.app_directories.borrow().as_slice(),
+                [Path::new("/tmp/nd-fake-app")]
+            );
         }
     }
     #[test]
