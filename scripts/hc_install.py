@@ -49,8 +49,8 @@ def main(root, yes):
     policy = HcInstall(root, state, None)
     if not adopt:
         policy.check_owner()
-        require((root / 'integrations/herdr-app/mods/namedrop/main.js').is_file(), 'The release is missing the Namedrop mod.')
-    print(f'Namedrop Herdr app install (beta)\nState directory: {state}\nLauncher: {state}/runtime/namedrop\nMod: {app}/mods/namedrop\nKeys: {app}/keys.json')
+        require((root / 'integrations/herdr-app/launcher/main.js').is_file(), 'The release is missing the Namedrop mod.')
+    print(f'Namedrop Herdr app install (beta)\nState directory: {state}\nLauncher: {state}/runtime/namedrop\nLaunchers: {app}/mods/namedrop-*\nKeys: {app}/keys.json')
     print('Installs shared Claude Code and Codex hooks. Existing personal key bindings are preserved.')
     if adopt:
         print("Herdr keeps its runtime and updates it. This archive publishes no runtime.")
@@ -80,22 +80,9 @@ def main(root, yes):
         if key['status'] == 'shadowed':
             print(f"Key refused: {key['key']} already runs {key['effective_action']}; {key['action']} was not bound.")
     print(json.dumps(data.get('agent_integration_hook_activation', {}), indent=2))
-    hint = 'Open Namedrop from the command palette and click Dock on the right, or run namedrop hc dock.'
-    try:
-        dock = subprocess.run([str(state / 'runtime/namedrop'), '--json', 'hc', 'dock', '--personal-only'],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        if dock.returncode == 0:
-            result = json.loads(dock.stdout)
-            result = result.get('data', result)
-            if result.get('docked'):
-                print(f"Namedrop is docked in layout {result['layout']}. To undock, run namedrop hc dock --undock.")
-            else:
-                print(result.get('hint', hint))
-        else:
-            print(hint)
-    except (OSError, ValueError, TypeError):
-        print(hint)
-    print('Namedrop is installed for Herdr app. Run Activate Namedrop, then Name this pane. Start fresh agent sessions. See docs/herdr-app.md.')
+    print('In the Herdr app, open the command palette and run Namedrop: Activate, then Namedrop: Name this pane.')
+    print('Keys: Alt+Shift+I name, Alt+Shift+M manage, Alt+Shift+D Doctor, Alt+Shift+S agent status, Alt+Shift+O tour.')
+    print('Start fresh agent sessions. See docs/herdr-app.md.')
     return 0
 
 

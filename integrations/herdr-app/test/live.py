@@ -35,22 +35,32 @@ def main():
     def app(name, args=None):
         return json.loads(command("--app", "do", name, json.dumps(args or {})).stdout)
 
-    mod = ROOT / "app-home/mods/namedrop"
-    mod.mkdir(parents=True, exist_ok=True)
-    for name in ("main.js", "model.js", "mod.json", "keys.json"):
-        shutil.copyfile(REPO / "integrations/herdr-app/mods/namedrop" / name, mod / name)
+    template = REPO / "integrations/herdr-app/launcher"
+    actions = {"activate": "Activate", "name": "Name this pane", "manage": "Manage",
+               "doctor": "Doctor", "status": "Agent status", "tour": "Tour",
+               "channels": "Channels", "pause": "Pause", "resume": "Resume", "deactivate": "Deactivate"}
     stub = ROOT / "bin/namedrop-stub"
     argv_log = ROOT / "argv.jsonl"
-    stub.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\np=Path("/tmp/ndhc-b/argv.jsonl")\nwith p.open("a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nif sys.argv[1:3]==["hc","roster"]: print(json.dumps({"status":"ok","operation":"address.list","data":[]}))\nelif "doctor" in sys.argv: print("stub doctor refusal",file=sys.stderr); sys.exit(65)\n')
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_text('#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\nwith Path("/tmp/ndhc-b/argv.jsonl").open("a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\nif "doctor" in sys.argv: print("stub doctor refusal",file=sys.stderr); sys.exit(65)\n')
     stub.chmod(0o755)
     argv_log.write_text("")
-    (mod / "config.json").write_text(json.dumps({"namedrop": str(stub)}))
+    for action, title in actions.items():
+        mod = ROOT / "app-home/mods" / ("namedrop-" + action)
+        mod.mkdir(parents=True, exist_ok=True)
+        main = (template / "main.js").read_text().replace("__ACTION__", action).replace("__TITLE__", title)
+        (mod / "main.js").write_text(main)
+        manifest = json.loads((template / "mod.json").read_text())
+        manifest["palette"] = [{"title": "Namedrop: " + title, "command": "mod.open", "args": {"name": "namedrop-" + action}}]
+        (mod / "mod.json").write_text(json.dumps(manifest))
+        (mod / "config.json").write_text(json.dumps({"namedrop": str(stub)}))
     core_started = False
     process = None
     rpc = None
     app_log = None
     try:
-        command("--app", "check", str(mod))
+        for action in actions:
+            command("--app", "check", str(ROOT / "app-home/mods" / ("namedrop-" + action)))
         command("server", "start")
         core_started = True
         spec = importlib.util.spec_from_file_location("hc_probe", SPIKE / "probe.py")
@@ -64,64 +74,27 @@ def main():
             if time.monotonic() > deadline:
                 raise RuntimeError("scratch app did not open")
             time.sleep(0.2)
-        keys_path = ROOT / "app-home/keys.json"
-        keys = json.loads(keys_path.read_text())
-        keys.setdefault("global", {}).update(json.loads((mod / "keys.json").read_text())["global"])
-        keys_path.write_text(json.dumps(keys, indent=2))
-        space = app("space.new", {"name": "Namedrop Lane B", "folder": str(ROOT / "work")})
+        space = app("space.new", {"name": "Namedrop launchers", "folder": str(ROOT / "work")})
         target = space["terminal"]
-        terminals_by_status = {}
-        for index, status in enumerate(("working", "blocked", "done", "idle", "empty", "error", "unknown")):
-            terminal = target if index == 0 else app("tab.new", {"space": space["space"], "name": status})["terminal"]
-            terminals_by_status[status] = terminal
-            rpc.ok("terminal.label", {"terminal": terminal, "labels": {"namedrop.name": status, "namedrop.status": status}})
-        layout_path = ROOT / "app-home/layouts/nd-live.json"
-        if not layout_path.exists():
-            app("layout.clone", {"name": "main", "as": "nd-live"})
-        layout = json.loads(layout_path.read_text())
-        if not any(child.get("content", {}).get("mod") == "namedrop" for child in layout["children"]):
-            layout["children"].append({"id": "namedrop", "type": "block", "size": {"px": 240}, "content": {"mod": "namedrop"}})
-            layout_path.write_text(json.dumps(layout, indent=2))
-            time.sleep(1.5)
-        app("layout.switch", {"name": "nd-live"})
         app("overlay.close", {"id": "frame-welcome"})
-        app("pane.focus", {"terminal": target})
-        time.sleep(1)
-        command("--app", "shot", str(OUT / "roster.png"))
-        app("overlay.close", {"id": "toast"})
-        before_notice = json.loads(command("--app", "status").stdout)
-        if "toast" in before_notice.get("overlays", []):
-            raise AssertionError("toast overlay remained before the needs-you transition")
-        rpc.ok("terminal.label", {"terminal": terminals_by_status["idle"], "labels": {"namedrop.status": "blocked"}})
-        time.sleep(1)
-        command("--app", "shot", str(OUT / "needs-you-toast.png"))
-        notice_status = json.loads(command("--app", "status").stdout)
-        (OUT / "needs-you-status.json").write_text(json.dumps(notice_status, indent=2))
-        if notice_status.get("errors"):
-            raise AssertionError(notice_status["errors"])
-        if "toast" not in notice_status.get("overlays", []):
-            raise AssertionError("idle-to-blocked transition did not show a toast overlay")
-        bindings = json.loads((mod / "keys.json").read_text())["global"]
-        for name in bindings.values():
-            app(name)
-        deadline = time.monotonic() + 5
-        while True:
-            logged = [json.loads(line) for line in argv_log.read_text().splitlines()]
-            expected = [["hc", "action", name.split(".")[1], "--terminal", target] for name in bindings.values()]
-            roster_read = any(args[:3] == ["hc", "roster", "--terminal"] for args in logged)
-            if roster_read and all(args in logged for args in expected):
-                break
-            if time.monotonic() > deadline:
-                raise AssertionError(f"missing roster or action argv: {expected!r}, got {logged!r}")
-            time.sleep(0.1)
-        shutil.copyfile(argv_log, OUT / "argv.jsonl")
-        time.sleep(1)
-        command("--app", "shot", str(OUT / "error-toast.png"))
+        for action in actions:
+            app("pane.focus", {"terminal": target})
+            app("mod.open", {"name": "namedrop-" + action})
+            expected = ["hc", "action", action, "--terminal", target]
+            deadline = time.monotonic() + 5
+            while True:
+                logged = [json.loads(line) for line in argv_log.read_text().splitlines()]
+                if expected in logged:
+                    break
+                if time.monotonic() > deadline:
+                    raise AssertionError(f"launcher missing action argv: {expected!r}, got {logged!r}")
+                time.sleep(.1)
         status = json.loads(command("--app", "status").stdout)
         (OUT / "status.json").write_text(json.dumps(status, indent=2))
         if status.get("errors"):
             raise AssertionError(status["errors"])
-        print("App commands reached the stub with the focused terminal; idle-to-blocked showed a toast overlay. Inspect roster.png, needs-you-toast.png and error-toast.png. Physical shortcut dispatch still requires a keypress in the scratch window.")
+        shutil.copyfile(argv_log, OUT / "argv.jsonl")
+        print("All ten mod.open launchers reached the stub with the focused terminal. Physical shortcut dispatch still requires a keypress in the scratch window.")
     finally:
         try:
             if process is not None:

@@ -228,7 +228,7 @@ class ActivationChecks(unittest.TestCase):
             shutil.copyfile(REPO / 'herdr-plugin.toml', root / 'herdr-plugin.toml')
             fixture_release(root)
             schema(base / 'state/namedrop.sqlite3')
-            shutil.rmtree(root / 'integrations/herdr-app/mods/namedrop')
+            shutil.rmtree(root / 'integrations/herdr-app/launcher')
             result = subprocess.run(
                 [sys.executable, str(root / 'scripts/runtime.py'), str(root),
                  '--state-dir', env['HERDR_PLUGIN_STATE_DIR'], '--verify', 'install', '--host', 'hc'],
@@ -259,7 +259,7 @@ class ActivationChecks(unittest.TestCase):
                 membership = json.dumps(dict(state=str(base / 'state'), module=str(module)))
                 record.write_text(membership)
                 fixture_release(root, number=2)
-                source = root / 'integrations/herdr-app/mods/namedrop'
+                source = root / 'integrations/herdr-app/launcher'
                 if damage == 'stray directory':
                     (source / 'unexpected').mkdir()
                 elif damage == 'missing source':
@@ -306,7 +306,7 @@ class ActivationChecks(unittest.TestCase):
     sys.exit(7)
 else:
     with sqlite3""", 1))
-            (root / 'integrations/herdr-app/mods/namedrop/main.js').write_text('new app source')
+            (root / 'integrations/herdr-app/launcher/main.js').write_text('new app source')
             result = invoke(root, env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(json.loads(result.stdout)['data']['activated'])
@@ -327,7 +327,7 @@ else:
                 root = base / 'checkout'
                 shutil.copytree(REPO / 'scripts', root / 'scripts')
                 fixture_release(root)
-                source = root / 'integrations/herdr-app/mods/namedrop'
+                source = root / 'integrations/herdr-app/launcher'
                 outside = base / 'outside'
                 outside.mkdir()
                 (outside / 'personal').write_text('keep')
@@ -361,7 +361,7 @@ else:
             source = runtime_dir / 'herdr-app/namedrop/main.js'
             previous = source.read_bytes()
             fixture_release(root, number=2, failure=True)
-            (root / 'integrations/herdr-app/mods/namedrop/main.js').write_text('new app source')
+            (root / 'integrations/herdr-app/launcher/main.js').write_text('new app source')
             failed = invoke(root, env)
             self.assertEqual(failed.returncode, 7, failed.stderr)
             self.assertEqual(os.readlink(runtime_dir / 'current'), selected)
@@ -810,7 +810,7 @@ else:
                     for path in sorted((fixture / 'state').rglob('*')):
                         if path.is_relative_to(fixture / 'state/runtime/herdr-app'):
                             if source is REPO and path.is_file():
-                                self.assertEqual(path.read_bytes(), (root / 'integrations/herdr-app/mods' / path.relative_to(fixture / 'state/runtime/herdr-app')).read_bytes())
+                                self.assertEqual(path.read_bytes(), (root / 'integrations/herdr-app/launcher' / path.name).read_bytes())
                             continue
                         if path.is_symlink():
                             contents = os.readlink(path)

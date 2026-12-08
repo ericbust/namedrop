@@ -340,16 +340,11 @@ def _up(lane, found, link, profile, fresh, yes):
         (lane.root / 'claude-link-before.txt').write_text(hc_lane.claude_link())
     if lane.state.get('hc_installed'):
         lane.require_current_build()
-    (lane.root / 'reply-notifications.jsonl').write_text('')
-    (lane.root / 'app-notification-calls.jsonl').write_text('')
-    lane.state.pop('notification_hops', None)
     lane.state.pop('typed_mention_reply', None)
     try:
         lane.setup()
-        observe_notifications(lane)
         lane.build_install()
         lane.start_app()
-        lane.hcx('--exec', lane.root / 'bin/observe-herdr-app', 'do', 'namedrop.ping', '{}')
         start_agents(lane)
         return lane
     except BaseException:
@@ -368,67 +363,9 @@ def down(lane):
         lane.stop()
 
 
-def observe_notifications(lane):
-    """Record product toast requests accepted by the app, without editing mods."""
-    script = lane.root / 'bin/observe-herdr-app'
-    binary = lane.root / 'Herdr.app/Contents/MacOS/Herdr'
-    evidence = lane.root / 'notification-observer.json'
-    if lane.state.get('hc_app_started') or lane.state.get('terminals'):
-        previous = json.loads(evidence.read_text()) if evidence.exists() else {}
-        require(previous.get('executable') == str(script) and script.is_file(),
-                'saved hosts predate the app notification observer; pass --fresh')
-    source = r"""import json, os, pathlib, subprocess, sys, time
-binary = BINARY
-root = pathlib.Path(ROOT)
-args = sys.argv[1:]
-if len(args) < 2 or args[0] != 'do':
-    os.execv(binary, [binary, *args])
-started = time.time_ns() // 1000000
-result = subprocess.run([binary, *args], capture_output=True)
-try:
-    response = json.loads(result.stdout)
-except (ValueError, UnicodeError):
-    response = None
-record = {'command': args[1], 'args': args[2:], 'response': response,
-          'returncode': result.returncode, 'stderr': result.stderr.decode(errors='replace'),
-          'started_at_ms': started, 'observed_at_ms': time.time_ns() // 1000000}
-def append(name, row):
-    with (root / name).open('a') as log:
-        log.write(json.dumps(row) + '\n')
-append('app-notification-calls.jsonl', record)
-if args[1].startswith('namedrop.toast:') and result.returncode == 0 and response == {'ok': True}:
-    try:
-        notice = json.loads(args[1][len('namedrop.toast:'):])
-        if (isinstance(notice.get('title'), str) and len(notice['title']) <= 160
-                and isinstance(notice.get('body'), str) and len(notice['body']) <= 1024):
-            append('reply-notifications.jsonl', dict(record, kind='notify', boundary='herdr-app do',
-                   content=notice['title'] + '\n' + notice['body']))
-    except (ValueError, AttributeError):
-        pass
-sys.stdout.buffer.write(result.stdout)
-sys.stderr.buffer.write(result.stderr)
-sys.stdout.buffer.flush()
-sys.stderr.buffer.flush()
-if result.returncode < 0:
-    os.kill(os.getpid(), -result.returncode)
-sys.exit(result.returncode)
-"""
-    source = source.replace('BINARY', json.dumps(str(binary))).replace('ROOT', json.dumps(str(lane.root)))
-    testbed.write_if_changed(script, '#!' + sys.executable + '\n' + source)
-    script.chmod(0o700)
-    for name in ('reply-notifications.jsonl', 'app-notification-calls.jsonl'):
-        (lane.root / name).touch(exist_ok=True)
-    evidence.write_text(json.dumps({
-        'boundary': 'HERDR_APP_BIN_PATH wrapper forwarding to scratch app CLI',
-        'executable': str(script), 'target': str(binary),
-        'scope': 'accepted product namedrop.toast requests; does not prove native toast rendering; no mod edits'}, indent=2))
-
-
 def install_check(lane):
     app = lane.app_status()
     require(not app.get('errors'), f'app mod errors: {app.get("errors")}')
-    # ping is executable evidence of a loaded mod, not a copied mod directory.
-    require(lane.app('namedrop.ping').get('ok'), 'mod did not load')
     doctor = lane.pane_command(['doctor'], 'doctor-install')
     issues = doctor.get('data', {}).get('issues', [])
     for issue in issues:
@@ -440,7 +377,7 @@ def install_check(lane):
     value = json.loads(heartbeat.read_text())
     age = time.time() - heartbeat.stat().st_mtime
     require(value['connected'] and age < 35, f'bridge heartbeat stale: {value}, age={age}')
-    return f'mod loaded; pane Doctor has no non-info issue; ND-HC-007 clean; heartbeat age {age:.1f}s'
+    return f'launcher files and app checked by pane Doctor; pane Doctor has no non-info issue; ND-HC-007 clean; heartbeat age {age:.1f}s'
 
 
 def hashlib_sha(value):
@@ -636,39 +573,6 @@ def exchange_check(lane, sender, target, word):
     return f'{sender} -> {target}: {word}; request/reply once, settled, 0 retries; real Stop/final-message claims verified'
 
 
-def reply_toast_check(lane):
-    path = lane.root / 'reply-notifications.jsonl'
-    notices = list(livetest.json_lines(path.read_text().splitlines())) if path.exists() else []
-    hop = lane.state.get('typed_mention_reply')
-    require(hop and hop['reply_mode'] == 'return_to_source' and hop['settled'],
-            'notifications require a settled typed-mention return_to_source reply')
-    matched = [notice for notice in notices if notice.get('kind') == 'notify'
-               and notice.get('boundary') == 'herdr-app do'
-               and notice.get('returncode') == 0 and notice.get('response') == {'ok': True}
-               and notice.get('observed_at_ms', 0) > hop['recorded_at_ms']
-               and notice.get('command', '').startswith('namedrop.toast:')
-               and notice.get('content') == f"@codex replied\n{hop['body']}"]
-    (lane.root / 'reply-notification-matches.json').write_text(json.dumps(
-        [{'hop': hop, 'notices': matched}], indent=2))
-    evidence = [{'observed_at_ms': n.get('observed_at_ms'), 'content': n.get('content')}
-                for n in notices]
-    calls = lane.root / 'app-notification-calls.jsonl'
-    observed_calls = list(livetest.json_lines(calls.read_text().splitlines())) if calls.exists() else []
-    refused = [call for call in observed_calls
-               if call.get('command', '').startswith('namedrop.toast:')
-               and (call.get('returncode') != 0 or call.get('response') != {'ok': True})]
-    health = [call for call in observed_calls if call.get('command') == 'namedrop.ping'
-              and call.get('returncode') == 0 and call.get('response') == {'ok': True}]
-    observer = (f'accepted ping evidence {json.dumps(health)}' if health
-                else 'observer has no accepted ping receipt; lane observation is unverified')
-    require(matched, f"codex -> person in Claude (return_to_source): no reply notification after stored reply "
-            f"{hop['message_id']}; expected title @codex replied and body {json.dumps(hop['body'])} "
-            f"after {hop['recorded_at_ms']} ms; accepted toast evidence {json.dumps(evidence)}; "
-            f'refused toast evidence {json.dumps(refused)}; {observer}; receipts {path}; app calls {calls}; '
-            f"observer {lane.root / 'notification-observer.json'}")
-    return f'typed mention return_to_source reply has matching accepted app toast after recording; {path.name}'
-
-
 def typed_mention_snapshot(lane, since):
     database = store(lane)
     exchange = database.exchange('claude', since)
@@ -704,8 +608,8 @@ def clear_claude_input(lane):
             'Claude input is not empty after typed mention; see typed-mention-input.txt')
 
 
-def toast_check(lane):
-    prompt = '@codex reply with the single word toast'
+def typed_mention_check(lane):
+    prompt = '@codex reply with the single word received'
     lane.state.pop('typed_mention_reply', None)
     wait(lambda: [status(lane, a) for a in ('claude', 'codex')],
          lambda states: all(s in ('idle', 'done') for s in states), 90)
@@ -748,31 +652,22 @@ def toast_check(lane):
                      hop['attempts'], hop['acks'], hop['retries'], hop['disposition'])
                     == (author, recipient, parent, 1, 1, 1, 0, disposition),
                     f'typed mention must be sent and replied to once: {latest}; {evidence}')
-        require(reply['body'].strip() == 'toast', f'typed mention reply is not toast: {latest}; {evidence}')
-        lane.state['typed_mention_reply'] = dict(message_id=reply['message_id'], body='toast',
+        require(reply['body'].strip() == 'received', f'typed mention reply is not received: {latest}; {evidence}')
+        lane.state['typed_mention_reply'] = dict(message_id=reply['message_id'], body='received',
             recorded_at_ms=messages[reply['message_id']]['at_ms'], reply_mode='return_to_source', settled=True)
         lane.profile.save()
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                result = reply_toast_check(lane)
-                break
-            except RuntimeError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(.5)
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:
             require(snapshot() == latest, f'message or retry appeared after typed mention settlement; {evidence}')
             time.sleep(.5)
-        return result + '; one request/reply, 0 retries after 45s'
+        return 'typed mention return_to_source reply settled; one request/reply, 0 retries after 45s'
     finally:
         clear_claude_input(lane)
 
 
 def popups_check(lane):
     load_test('hc_popups', hc_lane.REPO).run(lane)
-    return f'all 5 popup screens rendered and removed; {lane.root}/popups/evidence.json'
+    return f'all 5 popup screens rendered, held 8s and removed; pause and resume launchers took effect, activate launcher ran on an active space; {lane.root}/popups/evidence.json'
 
 
 def backlog_check(lane):
@@ -966,10 +861,10 @@ def _run(link, profile, fresh=False, yes=False):
                   ('claude-codex', lambda l: exchange_check(l, 'claude', 'codex', 'pong')),
                   ('codex-claude', lambda l: exchange_check(l, 'codex', 'claude', 'ping')),
                   ('popups', popups_check),
-                  ('notifications', toast_check), ('backlog', backlog_check)]
+                  ('typed-mention', typed_mention_check), ('backlog', backlog_check)]
         named = False
         for name, action in checks:
-            needs_names = name in ('claude-codex', 'codex-claude', 'notifications', 'backlog')
+            needs_names = name in ('claude-codex', 'codex-claude', 'typed-mention', 'backlog')
             if ready and not interrupted and (not needs_names or named):
                 passed = check(name, lambda action=action: action(lane))
                 if name == 'naming':
@@ -996,7 +891,7 @@ def _run(link, profile, fresh=False, yes=False):
         if lane and lane.recorder:
             lane.recorder.save()
         required = {'startup', 'install', 'naming', 'claude-codex', 'codex-claude',
-                    'popups', 'notifications', 'backlog', 'cleanup', 'scratch HOME links', 'safety'}
+                    'popups', 'typed-mention', 'backlog', 'cleanup', 'scratch HOME links', 'safety'}
         report = {'passed': required == {r['name'] for r in results} and all(r['status'] == 'ok' for r in results),
                   'profile': profile, 'evidence': str(lane.root) if lane else None, 'steps': results}
         lines = [f'testbed hc test: {profile}', f'Evidence: {report["evidence"]}']

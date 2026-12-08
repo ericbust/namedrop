@@ -197,7 +197,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
         # including its reacquired rollback lease, without contacting a host.
         import shutil
         assets=state/'runtime/herdr-app/namedrop'
-        shutil.copytree(repo/'integrations/herdr-app/mods/namedrop',assets)
+        shutil.copytree(repo/'integrations/herdr-app/launcher',assets)
         app=root/'transaction-app';app.mkdir()
         hc_args=['hc','install','--json','--input-json','{"confirmed":true}']
         hc_env={'HERDR_APP_HOME':str(app),'NAMEDROP_STATE_DIR':str(state)}
@@ -208,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
         before=snapshot(denied)
         p=run(denied,state,hc_args,hc_env)
         assert p.returncode!=0 and 'ND-INSTALL-002' in p.stdout+p.stderr,(p.stdout,p.stderr)
-        assert snapshot(denied)==before and not (app/'mods/namedrop').exists()
+        assert snapshot(denied)==before and not (app/'mods/namedrop-name').exists()
         covered.add('hc activation lease denied')
         admitted=root/'transaction-admitted';admitted.mkdir()
         held=open(state/'runtime/packages.lock','a+')
@@ -219,14 +219,14 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
             time.sleep(.3)
             assert child.poll() is None,'transaction did not wait for its package lease'
             assert not (admitted/'.config/namedrop/hc.json').exists()
-            assert not (app/'mods/namedrop').exists()
+            assert not (app/'mods/namedrop-name').exists()
             covered.add('hc activation lease held')
         finally:
             held.close()
         stdout,stderr=child.communicate(timeout=30)
         assert child.returncode==0,(stdout,stderr)
         assert (admitted/'.config/namedrop/hc.json').is_file()
-        assert (app/'mods/namedrop/main.js').is_file()
+        assert (app/'mods/namedrop-name/main.js').is_file()
         assert (admitted/'.claude/settings.json').is_file()
         covered.add('hc activation lease admitted')
         failed=root/'transaction-rollback';failed.mkdir()
@@ -237,7 +237,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
         p=run(failed,state,hc_args,{**hc_env,'HERDR_APP_HOME':str(rollback_app)})
         assert p.returncode!=0,(p.stdout,p.stderr)
         assert not (failed/'.config/namedrop/hc.json').exists()
-        assert not (rollback_app/'mods/namedrop').exists()
+        assert not (rollback_app/'mods/namedrop-name').exists()
         assert keys.read_bytes()==original_keys
         assert (failed/'.codex/config.toml').is_dir()
         covered.add('hc activation lease rollback')

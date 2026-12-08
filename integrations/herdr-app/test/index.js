@@ -1,3 +1,1 @@
-import "./mod.test.js";
-import "./review.test.js";
-import "./dock.test.js";
+import "./launcher.test.js";

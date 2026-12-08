@@ -757,10 +757,8 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         "docs/rex.md",
         "docs/rex-reference.md",
         "docs/channels-testing.md",
-        "integrations/herdr-app/mods/namedrop/main.js",
-        "integrations/herdr-app/mods/namedrop/model.js",
-        "integrations/herdr-app/mods/namedrop/mod.json",
-        "integrations/herdr-app/mods/namedrop/keys.json",
+        "integrations/herdr-app/launcher/main.js",
+        "integrations/herdr-app/launcher/mod.json",
     ];
     for path in expected_files {
         assert!(package.join(path).is_file(), "missing archive file: {path}");

@@ -142,9 +142,12 @@ try:
     raw_events = probe.Events(recorder, {})
     endpoint = 'hc:' + rpc.ok('server.status')['core']['id']
     state = ROOT / 'namedrop'
-    module = ROOT / 'app-home/mods/namedrop'
-    shutil.copytree(REPO / 'integrations/herdr-app/mods/namedrop', module, dirs_exist_ok=True)
-    (module / 'config.json').write_text(json.dumps({'namedrop': str(BINARY)}))
+    runtime = state / 'runtime'
+    shutil.copytree(REPO / 'integrations/herdr-app/launcher', runtime / 'herdr-app/namedrop', dirs_exist_ok=True)
+    runtime.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(BINARY, runtime / 'namedrop')
+    hcx('--exec', str(BINARY), '--plugin-state', str(state), 'hc', 'install',
+        '--input-json', '{"confirmed":true}')
     app_process = subprocess.Popen([HCX, '--app'], env=ENV, stdout=log, stderr=log, start_new_session=True)
     wait(lambda: hcx('--app', 'status', check=False).returncode, lambda rc: rc == 0, 'scratch app ready', 60)
     first = app('space.new', name='bridge-test', folder=str(ROOT / 'work'), tab='one')
@@ -213,8 +216,6 @@ try:
     print('PASS EOF reconnect with same core id and reset sequence resyncs')
 
     target = wait(lambda: app('tab.new', space=first['space'], name='popup', folder=str(ROOT / 'work')), bool, 'app reconnected after core restart')
-    app('mod.open', name='namedrop')
-    wait(lambda: app('namedrop.ping'), lambda reply: reply.get('ok'), 'Namedrop mod ready')
     local_cli = ROOT / 'home/.local/bin/herdr-app'
     local_cli.parent.mkdir(parents=True, exist_ok=True)
     local_cli.unlink(missing_ok=True)
@@ -231,9 +232,10 @@ try:
         return [line.strip() for line in output.splitlines() if str(BINARY) in line and endpoint in line and ' ui run ' in line]
 
     def open_popup():
-        hcx('--exec', *args, 'hc', 'action', 'doctor', '--terminal', target['terminal'])
-        terminals = rpc.ok('terminal.list', {'all': False})['terminals']
-        popups = [terminal for terminal in terminals if terminal.get('argv', [])[-3:] == ['ui', 'run', 'doctor']]
+        app('pane.focus', terminal=target['terminal'])
+        app('mod.open', name='namedrop-doctor')
+        popups = wait(lambda: [terminal for terminal in rpc.ok('terminal.list', {'all': False})['terminals']
+                     if terminal.get('argv', [])[-3:] == ['ui', 'run', 'doctor']], bool, 'Doctor launcher opens popup')
         popup = popups[-1]
         assert popup.get('parent') is None, popup
         assert popup['labels']['namedrop.popup'] == 'true', popup
@@ -290,10 +292,6 @@ try:
     app('overlay.close', id='terminal-peek')
     assert popup_processes() == [], popup_processes()
     print('PASS rm:true removes a normally finished popup')
-    app('namedrop.toast:' + json.dumps({'title': 'Lane E reply toast', 'body': 'Bridge live check'}))
-    wait(lambda: json.loads(hcx('--app', 'status').stdout), lambda reply: 'toast' in reply['overlays'], 'reply toast shown')
-    hcx('--app', 'shot', str(ROOT / 'toast.png'))
-    print('PASS reply toast reaches the shown Namedrop mod command surface')
     heartbeat = ROOT / 'namedrop/hc-bridge' / (digest + '.json')
     wait(lambda: json.loads(heartbeat.read_text()), lambda value: value['connected'], 'bridge heartbeat')
     frozen_core = rpc.ok('server.status')['pid']

@@ -16,7 +16,7 @@ use std::{
 };
 
 const REINSTALL: &str =
-    "Run sh scripts/install.sh --host hc, then open Namedrop from the command palette.";
+    "Run sh scripts/install.sh --host hc, then run Namedrop: Activate from the command palette.";
 
 fn check(code: &str, good: bool, summary: &str, detail: &str, repair: &str) -> HealthIssue {
     issue(
@@ -60,31 +60,19 @@ fn at_floor(version: &str) -> bool {
     semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(0, 1, 23))
 }
 
-const SHIPPED_MOD: &[(&str, &[u8])] = &[
-    (
-        "main.js",
-        include_bytes!("../../integrations/herdr-app/mods/namedrop/main.js"),
-    ),
-    (
-        "model.js",
-        include_bytes!("../../integrations/herdr-app/mods/namedrop/model.js"),
-    ),
-    (
-        "mod.json",
-        include_bytes!("../../integrations/herdr-app/mods/namedrop/mod.json"),
-    ),
-    (
-        "keys.json",
-        include_bytes!("../../integrations/herdr-app/mods/namedrop/keys.json"),
-    ),
-];
-
-fn mod_current(target: &Path) -> bool {
-    fs::symlink_metadata(target).is_ok_and(|m| m.is_dir())
-        && SHIPPED_MOD.iter().all(|(name, shipped)| {
-            let path = target.join(name);
-            fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-                && fs::read(path).is_ok_and(|bytes| bytes == *shipped)
+fn launchers_current(app: &Path, launcher: &Path) -> bool {
+    crate::hc_ui::install::launcher_actions()
+        .iter()
+        .all(|(action, _)| {
+            let target = app.join(format!("mods/namedrop-{action}"));
+            fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir())
+                && crate::hc_ui::install::launcher_files(action, launcher)
+                    .iter()
+                    .all(|(name, shipped)| {
+                        let path = target.join(name);
+                        fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                            && fs::read(path).is_ok_and(|bytes| bytes == shipped.as_bytes())
+                    })
         })
 }
 
@@ -122,49 +110,44 @@ fn app_call(
     serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())
 }
 
-fn loaded_state(
-    status: Result<Value, String>,
-    layout: Result<Value, String>,
-    shown: Result<bool, String>,
-    ping: Result<Value, String>,
-) -> HealthIssue {
+fn loaded_state(status: Result<Value, String>) -> HealthIssue {
     let errors = status
         .as_ref()
         .ok()
         .and_then(|status| status["errors"].as_array());
+    let namedrop_launcher = |name: &str| {
+        crate::hc_ui::install::launcher_actions()
+            .iter()
+            .any(|(action, _)| name == format!("namedrop-{action}"))
+    };
     let mod_errors = errors.is_some_and(|errors| {
         errors.iter().any(|error| {
-            error
-                .as_str()
-                .is_some_and(|message| message.starts_with("mod namedrop:"))
-                || ["mod", "id", "folder"]
-                    .iter()
-                    .any(|key| error[*key] == "namedrop")
+            error.as_str().is_some_and(|message| {
+                message
+                    .strip_prefix("mod ")
+                    .and_then(|message| message.split_once(':'))
+                    .is_some_and(|(name, _)| namedrop_launcher(name))
+            }) || ["mod", "id", "folder"]
+                .iter()
+                .filter_map(|key| error[*key].as_str())
+                .any(namedrop_launcher)
         })
     });
-    let visible = shown.as_ref().is_ok_and(|shown| *shown);
-    let dispatched = ping
-        .as_ref()
-        .is_ok_and(|reply| reply["ok"] == true && reply.get("error").is_none());
-    let good = errors.is_some() && !mod_errors && visible && dispatched;
+    let good = errors.is_some() && !mod_errors;
     let mut result = check(
         "ND-HC-004",
         good,
         if good {
-            "Namedrop's Herdr app panel is shown without errors."
+            "Herdr app is running without Namedrop launcher errors."
         } else if mod_errors {
-            "Namedrop's Herdr app mod has errors."
-        } else if errors.is_none() || layout.is_err() || shown.is_err() {
-            "Herdr app's current layout could not be checked."
-        } else if !visible {
-            "Namedrop's Herdr app panel isn't shown."
+            "Herdr app's Namedrop launchers have errors."
         } else {
-            "Namedrop's Herdr app ping dispatch failed."
+            "Herdr app's status could not be checked."
         },
-        "Doctor checks the current layout and saved visibility state, mod errors, and namedrop.ping dispatch. A successful ping alone does not prove a panel is shown; an overlay does not count.",
-        "Open Namedrop: Open panel from the command palette and click Dock on the right, or run namedrop hc dock.",
+        "Doctor reads the running app's status and checks errors for Namedrop's action launchers.",
+        "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again.",
     );
-    result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e})),"layout":layout.unwrap_or_else(|e| json!({"error":e})),"shown":shown.map(|shown| json!(shown)).unwrap_or_else(|e| json!({"error":e})),"ping":ping.unwrap_or_else(|e| json!({"error":e}))});
+    result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e}))});
     result
 }
 
@@ -196,7 +179,7 @@ pub(super) fn diagnose(
             issues.push(check(
                 "ND-HC-003",
                 false,
-                "Herdr app's mod location is invalid.",
+                "Herdr app's launcher location is invalid.",
                 &error,
                 REINSTALL,
             ));
@@ -219,7 +202,7 @@ fn app_issue(app: &Path, binary: Option<&Path>, inherited: &dyn Inherited) -> He
             "ND-HC-004",
             false,
             "Herdr app's CLI could not be found.",
-            "Doctor needs the Herdr app executable to read its mod state.",
+            "Doctor needs the Herdr app executable to read its status.",
             "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again.",
         );
     };
@@ -228,25 +211,11 @@ fn app_issue(app: &Path, binary: Option<&Path>, inherited: &dyn Inherited) -> He
             "ND-HC-004",
             false,
             "Herdr app's window isn't running.",
-            "The mod's loaded state cannot be checked while its window is closed.",
-            "Open this Herdr app window and Namedrop from the command palette, then run namedrop doctor again.",
+            "The app's status cannot be checked while its window is closed.",
+            "Open this Herdr app window, then run namedrop doctor again.",
         );
     }
-    let status = app_call(binary, app, &["status"], inherited);
-    let layout = status
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|status| crate::hc_ui::dock::current_layout(app, status));
-    let shown = layout
-        .as_ref()
-        .map_err(Clone::clone)
-        .and_then(|(name, tree)| crate::hc_ui::dock::shown_namedrop(app, name, tree));
-    let ping = if status.is_ok() {
-        app_call(binary, app, &["do", "namedrop.ping"], inherited)
-    } else {
-        Err("Skipped because app status failed".into())
-    };
-    loaded_state(status, layout.map(|(_, tree)| tree), shown, ping)
+    loaded_state(app_call(binary, app, &["status"], inherited))
 }
 
 fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssue> {
@@ -288,21 +257,19 @@ fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssu
 }
 
 fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
-    let module = app.join("mods/namedrop");
-    let config = read_json(&module.join("config.json")).unwrap_or(Value::Null);
     let launcher = state.join("runtime/namedrop");
-    let good = mod_current(&module) && config["namedrop"] == json!(launcher) && launcher.is_file();
+    let good = launcher.is_file() && launchers_current(app, &launcher);
     check(
         "ND-HC-003",
         good,
         if good {
-            "Herdr app's Namedrop mod and launcher are current."
+            "Herdr app's Namedrop launchers are current."
         } else {
-            "Herdr app's Namedrop mod or launcher needs repair."
+            "Herdr app's Namedrop launchers need repair."
         },
         &format!(
-            "Compare {} with the installed runtime and check config.json's namedrop path.",
-            module.display()
+            "Compare Namedrop action launchers in {} with the installed runtime and check their config.json paths.",
+            app.join("mods").display()
         ),
         REINSTALL,
     )
@@ -319,23 +286,48 @@ fn keys_issue(app: &Path) -> HealthIssue {
                 .and_then(|value| value["global"].as_object())
                 .into_iter()
                 .flatten()
-                .filter(|(_, value)| *value == action)
+                .filter(|(_, value)| **value == crate::hc_ui::install::key_binding(action))
                 .map(|(key, _)| key.clone())
                 .collect();
             let effective_action = keys.as_ref().ok()
-                .and_then(|value| value["global"][*default_key].as_str())
-                .filter(|action| !action.is_empty());
+                .and_then(|value| value["global"].get(*default_key))
+                .filter(|value| value.is_object() || value.as_str().is_some_and(|action| !action.is_empty()));
             json!({"key":default_key,"action":action,"effective_action":effective_action,"effective_keys":effective_keys})
         })
         .collect();
+    let legacy_bindings: Vec<_> = keys
+        .as_ref()
+        .ok()
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .flat_map(|(context, bindings)| {
+            bindings
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(move |(key, binding)| {
+                    let old_action = binding.as_str()?;
+                    let action = old_action
+                        .strip_prefix("namedrop.")
+                        .filter(|action| !action.is_empty())?;
+                    Some(json!({"context":context,"key":key,"action":old_action,
+                    "replacement":crate::hc_ui::install::key_binding(action)}))
+                })
+        })
+        .collect();
     let all_mapped = bindings.iter().all(|binding| {
-        binding["effective_action"].is_string()
+        !binding["effective_action"].is_null()
             || !binding["effective_keys"].as_array().unwrap().is_empty()
     });
-    let detail = bindings
+    let mut detail = bindings
         .iter()
         .map(|binding| {
-            if let Some(action) = binding["effective_action"].as_str() {
+            if !binding["effective_action"].is_null() {
+                let action = binding["effective_action"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| binding["effective_action"].to_string());
                 return format!("{}: {}", binding["key"].as_str().unwrap(), action);
             }
             let mapped = binding["effective_keys"]
@@ -357,10 +349,21 @@ fn keys_issue(app: &Path) -> HealthIssue {
         })
         .collect::<Vec<_>>()
         .join("; ");
+    for binding in &legacy_bindings {
+        detail.push_str(&format!(
+            "; {} {}: replace {} with {}",
+            binding["context"].as_str().unwrap(),
+            binding["key"].as_str().unwrap(),
+            binding["action"].as_str().unwrap(),
+            binding["replacement"]
+        ));
+    }
     let mut check = check(
         "ND-HC-005",
-        all_mapped,
-        if all_mapped {
+        all_mapped && legacy_bindings.is_empty(),
+        if !legacy_bindings.is_empty() {
+            "Some Herdr app keys use retired Namedrop actions."
+        } else if all_mapped {
             "Herdr app keys retain their effective bindings."
         } else {
             "Some Herdr app keys are unmapped."
@@ -368,7 +371,8 @@ fn keys_issue(app: &Path) -> HealthIssue {
         &detail,
         "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want.",
     );
-    check.diagnostic = json!({"keys":bindings,"path":app.join("keys.json")});
+    check.diagnostic =
+        json!({"keys":bindings,"legacy_bindings":legacy_bindings,"path":app.join("keys.json")});
     check
 }
 
@@ -385,17 +389,6 @@ mod tests {
         os::unix::net::UnixListener,
         time::Instant,
     };
-
-    fn loaded(status: Result<Value, String>, layout: Result<Value, String>) -> HealthIssue {
-        let shown = layout.as_ref().map_err(Clone::clone).and_then(|tree| {
-            crate::hc_ui::dock::shown_namedrop(
-                Path::new("/nonexistent-namedrop-health-test"),
-                "personal",
-                tree,
-            )
-        });
-        loaded_state(status, layout, shown, Ok(json!({"ok":true})))
-    }
 
     #[derive(Default)]
     struct Environment {
@@ -474,6 +467,44 @@ mod tests {
         });
         (env, server)
     }
+    #[test]
+    fn personal_legacy_action_keys_report_replacements_without_changes() {
+        let root = std::env::temp_dir().join(format!("nd-hc-legacy-keys-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut keys = json!({});
+        crate::hc_ui::install::merge_keys(&mut keys, &json!({})).unwrap();
+        keys["global"]["ctrl-personal"] = json!("namedrop.activate");
+        keys["terminal"] = json!({"ctrl-legacy":"namedrop.channels", "ctrl-other":"person.action"});
+        let original = keys.to_string();
+        fs::write(root.join("keys.json"), &original).unwrap();
+        let issue = keys_issue(&root);
+        assert_eq!(issue.code, "ND-HC-005");
+        assert_eq!(
+            issue.severity,
+            HealthSeverity::Notice,
+            "legacy actions require replacement"
+        );
+        assert_eq!(
+            issue.diagnostic["legacy_bindings"],
+            json!([
+                {"context":"global","key":"ctrl-personal","action":"namedrop.activate","replacement":{"command":"mod.open","args":{"name":"namedrop-activate"}}},
+                {"context":"terminal","key":"ctrl-legacy","action":"namedrop.channels","replacement":{"command":"mod.open","args":{"name":"namedrop-channels"}}}
+            ])
+        );
+        assert!(issue.explanation.contains("ctrl-personal"));
+        assert!(issue.explanation.contains("ctrl-legacy"));
+        assert!(
+            issue
+                .explanation
+                .contains(r#"{"args":{"name":"namedrop-activate"},"command":"mod.open"}"#)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("keys.json")).unwrap(),
+            original
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn explicit_socket_wins_over_inherited_socket_without_id_mismatch() {
         let root = root("explicit");
@@ -648,12 +679,6 @@ mod tests {
             &binary,
             "#!/bin/sh\n[ \"$HOME\" = \"$HERDR_APP_HOME\" ] || exit 7\n[ \"$PATH\" = '/scratch/bin' ] || exit 8\n[ -z \"${XDG_CONFIG_HOME+x}\" ] || exit 9\nprintf '%s\\n' '{\"layout\":\"personal\",\"errors\":[],\"ok\":true}'\n",
         );
-        fs::create_dir(root.join("layouts")).unwrap();
-        fs::write(
-            root.join("layouts/personal.json"),
-            json!({"type":"block","content":{"mod":"namedrop"}}).to_string(),
-        )
-        .unwrap();
         env.set("HOME", root.clone().into_os_string());
         env.set("PATH", "/scratch/bin");
         assert_eq!(
@@ -685,34 +710,33 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let state = root.join("state");
         let app = root.join("app");
-        let source = state.join("runtime/herdr-app/namedrop");
-        let module = app.join("mods/namedrop");
-        fs::create_dir_all(&source).unwrap();
-        fs::create_dir_all(&module).unwrap();
+        fs::create_dir_all(state.join("runtime")).unwrap();
+        fs::create_dir_all(&app).unwrap();
         let mut issue = installed_mod_issue(&state, &app);
         assert_eq!(issue.code, "ND-HC-003");
         assert_eq!(issue.severity, HealthSeverity::Notice);
-        for (name, bytes) in SHIPPED_MOD {
-            fs::write(source.join(name), bytes).unwrap();
-            fs::write(module.join(name), bytes).unwrap();
+        let launcher = state.join("runtime/namedrop");
+        fs::write(&launcher, "launcher").unwrap();
+        for (action, _) in crate::hc_ui::install::launcher_actions() {
+            let module = app.join(format!("mods/namedrop-{action}"));
+            fs::create_dir_all(&module).unwrap();
+            for (name, contents) in crate::hc_ui::install::launcher_files(action, &launcher) {
+                fs::write(module.join(name), contents).unwrap();
+            }
         }
-        fs::write(state.join("runtime/namedrop"), "launcher").unwrap();
-        fs::write(
-            module.join("config.json"),
-            json!({"namedrop":state.join("runtime/namedrop")}).to_string(),
-        )
-        .unwrap();
         assert_eq!(
             installed_mod_issue(&state, &app).severity,
             HealthSeverity::Info
         );
+        let module = app.join("mods/namedrop-name");
         fs::write(module.join("main.js"), "old").unwrap();
-        fs::write(source.join("main.js"), "old").unwrap();
         assert_eq!(
             installed_mod_issue(&state, &app).severity,
             HealthSeverity::Notice
         );
-        fs::write(module.join("main.js"), SHIPPED_MOD[0].1).unwrap();
+        for (name, contents) in crate::hc_ui::install::launcher_files("name", &launcher) {
+            fs::write(module.join(name), contents).unwrap();
+        }
         fs::write(
             module.join("config.json"),
             json!({"namedrop":"/wrong/launcher"}).to_string(),
@@ -745,25 +769,17 @@ mod tests {
             .remove(DEFAULT_KEYS[0].0);
         fs::write(app.join("keys.json"), keys.to_string()).unwrap();
         assert_eq!(keys_issue(&app).severity, HealthSeverity::Notice);
-        keys["global"]["ctrl-custom"] = json!("namedrop.name");
+        keys["global"]["ctrl-custom"] = crate::hc_ui::install::key_binding("name");
         fs::write(app.join("keys.json"), keys.to_string()).unwrap();
         let replacement = keys_issue(&app);
         assert_eq!(replacement.severity, HealthSeverity::Info);
-        assert!(
-            replacement
-                .explanation
-                .contains("namedrop.name: ctrl-custom")
-        );
+        assert!(replacement.explanation.contains("name: ctrl-custom"));
         keys["global"]
             .as_object_mut()
             .unwrap()
             .remove("ctrl-custom");
         fs::write(app.join("keys.json"), keys.to_string()).unwrap();
-        assert!(
-            keys_issue(&app)
-                .explanation
-                .contains("namedrop.name: unmapped")
-        );
+        assert!(keys_issue(&app).explanation.contains("name: unmapped"));
         for endpoint in ["/unused/herdr.sock", "rex:/unused/rex.sock"] {
             assert!(
                 crate::diagnose_hc_installation(
@@ -778,74 +794,40 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn current_layout_status_failures_and_mod_errors_remain_diagnostic() {
-        let panel = json!({"type":"block","content":{"mod":"namedrop"}});
-        for (status, layout, expected) in [
+    fn app_status_failures_and_launcher_errors_remain_diagnostic() {
+        for (status, expected) in [
+            (Err("status failed".into()), "status could not be checked"),
+            (Ok(json!({})), "status could not be checked"),
+            (Ok(json!({"errors":null})), "status could not be checked"),
             (
-                Err("status failed".into()),
-                Ok(panel.clone()),
-                "current layout could not be checked",
-            ),
-            (
-                Ok(json!({})),
-                Ok(panel.clone()),
-                "current layout could not be checked",
-            ),
-            (
-                Ok(json!({"errors":null})),
-                Ok(panel.clone()),
-                "current layout could not be checked",
-            ),
-            (
-                Ok(json!({"errors":[]})),
-                Err("layout missing".into()),
-                "current layout could not be checked",
-            ),
-            (
-                Ok(json!({"errors":[{"mod":"namedrop","error":"broken"}]})),
-                Ok(panel.clone()),
-                "mod has errors",
+                Ok(json!({"errors":[{"mod":"namedrop-name","error":"broken"}]})),
+                "launchers have errors",
             ),
             (
                 Ok(json!({"errors":["other mod failed"]})),
-                Ok(panel),
-                "panel is shown without errors",
+                "running without Namedrop launcher errors",
             ),
         ] {
-            let issue = loaded(status.clone(), layout.clone());
-            assert!(issue.summary.contains(expected));
+            let issue = loaded_state(status.clone());
+            assert!(issue.summary.contains(expected), "{}", issue.summary);
             assert_eq!(
                 issue.diagnostic["status"],
                 status.unwrap_or_else(|error| json!({"error":error}))
             );
-            assert_eq!(
-                issue.diagnostic["layout"],
-                layout.unwrap_or_else(|error| json!({"error":error}))
-            );
-            assert!(issue.repair.prompt.contains("namedrop hc dock"));
         }
     }
+
     #[test]
-    fn running_app_checks_status_layout_and_ping_dispatch() {
-        let root = root("layout-status");
+    fn running_app_needs_no_shown_mod_and_only_checks_status() {
+        let root = root("launcher-status");
         let binary = root.join("herdr-app");
-        fs::create_dir(root.join("layouts")).unwrap();
-        fs::write(
-            root.join("layouts/personal.json"),
-            json!({"type":"row","children":[{"type":"block","content":{"mod":"namedrop"}}]})
-                .to_string(),
-        )
-        .unwrap();
         crate::executable::write_executable(
             &binary,
             r#"#!/bin/sh
 [ "$HERDR_APP_HOME" = "$HOME" ] || exit 8
 printf '%s\n' "$#" "$@" >> "$HERDR_APP_HOME/argv"
-case "$*" in
-status) printf '%s\n' '{"layout":"personal","errors":[],"overlays":["namedrop"]}' ;;
-"do namedrop.ping") printf '%s\n' '{"ok":true}' ;;
-*) exit 9 ;;
-esac
+[ "$*" = status ] || exit 9
+printf '%s\n' '{"errors":[],"overlays":[]}'
 "#,
         );
         let mut env = Environment {
@@ -859,15 +841,12 @@ esac
         );
         assert_eq!(
             fs::read_to_string(root.join("argv")).unwrap(),
-            "1\nstatus\n2\ndo\nnamedrop.ping\n"
+            "1\nstatus\n"
         );
-        fs::write(root.join("layouts/personal.json"), "{}").unwrap();
-        assert_eq!(
-            app_issue(&root, Some(&binary), &env).severity,
-            HealthSeverity::Notice
-        );
+        assert!(!root.join("layouts").exists());
         fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
     fn status_timeout_and_failed_status_remain_bounded() {
         for (name, script) in [
@@ -890,22 +869,21 @@ esac
             fs::remove_dir_all(root).unwrap();
         }
     }
+
     #[test]
-    fn mod_errors_are_attributed_by_exact_identity() {
+    fn launcher_errors_are_attributed_by_exact_identity() {
         for (error, broken) in [
-            (json!("mod namedrop: main.js failed"), true),
-            (json!("mod namedrop: link.js: failed"), true),
-            (json!({"folder":"namedrop","error":"failed"}), true),
-            (json!({"id":"namedrop","error":"failed"}), true),
-            (json!("mod other: namedrop was mentioned"), false),
-            (json!("mod namedrop-extra: failed"), false),
-            (json!("layout namedrop: failed"), false),
-            (json!({"mod":"other","error":"namedrop failed"}), false),
+            (json!("mod namedrop-name: main.js failed"), true),
+            (json!("mod namedrop-activate: main.js failed"), true),
+            (json!({"folder":"namedrop-doctor","error":"failed"}), true),
+            (json!({"id":"namedrop-manage","error":"failed"}), true),
+            (json!({"mod":"namedrop-status","error":"failed"}), true),
+            (json!("mod other: namedrop-name was mentioned"), false),
+            (json!("mod namedrop-name-extra: failed"), false),
+            (json!("layout namedrop-name: failed"), false),
+            (json!({"mod":"other","error":"namedrop-name failed"}), false),
         ] {
-            let issue = loaded(
-                Ok(json!({"errors":[error]})),
-                Ok(json!({"type":"block","content":{"mod":"namedrop"}})),
-            );
+            let issue = loaded_state(Ok(json!({"errors":[error]})));
             assert_eq!(
                 issue.severity == HealthSeverity::Notice,
                 broken,
@@ -913,154 +891,5 @@ esac
                 issue.summary
             );
         }
-    }
-
-    #[test]
-    fn ping_failure_does_not_pass_for_a_visible_panel() {
-        let root = root("ping-failure");
-        fs::create_dir(root.join("layouts")).unwrap();
-        fs::write(
-            root.join("layouts/personal.json"),
-            r#"{"type":"block","content":{"mod":"namedrop"}}"#,
-        )
-        .unwrap();
-        let binary = root.join("herdr-app");
-        for reply in [
-            r#"{"error":"unknown command namedrop.ping"}"#,
-            r#"{"ok":false}"#,
-            r#"{}"#,
-        ] {
-            crate::executable::write_executable(
-                &binary,
-                format!(
-                    r#"#!/bin/sh
-case "$*" in
-status) printf '%s\n' '{{"layout":"personal","errors":[]}}' ;;
-"do namedrop.ping") printf '%s\n' '{reply}' ;;
-*) exit 9 ;;
-esac
-"#
-                ),
-            );
-            let env = Environment {
-                running: true,
-                ..Environment::default()
-            };
-            let issue = app_issue(&root, Some(&binary), &env);
-            assert_eq!(issue.severity, HealthSeverity::Notice);
-            assert!(issue.summary.contains("ping dispatch failed"));
-            assert_eq!(
-                issue.diagnostic["ping"],
-                serde_json::from_str::<Value>(reply).unwrap()
-            );
-        }
-        for command in [
-            "printf 'dispatch failed' >&2; exit 1",
-            "printf 'invalid json'",
-        ] {
-            crate::executable::write_executable(
-                &binary,
-                format!(
-                    r#"#!/bin/sh
-case "$*" in
-status) printf '%s\n' '{{"layout":"personal","errors":[]}}' ;;
-"do namedrop.ping") {command} ;;
-*) exit 9 ;;
-esac
-"#
-                ),
-            );
-            let env = Environment {
-                running: true,
-                ..Environment::default()
-            };
-            let issue = app_issue(&root, Some(&binary), &env);
-            assert_eq!(issue.severity, HealthSeverity::Notice);
-            assert!(issue.summary.contains("ping dispatch failed"));
-            assert!(issue.diagnostic["ping"].get("error").is_some());
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn app_visibility_uses_hidden_stack_and_float_state_even_when_ping_succeeds() {
-        let root = root("visibility");
-        fs::create_dir_all(root.join("layouts/.state")).unwrap();
-        let binary = root.join("herdr-app");
-        crate::executable::write_executable(
-            &binary,
-            r#"#!/bin/sh
-case "$*" in
-status) printf '%s\n' '{"layout":"personal","errors":[],"overlays":["namedrop"]}' ;;
-"do namedrop.ping") printf '%s\n' '{"ok":true}' ;;
-*) exit 9 ;;
-esac
-"#,
-        );
-        let panel = json!({"id":"nd","type":"block","content":{"mod":"namedrop"}});
-        let stack = json!({"id":"stack","type":"stack","active":"nd","children":[panel,{"id":"other","type":"block","content":"terminal"}]});
-        for (tree, state, visible) in [
-            (
-                panel.clone(),
-                json!({"nodes":{"nd":{"hidden":true}}}),
-                false,
-            ),
-            (
-                json!({"type":"block","hidden":true,"content":{"mod":"namedrop"}}),
-                json!({}),
-                false,
-            ),
-            (
-                stack.clone(),
-                json!({"nodes":{"stack":{"active":"other"}}}),
-                false,
-            ),
-            (stack, json!({}), true),
-            (
-                json!({"id":"root","type":"row","children":[],"floating":[{"id":"float","content":{"mod":"namedrop"}}]}),
-                json!({}),
-                true,
-            ),
-            (
-                json!({"id":"root","type":"row","children":[],"floating":[{"id":"float","content":{"mod":"namedrop"}}]}),
-                json!({"floats":{"float":{"hidden":true}}}),
-                false,
-            ),
-        ] {
-            fs::write(root.join("layouts/personal.json"), tree.to_string()).unwrap();
-            fs::write(root.join("layouts/.state/personal.json"), state.to_string()).unwrap();
-            let env = Environment {
-                running: true,
-                ..Environment::default()
-            };
-            let issue = app_issue(&root, Some(&binary), &env);
-            assert_eq!(
-                issue.severity == HealthSeverity::Info,
-                visible,
-                "{tree} / {state}: {} {:?}",
-                issue.summary,
-                issue.diagnostic
-            );
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn overlay_is_not_a_docked_panel() {
-        let status = || Ok(json!({"errors":[],"overlays":["namedrop"]}));
-        let missing = loaded(status(), Ok(json!({"type":"row","children":[]})));
-        assert_eq!(missing.severity, HealthSeverity::Notice);
-        assert!(missing.summary.contains("isn't shown"));
-        assert!(missing.repair.prompt.contains("namedrop hc dock"));
-        let present = loaded(
-            status(),
-            Ok(json!({"type":"row","children":[{"type":"block","content":{"mod":"namedrop"}}]})),
-        );
-        assert_eq!(present.severity, HealthSeverity::Info);
-        let broken = loaded(
-            Ok(json!({"errors":["mod namedrop: failed"]})),
-            Ok(json!({"type":"block","content":{"mod":"namedrop"}})),
-        );
-        assert_eq!(broken.severity, HealthSeverity::Notice);
     }
 }

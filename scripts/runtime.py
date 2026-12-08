@@ -1278,7 +1278,7 @@ def activate(root, args, *, verify='activate'):
                                 if host == 'hc':
                                     record = json.loads((Path(os.environ['HOME']) / '.config/namedrop/hc.json').read_text())
                                     module = Path(record['module'])
-                                    require(module.is_absolute() and module.parts[-2:] == ('mods', 'namedrop'),
+                                    require(module.is_absolute() and module.parts[-2:] in (('mods', 'namedrop'), ('mods', 'namedrop-name')),
                                             'Invalid recorded Herdr app mod path.')
                                     app_home = module.parent.parent
                                     if not app_home.exists():

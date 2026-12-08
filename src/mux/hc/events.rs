@@ -223,6 +223,13 @@ impl HcEvents {
         )?)?;
         Ok(self.model.document(doc.value))
     }
+    pub(crate) fn popups(&self) -> Vec<super::popups::Popup> {
+        self.model
+            .terminals
+            .values()
+            .filter_map(super::popups::Popup::from_terminal)
+            .collect()
+    }
     pub(crate) fn next(
         &mut self,
         within: Duration,

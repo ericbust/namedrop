@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The retired 1.14 pre-release panel manifest: removal recognizes it by this shape.
+const LEGACY_PANEL_MANIFEST: &str = r#"{"place":"none","title":"Namedrop","palette":[{"title":"Namedrop: Open panel","command":"mod.open","args":{"name":"namedrop"}}]}"#;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -40,7 +43,7 @@ impl Fixture {
         fs::set_permissions(runtime.join("namedrop"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(runtime.join("owner"), "standalone\n").unwrap();
         let source =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("integrations/herdr-app/mods/namedrop");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("integrations/herdr-app/launcher");
         for entry in fs::read_dir(source).unwrap() {
             let entry = entry.unwrap();
             fs::copy(
@@ -195,12 +198,12 @@ fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
             .any(|key| key["key"] == "alt-shift-i" && key["status"] == "shadowed")
     );
     let keys = fs::read(f.0.join("app/keys.json")).unwrap();
-    let config = fs::read(f.0.join("app/mods/namedrop/config.json")).unwrap();
+    let config = fs::read(f.0.join("app/mods/namedrop-name/config.json")).unwrap();
     let package = fs::read(f.0.join("home/.agents/skills/namedrop/SKILL.md")).unwrap();
     f.run(false);
     assert_eq!(fs::read(f.0.join("app/keys.json")).unwrap(), keys);
     assert_eq!(
-        fs::read(f.0.join("app/mods/namedrop/config.json")).unwrap(),
+        fs::read(f.0.join("app/mods/namedrop-name/config.json")).unwrap(),
         config
     );
     assert_eq!(
@@ -219,7 +222,7 @@ fn hc_install_twice_and_remove_preserve_personal_keys_and_rex() {
     let removed = f.run(true);
     assert_eq!(removed["removed"], true);
     assert_eq!(removed["packages_removed"], true);
-    assert!(!f.0.join("app/mods/namedrop").exists());
+    assert!(!f.0.join("app/mods/namedrop-name").exists());
     let keys: Value =
         serde_json::from_slice(&fs::read(f.0.join("app/keys.json")).unwrap()).unwrap();
     assert_eq!(
@@ -300,7 +303,7 @@ fn hc_install_uses_standalone_state_selection_and_refuses_handoff() {
             assert_eq!(output.status.code(), Some(69), "{output:?}");
             assert!(output.stdout.is_empty());
             assert!(String::from_utf8_lossy(&output.stderr).contains("ND-INSTALL-001"));
-            assert!(f.0.join("app/mods/namedrop").exists());
+            assert!(f.0.join("app/mods/namedrop-name").exists());
         }
     }
 }
@@ -344,7 +347,7 @@ fn failed_first_install_restores_keys_packages_and_membership_then_retries() {
     );
     for path in [
         "home/.config/namedrop/hc.json",
-        "app/mods/namedrop",
+        "app/mods/namedrop-name",
         "home/.agents/skills/namedrop",
         "home/.local/bin/namedrop",
         "state/codex-sandbox.json",
@@ -445,7 +448,121 @@ fn first_hc_install_skips_unsafe_claude_settings_with_the_existing_notice() {
             assert_eq!(fs::read_dir(settings).unwrap().count(), 0);
         }
         assert!(f.0.join("home/.config/namedrop/hc.json").is_file());
-        assert!(f.0.join("app/mods/namedrop/main.js").is_file());
+        assert!(f.0.join("app/mods/namedrop-name/main.js").is_file());
         assert!(!f.0.join("state/claude-permissions.json").exists());
     }
+}
+
+#[test]
+fn repair_replaces_the_owned_panel_with_launchers_and_migrates_only_owned_keys() {
+    let f = Fixture::new();
+    f.run(false);
+    let app = f.0.join("app");
+    let record_path = f.0.join("home/.config/namedrop/hc.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    for module in record["modules"].as_array().unwrap() {
+        fs::remove_dir_all(module.as_str().unwrap()).unwrap();
+    }
+    record.as_object_mut().unwrap().remove("modules");
+    record["module"] = json!(app.join("mods/namedrop"));
+    record["inserted_keys"] = json!({"alt-shift-i":"namedrop.name","alt-shift-m":"namedrop.manage","alt-shift-s":"namedrop.status"});
+    fs::write(&record_path, record.to_string()).unwrap();
+    let panel = app.join("mods/namedrop");
+    fs::create_dir_all(&panel).unwrap();
+    for name in [
+        "main.js",
+        "model.js",
+        "mod.json",
+        "keys.json",
+        "config.json",
+    ] {
+        let text = if name == "mod.json" {
+            LEGACY_PANEL_MANIFEST
+        } else {
+            "old panel"
+        };
+        fs::write(panel.join(name), text).unwrap();
+    }
+    fs::write(panel.join("personal.txt"), "keep").unwrap();
+    fs::write(
+        app.join("keys.json"),
+        json!({"global":{"alt-shift-i":"namedrop.name","alt-shift-s":"person.changed"}})
+            .to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(app.join("layouts")).unwrap();
+    fs::write(app.join("layouts/main.json"), "personal layout").unwrap();
+    let result = f.run(false);
+    assert_eq!(result["modules"].as_array().unwrap().len(), 10);
+    assert!(!panel.join("main.js").exists());
+    assert_eq!(
+        fs::read_to_string(panel.join("personal.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        fs::read_to_string(app.join("layouts/main.json")).unwrap(),
+        "personal layout"
+    );
+    for module in result["modules"].as_array().unwrap() {
+        let module = Path::new(module.as_str().unwrap());
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(module.join("mod.json")).unwrap()).unwrap();
+        assert_eq!(manifest["palette"].as_array().unwrap().len(), 1);
+        assert_eq!(manifest["palette"][0]["command"], "mod.open");
+        assert_eq!(
+            manifest["palette"][0]["args"]["name"],
+            module.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(manifest["overlay"], json!({"width":1,"height":1}));
+    }
+    let keys: Value = serde_json::from_slice(&fs::read(app.join("keys.json")).unwrap()).unwrap();
+    assert_eq!(
+        keys["global"]["alt-shift-i"],
+        json!({"command":"mod.open","args":{"name":"namedrop-name"}})
+    );
+    assert!(keys["global"].get("alt-shift-m").is_none());
+    assert_eq!(keys["global"]["alt-shift-s"], "person.changed");
+    f.run(false);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(app.join("keys.json")).unwrap()).unwrap(),
+        keys
+    );
+}
+
+#[test]
+fn remove_accepts_the_owned_legacy_panel_without_touching_layouts() {
+    let f = Fixture::new();
+    f.run(false);
+    let app = f.0.join("app");
+    let record_path = f.0.join("home/.config/namedrop/hc.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    for module in record["modules"].as_array().unwrap() {
+        fs::remove_dir_all(module.as_str().unwrap()).unwrap();
+    }
+    record.as_object_mut().unwrap().remove("modules");
+    let panel = app.join("mods/namedrop");
+    record["module"] = json!(panel);
+    record["inserted_keys"] = json!({"alt-shift-i":"namedrop.name"});
+    fs::write(&record_path, record.to_string()).unwrap();
+    fs::create_dir_all(&panel).unwrap();
+    fs::write(panel.join("main.js"), "old panel").unwrap();
+    fs::write(panel.join("mod.json"), LEGACY_PANEL_MANIFEST).unwrap();
+    fs::write(
+        app.join("keys.json"),
+        json!({"global":{"alt-shift-i":"namedrop.name","ctrl-k":"person.keep"}}).to_string(),
+    )
+    .unwrap();
+    fs::create_dir_all(app.join("layouts")).unwrap();
+    fs::write(app.join("layouts/main.json"), "personal layout").unwrap();
+    assert_eq!(f.run(true)["removed"], true);
+    assert!(!panel.exists());
+    assert_eq!(
+        fs::read_to_string(app.join("layouts/main.json")).unwrap(),
+        "personal layout"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(app.join("keys.json")).unwrap()).unwrap(),
+        json!({"global":{"ctrl-k":"person.keep"}})
+    );
+    assert!(!record_path.exists());
 }

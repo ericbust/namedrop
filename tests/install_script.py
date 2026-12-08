@@ -85,7 +85,7 @@ elif 'install' in args and 'hc' in args:
     state = Path(args[args.index('--plugin-state') + 1])
     launcher = str(state / 'runtime/namedrop')
     app = Path(os.environ.get('HERDR_APP_HOME') or str(home / '.config/herdr-app'))
-    module = app / 'mods/namedrop'
+    module = app / 'mods/namedrop-name'
     module.mkdir(parents=True, exist_ok=True)
     for asset in (state / 'runtime/herdr-app/namedrop').iterdir():
         shutil.copyfile(asset, module / asset.name)
@@ -570,9 +570,9 @@ class Installer(unittest.TestCase):
         self.assertEqual(output.count('[y/N]'), 1)
         self.assertIn('will also be repaired', output)
         staged = Path(state) / 'runtime/herdr-app/namedrop/main.js'
-        app = self.home / '.config/herdr-app/mods/namedrop/main.js'
+        app = self.home / '.config/herdr-app/mods/namedrop-name/main.js'
         self.assertEqual(staged.read_bytes(), app.read_bytes())
-        source = self.checkout / 'integrations/herdr-app/mods/namedrop/main.js'
+        source = self.checkout / 'integrations/herdr-app/launcher/main.js'
         source.write_bytes(source.read_bytes() + b'\n// v2 mod\n')
         self.binary.write_text(self.binary.read_text() + '\n# v2 runtime\n')
         shutil.copyfile(self.binary, self.checkout / 'bin/namedrop')
@@ -604,7 +604,7 @@ class Installer(unittest.TestCase):
                 staged = state / 'runtime/herdr-app/namedrop'
                 before_staged = self.snapshot(staged) if secondary == 'hc' else None
                 if secondary == 'hc':
-                    asset = self.checkout / 'integrations/herdr-app/mods/namedrop/main.js'
+                    asset = self.checkout / 'integrations/herdr-app/launcher/main.js'
                     asset.write_bytes(asset.read_bytes() + b'\n// updated asset\n')
                 old_revision = (state / 'runtime/current').readlink()
                 self.binary.write_text(self.binary.read_text() + '\n# new revision ' + requested + '\n')
@@ -652,7 +652,7 @@ class Installer(unittest.TestCase):
         before = (records / 'hc.json').read_bytes()
         staged = state / 'runtime/herdr-app/namedrop'
         before_staged = self.snapshot(staged)
-        source = self.checkout / 'integrations/herdr-app/mods/namedrop'
+        source = self.checkout / 'integrations/herdr-app/launcher'
         (source / 'main.js').write_text('new app asset')
         (source / 'unexpected-directory').mkdir()
         self.binary.write_text(self.binary.read_text() + '\n# updated runtime\n')
@@ -675,13 +675,13 @@ class Installer(unittest.TestCase):
         output = self.ok(self.run_install('--host', 'rex', '--yes'))
         self.assertIn('Herdr app', output)
         record = self.home / '.config/namedrop/hc.json'
-        self.assertEqual(json.loads(record.read_text())['module'], str(original / 'mods/namedrop'))
+        self.assertEqual(json.loads(record.read_text())['module'], str(original / 'mods/namedrop-name'))
         self.assertFalse((self.home / '.config/herdr-app').exists())
         self.env['HERDR_APP_HOME'] = str(moved)
         output = self.ok(self.run_install('--host', 'hc', '--yes'))
         self.assertIn('Rex', output)
         self.assertNotIn('Rex configuration are preserved', output)
-        self.assertEqual(json.loads(record.read_text())['module'], str(moved / 'mods/namedrop'))
+        self.assertEqual(json.loads(record.read_text())['module'], str(moved / 'mods/namedrop-name'))
 
     def test_rex_bin_dir_precedes_available_app_and_missing_hosts_are_explicit(self):
         self.script('herdr-app', '#!/bin/sh\nexit 98\n')
@@ -761,7 +761,7 @@ class Installer(unittest.TestCase):
         state = self.record('herdr')
         self.env['NAMEDROP_STATE_DIR'] = str(self.root / 'unused-state')
         source = state / 'runtime/herdr-app/namedrop'
-        shutil.copytree(self.checkout / 'integrations/herdr-app/mods/namedrop', source)
+        shutil.copytree(self.checkout / 'integrations/herdr-app/launcher', source)
         (source / 'main.js').write_text('Herdr owns this source')
         before = self.snapshot(state)
         self.script('herdr-app', '#!/bin/sh\nexit 98\n')
@@ -771,7 +771,7 @@ class Installer(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertIn('This archive publishes no runtime.', self.ok(self.run_install('--yes', *args, package=package)))
                 self.assertEqual(self.snapshot(state), before)
-                self.assertEqual((self.home / '.config/herdr-app/mods/namedrop/main.js').read_text(),
+                self.assertEqual((self.home / '.config/herdr-app/mods/namedrop-name/main.js').read_text(),
                                  'Herdr owns this source')
                 record = json.loads((self.home / '.config/namedrop/hc.json').read_text())
                 self.assertEqual(record['state'], str(state))
@@ -791,7 +791,7 @@ class Installer(unittest.TestCase):
                 if source.exists():
                     shutil.rmtree(source)
                 if scenario != 'missing-source':
-                    shutil.copytree(self.checkout / 'integrations/herdr-app/mods/namedrop', source)
+                    shutil.copytree(self.checkout / 'integrations/herdr-app/launcher', source)
                 if scenario == 'unlisted':
                     (self.home / '.config/herdr/plugins.json').write_text('[]')
                 before = self.snapshot(self.root)
@@ -804,7 +804,7 @@ class Installer(unittest.TestCase):
     def test_app_without_record_requires_herdr_activation(self):
         state = self.record('herdr', state=self.home / '.local/state/herdr/plugins/namedrop')
         source = state / 'runtime/herdr-app/namedrop'
-        shutil.copytree(self.checkout / 'integrations/herdr-app/mods/namedrop', source)
+        shutil.copytree(self.checkout / 'integrations/herdr-app/launcher', source)
         (self.home / '.config/namedrop/state-directory').unlink()
         before = self.snapshot(self.root)
         result = self.run_install('--yes', '--host', 'hc')

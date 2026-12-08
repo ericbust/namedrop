@@ -84,7 +84,7 @@ esac
                 checkout.join("scripts").join(script),
             );
         }
-        let mod_path = "integrations/herdr-app/mods/namedrop";
+        let mod_path = "integrations/herdr-app/launcher";
         fs::create_dir_all(checkout.join(mod_path)).unwrap();
         for entry in fs::read_dir(repo.join(mod_path)).unwrap() {
             let entry = entry.unwrap();

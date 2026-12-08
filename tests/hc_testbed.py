@@ -51,10 +51,8 @@ class ScratchSafety(unittest.TestCase):
                              ('app-home/herdr-app.sock', hc_lane.REAL_HOME / '.config/herdr/herdr.sock'),
                              ('app-home/layouts', hc_lane.REAL_HOME / '.config/herdr-app/layouts'),
                              ('app-home/layouts/hc-testbed.json', hc_lane.REAL_HOME / '.config/herdr-app/layouts/main.json'),
-                             ('app-home/mods/namedrop/main.js', hc_lane.REAL_HOME / '.config/herdr-app/mods/namedrop/main.js'),
-                             ('reply-notifications.jsonl', hc_lane.REAL_HOME / '.claude/settings.json'),
-                             ('bin/observe-herdr-app', hc_lane.REAL_HOME / '.claude/settings.json'),
-                             ('app-notification-calls.jsonl', hc_lane.REAL_HOME / '.claude/settings.json'),
+                             ('app-home/mods', hc_lane.REAL_HOME / '.config/herdr-app/mods'),
+                             ('app-home/mods/namedrop-name/main.js', hc_lane.REAL_HOME / '.config/herdr-app/mods/namedrop-name/main.js'),
                              ('Herdr.app/Contents/MacOS/Herdr', hc_lane.REAL_HOME / '.local/bin/herdr-app'),
                              ('source.json', hc_lane.REAL_HOME / '.codex/config.toml'),
                              ('home/.codex', hc_lane.REAL_HOME / '.codex'),
@@ -78,21 +76,10 @@ class ScratchSafety(unittest.TestCase):
                 finally:
                     path.unlink()
 
-    def test_product_processes_select_lane_owned_app_observer(self):
-        hc_live.observe_notifications(self.lane)
+    def test_product_processes_select_scratch_app_binary(self):
         with mock.patch.object(self.lane, 'hcx', return_value=SimpleNamespace(stdout='PATH=/usr/bin:/bin\n')):
             environment = self.lane.environment()
-        self.assertEqual(environment['HERDR_APP_BIN_PATH'], str(self.lane.root / 'bin/observe-herdr-app'))
-        self.assertTrue(os.access(environment['HERDR_APP_BIN_PATH'], os.X_OK))
-
-    def test_saved_hosts_with_old_observer_require_fresh_before_rewriting_evidence(self):
-        self.lane.state['hc_app_started'] = True
-        evidence = self.lane.root / 'notification-observer.json'
-        evidence.write_text('{"source_restored":true}')
-        with self.assertRaisesRegex(RuntimeError, 'saved hosts.*--fresh'):
-            hc_live.observe_notifications(self.lane)
-        self.assertEqual(evidence.read_text(), '{"source_restored":true}')
-        self.assertFalse((self.lane.root / 'bin/observe-herdr-app').exists())
+        self.assertEqual(environment['HERDR_APP_BIN_PATH'], str(self.lane.root / 'Herdr.app/Contents/MacOS/Herdr'))
 
     def test_missing_socket_does_not_start_a_core(self):
         with mock.patch.dict(os.environ, {}, clear=False), mock.patch('subprocess.run') as run:
@@ -540,7 +527,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
         self.assertEqual(keys, [])
         self.assertNotIn('terminal.send', [c.args[0] for c in self.lane.rpc.ok.call_args_list])
 
-    def test_hidden_scratch_app_layout_is_reapplied_on_reuse_and_keeps_dock(self):
+    def test_hidden_scratch_app_layout_is_reapplied_without_opening_mods(self):
         self.lane.state['hc_app_started'] = True
         (self.lane.root / 'app-home/layouts').mkdir(parents=True)
         result = SimpleNamespace(returncode=0, stdout='', stderr='')
@@ -552,12 +539,57 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
         self.assertTrue(all(c.args[:2] == ('--app', 'status') for c in hcx.call_args_list))
         app.assert_any_call('layout.switch', name='hc-testbed')
         app.assert_any_call('app.zoom_reset')
-        namedrop.assert_called_once_with('hc', 'dock')
+        namedrop.assert_not_called()
+        self.assertFalse(any(c.args[0] == 'mod.open' for c in app.call_args_list))
         layout = json.loads((self.lane.root / 'app-home/layouts/hc-testbed.json').read_text())
         self.assertEqual(layout['type'], 'row')
         self.assertEqual(layout['font_size'], 12)
         main = layout['children'][0]['children'][1]
         self.assertEqual(main['content'], {'tab': 'active'})
+
+
+class PopupLaunchers(unittest.TestCase):
+    def test_every_popup_uses_focused_terminal_launcher_and_retires_helper(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            module = hc_live.load_test('hc_popups', REPO)
+            calls = []
+            active = []
+            paused = [False]
+            lane = SimpleNamespace(root=Path(temporary), link=REPO, endpoint='hc:fixture',
+                                   binary=REPO / 'target/debug/namedrop', state={'terminals': {'claude': 't1'}})
+            def app(command, **params):
+                calls.append((command, params))
+                if command == 'mod.open':
+                    action = params['name'].removeprefix('namedrop-')
+                    if action in ('pause', 'resume', 'activate'):
+                        paused[0] = action == 'pause' or (paused[0] and action == 'activate')
+                        return {'ok': True}
+                    active.append({'address': 'popup-' + action, 'pid': 100,
+                                   'labels': {'namedrop.popup': 'true'}, 'argv': ['namedrop', 'ui', 'run', action]})
+                elif command == 'overlay.close':
+                    active.clear()
+                return {'ok': True}
+            def rpc(method, params):
+                if method == 'terminal.list':
+                    return {'terminals': list(active)}
+                if method == 'terminal.read':
+                    action = params['terminal'].removeprefix('popup-')
+                    return {'text': '\n'.join(next(needles for _, name, needles in module.SCREENS if name == action))}
+                self.fail((method, params))
+            lane.app = app
+            lane.app_status = lambda: {'overlays': ['layout'] if active else [], 'errors': []}
+            lane.pane_command = lambda _args, _name: {'data': {'issues': [{'code': 'ND-SPACE-001'}] if paused[0] else []}}
+            lane.rpc = SimpleNamespace(ok=rpc)
+            with mock.patch.object(module, 'alive', side_effect=lambda _pid: bool(active)), \
+                 mock.patch.object(module, 'POPUP_HOLD', 0), contextlib.redirect_stdout(io.StringIO()):
+                report = module.run(lane)
+            self.assertEqual([case['action'] for case in report['cases']][5:], ['pause', 'resume', 'activate'])
+            self.assertEqual(len(report['cases']), 8)
+            self.assertTrue(all(case['passed'] for case in report['cases']))
+            for _, action, _ in module.SCREENS:
+                index = calls.index(('mod.open', {'name': 'namedrop-' + action}))
+                self.assertEqual(calls[index - 1], ('pane.focus', {'terminal': 't1'}))
+            self.assertFalse(active)
 
 
 class FailedReports(unittest.TestCase):
@@ -720,7 +752,7 @@ class InstallDoctor(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(hc_live, 'up', return_value=self.lane))
             stack.enter_context(mock.patch.object(hc_live, 'naming_check', side_effect=naming))
-            for action in ('exchange_check', 'popups_check', 'toast_check', 'backlog_check', 'down', 'safety_check'):
+            for action in ('exchange_check', 'popups_check', 'typed_mention_check', 'backlog_check', 'down', 'safety_check'):
                 stack.enter_context(mock.patch.object(hc_live, action))
             stack.enter_context(mock.patch.object(testbed, 'testbed_home', return_value=self.lane.root))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
@@ -1033,174 +1065,34 @@ class RoundFiveCleanup(unittest.TestCase):
                 hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
         setup.assert_not_called()
 
-    def test_reused_run_discards_previous_notification_log_and_hops(self):
-        (self.lane.root / 'reply-notifications.jsonl').write_text('stale notification\n')
-        (self.lane.root / 'app-notification-calls.jsonl').write_text('stale app call\n')
-        self.lane.state['notification_hops'] = [{'exchange': 'ping'}]
+    def test_reused_run_discards_previous_typed_mention_reply(self):
+        self.lane.state['typed_mention_reply'] = {'message_id': 'stale'}
         with mock.patch.object(hc_lane, 'snapshot', return_value={}), \
              mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
              mock.patch.object(self.lane, 'setup', side_effect=RuntimeError('offline startup')), \
              mock.patch.object(self.lane, 'stop'):
             with self.assertRaisesRegex(RuntimeError, 'offline startup'):
                 hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
-        self.assertEqual((self.lane.root / 'reply-notifications.jsonl').read_text(), '')
-        self.assertNotIn('notification_hops', self.lane.state)
-        self.assertEqual((self.lane.root / 'app-notification-calls.jsonl').read_text(), '')
+        self.assertNotIn('typed_mention_reply', self.lane.state)
 
 
-class ReplyNotifications(unittest.TestCase):
+class TypedMentionReceipts(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir='/tmp')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.reply = dict(message_id='reply-toast', body='toast', recorded_at_ms=2000,
-                          settled=True, reply_mode='return_to_source')
-        self.lane = SimpleNamespace(root=self.root, state={'typed_mention_reply': self.reply})
-
-    def notices(self, rows):
-        (self.root / 'reply-notifications.jsonl').write_text('\n'.join(json.dumps(dict(
-            boundary='herdr-app do', response={'ok': True}, returncode=0,
-            command='namedrop.toast:{"title":"@codex replied","body":"toast"}', **row)) for row in rows))
-
-    def test_unrelated_early_and_overlay_only_notices_fail(self):
-        for notice in ({'overlay': 'toast', 'observed_at_ms': 9000},
-                       {'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2000},
-                       {'kind': 'notify', 'content': 'unrelated startup', 'observed_at_ms': 9000},
-                       {'kind': 'notify', 'content': '@codex replied\npong', 'observed_at_ms': 9000},
-                       {'kind': 'notify', 'content': '@claude replied\ntoast', 'observed_at_ms': 9000},
-                       {'kind': 'notify', 'content': '@codex replied-extra\ntoast', 'observed_at_ms': 9000}):
-            self.notices([notice])
-            with self.assertRaisesRegex(RuntimeError, 'no reply notification'):
-                hc_live.reply_toast_check(self.lane)
-
-    def test_only_a_settled_return_to_source_reply_can_pass(self):
-        self.notices([{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2001}])
-        self.assertIn('return_to_source reply', hc_live.reply_toast_check(self.lane))
-        for change in ({'reply_mode': 'agent_thread'}, {'settled': False}):
-            self.lane.state['typed_mention_reply'] = dict(self.reply, **change)
-            with self.assertRaisesRegex(RuntimeError, 'settled typed-mention return_to_source'):
-                hc_live.reply_toast_check(self.lane)
-        self.lane.state = {'notification_hops': [{'exchange': 'ping'}, {'exchange': 'pong'}]}
-        with self.assertRaisesRegex(RuntimeError, 'settled typed-mention return_to_source'):
-            hc_live.reply_toast_check(self.lane)
-
-    def app_fixture(self):
-        mod = self.root / 'app-home/mods/namedrop/main.js'
-        mod.parent.mkdir(parents=True)
-        original = b'import { nextCommand, notify, props } from "herdr";\n'
-        mod.write_bytes(original)
-        app = self.root / 'Herdr.app/Contents/MacOS/Herdr'
-        app.parent.mkdir(parents=True)
-        app.write_text('#!' + sys.executable + '\n' + """import json, os, pathlib, sys
-root = pathlib.Path(__file__).resolve().parents[3]
-(root / 'forwarded.json').write_text(json.dumps({'args': sys.argv[1:], 'home': os.environ['HERDR_APP_HOME']}))
-reply = json.loads((root / 'fixture-response.json').read_text())
-sys.stdout.write(reply['stdout'])
-sys.stderr.write(reply['stderr'])
-if reply.get('signal'):
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os.kill(os.getpid(), reply['signal'])
-sys.exit(reply['code'])
-""")
-        app.chmod(0o700)
-        (self.root / 'bin').mkdir()
-        hc_live.observe_notifications(self.lane)
-        self.assertEqual(mod.read_bytes(), original, 'observer must leave the shipped mod byte-identical')
-        return mod, original
-
-    def app_call(self, command, response=None):
-        response = response or {'code': 0, 'stdout': '{"ok":true}\n', 'stderr': ''}
-        (self.root / 'fixture-response.json').write_text(json.dumps(response))
-        argv = ['do', command, '{}']
-        result = subprocess.run([str(self.root / 'bin/observe-herdr-app'), *argv],
-            env=dict(os.environ, HERDR_APP_HOME=str(self.root / 'app-home')), capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (response['code'], response['stdout'], response['stderr']))
-        self.assertEqual(json.loads((self.root / 'forwarded.json').read_text()),
-                         {'args': argv, 'home': str(self.root / 'app-home')})
-        return list(livetest.json_lines((self.root / 'reply-notifications.jsonl').read_text().splitlines()))
-
-    def test_observer_survives_shipped_mod_reload_and_records_accepted_product_effect(self):
-        mod, original = self.app_fixture()
-        self.app_call('namedrop.ping')
-        for title, body in [('@claude replied', 'ping'), ('@codex replied', 'toast')]:
-            mod.write_bytes(original)
-            hc_live.observe_notifications(self.lane)
-            notices = self.app_call('namedrop.toast:' + json.dumps({'title': title, 'body': body}))
-        self.assertEqual(mod.read_bytes(), original)
-        self.assertEqual([n['content'] for n in notices], ['@claude replied\nping', '@codex replied\ntoast'])
-        self.assertTrue(all(n['boundary'] == 'herdr-app do' and n['response'] == {'ok': True}
-                            and n['observed_at_ms'] > 2000 for n in notices))
-        self.assertIn('return_to_source reply', hc_live.reply_toast_check(self.lane))
-
-    def test_observer_preserves_refusals_and_does_not_accept_failed_or_invalid_toasts(self):
-        self.app_fixture()
-        for response in ({'code': 1, 'stdout': '{"error":"mod unloaded"}\n', 'stderr': 'refused\n'},
-                         {'code': 0, 'stdout': '{"error":"mod unloaded"}\n', 'stderr': ''},
-                         {'code': 0, 'stdout': 'not JSON\n', 'stderr': ''}):
-            self.assertEqual(self.app_call('namedrop.toast:{"title":"@claude","body":"ping"}', response), [])
-        self.assertEqual(self.app_call('namedrop.toast:bad-json'), [])
-        self.assertEqual(self.app_call('namedrop.toast:{"title":42,"body":"ping"}'), [])
-        self.assertEqual(self.app_call('namedrop.toast:' + json.dumps({'title': '@claude', 'body': 'x' * 1025})), [])
-        calls = list(livetest.json_lines((self.root / 'app-notification-calls.jsonl').read_text().splitlines()))
-        self.assertEqual(len(calls), 6)
-        self.assertEqual(calls[0]['response'], {'error': 'mod unloaded'})
-        self.assertEqual(calls[0]['returncode'], 1)
-
-    def test_signaled_app_preserves_partial_output_and_records_no_notification(self):
-        self.app_fixture()
-        self.assertEqual(self.app_call('namedrop.ping',
-            {'code': -15, 'signal': 15, 'stdout': 'partial stdout', 'stderr': 'partial stderr'}), [])
-
-    def test_status_passes_through_without_creating_notification_receipts(self):
-        self.app_fixture()
-        (self.root / 'fixture-response.json').write_text(json.dumps(
-            {'code': 7, 'stdout': 'fixture status\n', 'stderr': 'fixture diagnostic\n'}))
-        result = subprocess.run([str(self.root / 'bin/observe-herdr-app'), 'status'],
-            env=dict(os.environ, HERDR_APP_HOME=str(self.root / 'app-home')), capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (7, 'fixture status\n', 'fixture diagnostic\n'))
-        self.assertEqual(json.loads((self.root / 'forwarded.json').read_text())['args'], ['status'])
-        self.assertEqual((self.root / 'app-notification-calls.jsonl').read_text(), '')
-        self.assertEqual((self.root / 'reply-notifications.jsonl').read_text(), '')
-
-    def test_native_observer_rows_without_accepted_app_response_cannot_pass(self):
-        rows = [{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 9000}]
-        (self.root / 'reply-notifications.jsonl').write_text(json.dumps(rows[0]) + '\n')
-        with self.assertRaisesRegex(RuntimeError, 'no reply notification'):
-            hc_live.reply_toast_check(self.lane)
-
-    def test_missing_toast_quotes_available_notifications_and_expected_reply(self):
-        self.notices([{'kind': 'notify', 'content': '@claude replied\nping', 'observed_at_ms': 2001}])
-        with self.assertRaises(RuntimeError) as raised:
-            hc_live.reply_toast_check(self.lane)
-        detail = str(raised.exception)
-        for text in ('return_to_source', 'reply-toast', 'toast', '@codex replied', '@claude replied',
-                     'reply-notifications.jsonl', 'app-notification-calls.jsonl'):
-            self.assertIn(text, detail)
-        evidence = json.loads((self.root / 'reply-notification-matches.json').read_text())
-        self.assertEqual(evidence[0]['hop']['message_id'], 'reply-toast')
-        self.assertEqual(evidence[0]['notices'], [])
-
-
-class TypedMentionNotifications(unittest.TestCase):
-    notices = ReplyNotifications.notices
-
-    def setUp(self):
-        ReplyNotifications.setUp(self)
+        self.lane = SimpleNamespace(root=self.root, state={})
         self.lane.endpoint = 'hc:fixture'
         self.lane.state.update(space='sp1', terminals={'claude': 't2', 'codex': 't3'})
         self.lane.profile = mock.Mock()
         self.lane.pane_command = mock.Mock(return_value={'data': {'status': 'healthy', 'issues': []}})
         self.lane.rpc = mock.Mock()
         self.lane.rpc.ok.side_effect = self.rpc
-        self.prompt = '@codex reply with the single word toast'
+        self.prompt = '@codex reply with the single word received'
         self.input = ''
         self.rewind = False
         self.escape_count = 0
         self.deliver = True
-        self.notify = True
         self.mutation = None
         self.sent = []
         self.keys = []
@@ -1251,7 +1143,7 @@ class TypedMentionNotifications(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.path, isolation_level=None)) as db:
             for mid, author, recipient, parent, kind, grammar, body, at in (
                     ('ask', 'claude', 'codex', None, 'human', 'mention-hook/v1', self.prompt, 1001),
-                    ('reply', 'codex', 'claude', 'ask', 'agent_session', 'mention-return/v1', 'toast', 2000)):
+                    ('reply', 'codex', 'claude', 'ask', 'agent_session', 'mention-return/v1', 'received', 2000)):
                 db.execute('INSERT INTO collaboration_messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
                     ('hc:fixture', 'sp1', mid, 'thread', at, author, parent, body, kind, grammar, body, at))
                 scope = ('hc:fixture', 'sp1')
@@ -1264,17 +1156,15 @@ class TypedMentionNotifications(unittest.TestCase):
                     scope + (mid, 'reply' if mid == 'ask' else 'no_reply'))
             if self.mutation:
                 db.execute(self.mutation)
-        if self.notify:
-            self.notices([{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2001}])
 
     def run_check(self, on_sleep=None):
         import itertools
         with mock.patch.object(hc_live.livetest, 'now_ms', return_value=1000), \
              mock.patch.object(hc_live.time, 'monotonic', side_effect=itertools.count()), \
              mock.patch.object(hc_live.time, 'sleep', side_effect=on_sleep):
-            return hc_live.toast_check(self.lane)
+            return hc_live.typed_mention_check(self.lane)
 
-    def test_person_prompt_stored_once_toasts_and_clears_input_with_empty_backlog(self):
+    def test_person_prompt_stored_once_and_clears_input_with_empty_backlog(self):
         self.assertIn('one request/reply, 0 retries after 45s', self.run_check())
         self.assertEqual(self.sent, [{'terminal': 't2', 'text': self.prompt}])
         self.assertEqual(self.lane.state['typed_mention_reply']['reply_mode'], 'return_to_source')
@@ -1284,21 +1174,13 @@ class TypedMentionNotifications(unittest.TestCase):
         self.assertFalse(self.rewind)
         self.assertEqual(len(self.keys), 2)
 
-    def test_missing_return_to_source_toast_fails_with_receipts_and_cleans_input(self):
-        self.notify = False
-        with self.assertRaisesRegex(RuntimeError, 'after stored reply reply.*accepted toast evidence'):
-            self.run_check()
-        self.assertEqual(self.input, '')
-        self.assertTrue((self.root / 'typed-mention.json').exists())
-        self.assertTrue((self.root / 'reply-notification-matches.json').exists())
-
     def test_unsent_mention_fails_and_cleans_input(self):
         self.deliver = False
         with self.assertRaisesRegex(RuntimeError, 'did not settle'):
             self.run_check()
         self.assertEqual(self.input, '')
 
-    def test_reply_and_toast_can_arrive_after_the_send_returns(self):
+    def test_reply_can_arrive_after_the_send_returns(self):
         self.deliver = False
         seeded = False
         def deliver(_seconds):
@@ -1307,12 +1189,6 @@ class TypedMentionNotifications(unittest.TestCase):
                 self.seed()
                 seeded = True
         self.assertIn('return_to_source reply', self.run_check(deliver))
-
-    def test_toast_can_arrive_after_settlement(self):
-        self.notify = False
-        def notify(_seconds):
-            self.notices([{'kind': 'notify', 'content': '@codex replied\ntoast', 'observed_at_ms': 2001}])
-        self.assertIn('return_to_source reply', self.run_check(notify))
 
     def test_late_duplicate_during_watch_fails_and_cleans_input(self):
         def duplicate(_seconds):
@@ -1655,7 +1531,6 @@ class RoundEightStartup(unittest.TestCase):
              mock.patch.object(hc_lane.Lane, 'connect', connect), \
              mock.patch.object(hc_lane.Lane, 'environment', return_value={}), \
              mock.patch.object(hc_lane.Lane, 'build_install'), \
-             mock.patch.object(hc_live, 'observe_notifications'), \
              mock.patch.object(hc_lane.Lane, 'app', side_effect=fail_after_start), \
              mock.patch.object(hc_lane, 'snapshot', return_value={}), \
              mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
