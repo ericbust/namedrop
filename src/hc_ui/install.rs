@@ -402,7 +402,7 @@ fn install_files_inner(
             crate::install::replace_if_changed(&lease, &module.join(name), &text, Some(0o600))?;
         }
     }
-    remove_owned_mod(&app.join("mods/namedrop"), &["main.js","mod.json","model.js","keys.json","config.json"])?;
+    remove_legacy_panel(&app.join("mods/namedrop"))?;
     let shell = crate::install::install_shell_command(&lease, home, launcher, state)?;
     crate::install::codex_sandbox::activate(
         &lease,
@@ -504,16 +504,35 @@ fn remove_app_files(
             .is_none()
             .then(|| module.to_path_buf()),
     ) {
-        remove_owned_mod(
-            &path,
-            &[
-                "main.js",
-                "mod.json",
-                "model.js",
-                "keys.json",
-                "config.json",
-            ],
-        )?;
+        remove_legacy_panel(&path)?;
+    }
+    Ok(())
+}
+
+const LEGACY_PANEL_FILES: [&str; 5] = [
+    "main.js",
+    "model.js",
+    "keys.json",
+    "config.json",
+    "mod.json",
+];
+
+/// Removes Namedrop's retired panel; a person's own mod named namedrop stays.
+/// mod.json goes last, so an interrupted removal is still recognized next time.
+fn remove_legacy_panel(module: &Path) -> Result<(), String> {
+    let legacy = fs::read_to_string(module.join("mod.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|manifest| {
+            manifest["title"] == "Namedrop"
+                && manifest["palette"].as_array().is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry["command"] == "mod.open" && entry["args"]["name"] == "namedrop"
+                    })
+                })
+        });
+    if legacy {
+        remove_owned_mod(module, &LEGACY_PANEL_FILES)?;
     }
     Ok(())
 }
@@ -761,6 +780,45 @@ mod tests {
         }
     }
 
+    fn legacy_contents(name: &str) -> String {
+        if name == "mod.json" {
+            json!({"place":"none","title":"Namedrop","palette":[
+                {"title":"Namedrop: Open panel","command":"mod.open","args":{"name":"namedrop"}},
+                {"title":"Namedrop: Activate","command":"namedrop.activate"}]})
+            .to_string()
+        } else {
+            name.to_owned()
+        }
+    }
+
+    #[test]
+    fn a_personal_mod_named_namedrop_is_left_alone() {
+        let root = std::env::temp_dir().join(format!("nd-hc-personal-mod-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let module = root.join("mods/namedrop");
+        fs::create_dir_all(&module).unwrap();
+        for name in [
+            "main.js",
+            "mod.json",
+            "model.js",
+            "keys.json",
+            "config.json",
+        ] {
+            fs::write(module.join(name), name).unwrap();
+        }
+        remove_legacy_panel(&module).unwrap();
+        for name in [
+            "main.js",
+            "mod.json",
+            "model.js",
+            "keys.json",
+            "config.json",
+        ] {
+            assert_eq!(fs::read_to_string(module.join(name)).unwrap(), name);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn legacy_removal_keeps_personal_files_and_layouts() {
         let root = std::env::temp_dir().join(format!("nd-hc-legacy-{}", std::process::id()));
@@ -775,7 +833,7 @@ mod tests {
             "config.json",
             "personal.txt",
         ] {
-            fs::write(module.join(name), name).unwrap();
+            fs::write(module.join(name), legacy_contents(name)).unwrap();
         }
         fs::create_dir_all(root.join("layouts")).unwrap();
         fs::write(root.join("layouts/main.json"), "personal layout").unwrap();
@@ -894,7 +952,7 @@ mod tests {
                         "config.json",
                         "personal.txt",
                     ] {
-                        fs::write(legacy.join(name), name).unwrap();
+                        fs::write(legacy.join(name), legacy_contents(name)).unwrap();
                     }
                     let record = if recorded_new {
                         let module = app.join("mods/namedrop-name");

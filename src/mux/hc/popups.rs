@@ -14,7 +14,6 @@ pub(crate) const INTERVAL: Duration = Duration::from_millis(250);
 const VIEW_GRACE: Duration = Duration::from_secs(5);
 
 pub(crate) const SOCKET_LABEL: &str = "namedrop.popup_socket";
-const MAX_FAILURES: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Popup {
@@ -117,12 +116,13 @@ impl Janitor {
                 failures: 0,
                 next_check: now,
             });
-            if lifetime.failures >= MAX_FAILURES || now < lifetime.next_check {
+            if now < lifetime.next_check {
                 continue;
             }
             lifetime.next_check = now + INTERVAL;
             match view(&popup) {
                 Ok(visible) => {
+                    lifetime.failures = 0;
                     if visible {
                         lifetime.seen = true;
                     } else if lifetime.seen || now >= lifetime.deadline {
@@ -138,7 +138,7 @@ impl Janitor {
                     }
                     lifetime.failures += 1;
                     lifetime.next_check =
-                        now + Duration::from_secs((1 << (lifetime.failures - 1)).min(30));
+                        now + Duration::from_secs((1u64 << (lifetime.failures - 1).min(5)).min(30));
                 }
             }
         }
@@ -255,34 +255,56 @@ mod tests {
     }
 
     #[test]
-    fn unrecognized_view_replies_back_off_and_eventually_stop_polling() {
+    fn failures_back_off_to_thirty_seconds_and_never_abandon_the_popup() {
+        // An app restart must not strand a popup: checks slow down, then resume.
         let mut janitor = Janitor::default();
         let now = Instant::now();
-        let mut checked_at = Vec::new();
-        for tick in 0..1000 {
+        let mut checks = Vec::new();
+        for tick in 0..2400 {
+            let at = Duration::from_millis(tick * 250);
             janitor.check(
-                now + Duration::from_millis(tick * 250),
+                now + at,
                 vec![popup()],
                 |_| {
-                    checked_at.push(tick * 250);
-                    Err(MuxError::Protocol("unrecognized view reply".into()))
+                    checks.push(at);
+                    Err(MuxError::Unavailable("app restarting".into()))
                 },
-                |_| panic!("unknown view state must not kill the popup"),
+                |_| panic!("an unknown view is never killed"),
             );
         }
+        let gaps: Vec<_> = checks
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_secs())
+            .collect();
+        assert_eq!(&gaps[..6], &[1, 2, 4, 8, 16, 30]);
+        assert!(gaps[6..].iter().all(|gap| *gap == 30), "{gaps:?}");
+        assert!(
+            checks.last().unwrap().as_secs() >= 570,
+            "still checking after ten minutes"
+        );
+        let mut killed = Vec::new();
+        janitor.check(
+            now + Duration::from_secs(700),
+            vec![popup()],
+            |_| Ok(false),
+            |terminal| {
+                killed.push(terminal.to_owned());
+                Ok(())
+            },
+        );
         assert_eq!(
-            checked_at,
-            [0, 1000, 3000, 7000, 15000, 31000, 61000, 91000]
+            killed,
+            ["t1"],
+            "the app came back and the closed popup is reaped"
         );
     }
 
     #[test]
-    fn successful_probes_do_not_reset_the_failure_budget() {
+    fn a_successful_check_resets_the_backoff() {
         let mut janitor = Janitor::default();
         let now = Instant::now();
         let mut checks = 0;
-        let mut failures = 0;
-        for tick in 0..2000 {
+        for tick in 0..400 {
             janitor.check(
                 now + Duration::from_millis(tick * 250),
                 vec![popup()],
@@ -291,15 +313,14 @@ mod tests {
                     if checks % 2 == 0 {
                         Ok(true)
                     } else {
-                        failures += 1;
                         Err(MuxError::Protocol("unrecognized view reply".into()))
                     }
                 },
                 |_| panic!("view is either shown or unknown"),
             );
         }
-        assert_eq!(failures, 8);
-        assert_eq!(checks, 15);
+        // Each failure waits 1 s, each success one 250 ms interval: about 80 checks in 100 s.
+        assert!(checks > 60, "{checks}");
     }
 
     #[test]

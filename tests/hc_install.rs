@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The retired 1.14 pre-release panel manifest: removal recognizes it by this shape.
+const LEGACY_PANEL_MANIFEST: &str = r#"{"place":"none","title":"Namedrop","palette":[{"title":"Namedrop: Open panel","command":"mod.open","args":{"name":"namedrop"}}]}"#;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -473,7 +476,12 @@ fn repair_replaces_the_owned_panel_with_launchers_and_migrates_only_owned_keys()
         "keys.json",
         "config.json",
     ] {
-        fs::write(panel.join(name), "old panel").unwrap();
+        let text = if name == "mod.json" {
+            LEGACY_PANEL_MANIFEST
+        } else {
+            "old panel"
+        };
+        fs::write(panel.join(name), text).unwrap();
     }
     fs::write(panel.join("personal.txt"), "keep").unwrap();
     fs::write(
@@ -538,6 +546,7 @@ fn remove_accepts_the_owned_legacy_panel_without_touching_layouts() {
     fs::write(&record_path, record.to_string()).unwrap();
     fs::create_dir_all(&panel).unwrap();
     fs::write(panel.join("main.js"), "old panel").unwrap();
+    fs::write(panel.join("mod.json"), LEGACY_PANEL_MANIFEST).unwrap();
     fs::write(
         app.join("keys.json"),
         json!({"global":{"alt-shift-i":"namedrop.name","ctrl-k":"person.keep"}}).to_string(),

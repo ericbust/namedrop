@@ -180,7 +180,10 @@ def run(lane):
 
 
 def launchers(lane, report, save):
-    """Pause, resume and activate through the launcher mods, as the palette and keys do."""
+    """Pause and resume through the launcher mods, as the palette and keys do, then run activate.
+
+    Activate runs on the already active space, so it proves only that the launcher runs and closes.
+    """
     target = lane.state['terminals']['claude']
 
     def codes(name):

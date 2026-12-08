@@ -1819,7 +1819,7 @@
         [439, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
         [464, "Invalid recorded Herdr app mod path"],
         [469, "Invalid recorded Herdr app mod path"],
-        [562, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
+        [581, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
         [45, "../../integrations/herdr-app/launcher/main.js"],
         [46, "../../integrations/herdr-app/launcher/mod.json"]
       ]
@@ -2325,9 +2325,9 @@
       "reason": "Herdr app adapter or launcher-only paths and diagnostics. Herdr and Rex retain their existing behavior.",
       "literals": [
         [16, "namedrop.popup_socket"],
-        [27, "namedrop.popup"],
-        [31, "herdr-app.sock"],
-        [53, "hc-popup-janitor"],
+        [26, "namedrop.popup"],
+        [30, "herdr-app.sock"],
+        [52, "hc-popup-janitor"],
         [135, "Herdr app popup {} view check failed: {error}"],
         [185, "Herdr app returned no view result"]
       ]
