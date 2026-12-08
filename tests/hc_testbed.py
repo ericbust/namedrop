@@ -554,12 +554,16 @@ class PopupLaunchers(unittest.TestCase):
             module = hc_live.load_test('hc_popups', REPO)
             calls = []
             active = []
+            paused = [False]
             lane = SimpleNamespace(root=Path(temporary), link=REPO, endpoint='hc:fixture',
                                    binary=REPO / 'target/debug/namedrop', state={'terminals': {'claude': 't1'}})
             def app(command, **params):
                 calls.append((command, params))
                 if command == 'mod.open':
                     action = params['name'].removeprefix('namedrop-')
+                    if action in ('pause', 'resume', 'activate'):
+                        paused[0] = action == 'pause' or (paused[0] and action == 'activate')
+                        return {'ok': True}
                     active.append({'address': 'popup-' + action, 'pid': 100,
                                    'labels': {'namedrop.popup': 'true'}, 'argv': ['namedrop', 'ui', 'run', action]})
                 elif command == 'overlay.close':
@@ -573,12 +577,14 @@ class PopupLaunchers(unittest.TestCase):
                     return {'text': '\n'.join(next(needles for _, name, needles in module.SCREENS if name == action))}
                 self.fail((method, params))
             lane.app = app
-            lane.app_status = lambda: {'overlays': ['layout'] if active else []}
+            lane.app_status = lambda: {'overlays': ['layout'] if active else [], 'errors': []}
+            lane.pane_command = lambda _args, _name: {'data': {'issues': [{'code': 'ND-SPACE-001'}] if paused[0] else []}}
             lane.rpc = SimpleNamespace(ok=rpc)
             with mock.patch.object(module, 'alive', side_effect=lambda _pid: bool(active)), \
-                 contextlib.redirect_stdout(io.StringIO()):
+                 mock.patch.object(module, 'POPUP_HOLD', 0), contextlib.redirect_stdout(io.StringIO()):
                 report = module.run(lane)
-            self.assertEqual(len(report['cases']), 5)
+            self.assertEqual([case['action'] for case in report['cases']][5:], ['pause', 'resume', 'activate'])
+            self.assertEqual(len(report['cases']), 8)
             self.assertTrue(all(case['passed'] for case in report['cases']))
             for _, action, _ in module.SCREENS:
                 index = calls.index(('mod.open', {'name': 'namedrop-' + action}))

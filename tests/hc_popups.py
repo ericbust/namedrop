@@ -24,6 +24,11 @@ SCREENS = (
 )
 
 
+# Longer than the bridge's 5 s first-view deadline: a popup the person is
+# looking at must outlive it.
+POPUP_HOLD = 8
+
+
 def assert_exhaustive(repo=REPO):
     """Fail when the Rust enum or adapter gains a screen absent from this test."""
     effect = (repo / 'src/mux/effect.rs').read_text()
@@ -128,8 +133,12 @@ def run(lane):
                 case['no_parent'] = True
                 case['popup_label'] = True
                 case['rm_requested'] = True
-                if not alive(popup['pid']):
-                    raise AssertionError('popup process already exited before close')
+                time.sleep(POPUP_HOLD)
+                if not alive(popup['pid']) or all(t['address'] != popup['address'] for t in terminals()):
+                    raise AssertionError(f'popup ended while shown for {POPUP_HOLD}s')
+                if lane.app_status()['overlays'].count('layout') <= baseline:
+                    raise AssertionError(f'popup overlay closed while shown for {POPUP_HOLD}s')
+                case['held_seconds'] = POPUP_HOLD
                 lane.app('overlay.close', id='terminal-peek')
                 retire(popup, case)
                 wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
@@ -158,6 +167,7 @@ def run(lane):
                     case['cleanup_error'] = f'{type(error).__name__}: {error}'
                     case['passed'] = False
                 save()
+        launchers(lane, report, save)
     except Exception as error:
         report['error'] = f'{type(error).__name__}: {error}'
     finally:
@@ -165,8 +175,39 @@ def run(lane):
     failed = [case['action'] for case in report['cases'] if not case['passed']]
     if report.get('error') or failed:
         raise AssertionError(f'popup checks failed: {failed or report["error"]}; evidence: {output}')
-    print(f'PASS {len(SCREENS)} hc popup screens; evidence: {output}')
+    print(f'PASS {len(SCREENS)} hc popup screens and 3 launcher actions; evidence: {output}')
     return report
+
+
+def launchers(lane, report, save):
+    """Pause, resume and activate through the launcher mods, as the palette and keys do."""
+    target = lane.state['terminals']['claude']
+
+    def codes(name):
+        issues = lane.pane_command(['doctor'], name).get('data', {}).get('issues', [])
+        return {issue.get('code') for issue in issues}
+
+    for action, paused in (('pause', True), ('resume', False), ('activate', False)):
+        case = {'screen': None, 'action': action, 'target': target, 'passed': False}
+        report['cases'].append(case)
+        try:
+            lane.app('pane.focus', terminal=target)
+            result = lane.app('mod.open', name='namedrop-' + action)
+            case['command'] = {'command': 'mod.open', 'name': 'namedrop-' + action, 'response': result}
+            if not result.get('ok'):
+                raise AssertionError(f'{action} launcher refused: {result}')
+            seen = wait_for(lambda: codes('doctor-' + action),
+                            lambda found: ('ND-SPACE-001' in found) == paused, action + ' takes effect')
+            case['doctor_codes'] = sorted(code for code in seen if code)
+            status = wait_for(lane.app_status, lambda status: 'mod-namedrop-' + action not in status['overlays'],
+                              action + ' launcher closes')
+            if status.get('errors'):
+                raise AssertionError({'app_errors': status['errors']})
+            case['passed'] = True
+        except Exception as error:
+            case['error'] = f'{type(error).__name__}: {error}'
+        finally:
+            save()
 
 
 def main(argv=None):

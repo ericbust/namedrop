@@ -667,7 +667,7 @@ def typed_mention_check(lane):
 
 def popups_check(lane):
     load_test('hc_popups', hc_lane.REPO).run(lane)
-    return f'all 5 popup screens rendered and removed; {lane.root}/popups/evidence.json'
+    return f'all 5 popup screens rendered, held 8s and removed; pause, resume and activate launchers took effect; {lane.root}/popups/evidence.json'
 
 
 def backlog_check(lane):
