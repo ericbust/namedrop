@@ -89,8 +89,6 @@ def run(lane):
 
     try:
         report['coverage'] = assert_exhaustive(lane.link)
-        lane.app('mod.open', name='namedrop')
-        wait_for(lambda: lane.app('namedrop.ping'), lambda reply: reply.get('ok'), 'Namedrop mod ready')
         target = lane.state['terminals']['claude']
         for variant, action, needles in SCREENS:
             case = {'screen': variant, 'action': action, 'target': target, 'passed': False}
@@ -99,10 +97,11 @@ def run(lane):
             before = {t['address'] for t in terminals()}
             baseline = lane.app_status()['overlays'].count('layout')
             try:
-                result = lane.namedrop('hc', 'action', action, '--terminal', target)
-                case['command'] = {'returncode': result.returncode, 'stdout': result.stdout, 'stderr': result.stderr}
-                if result.returncode:
-                    raise AssertionError(f'{action} exited {result.returncode}: {result.stderr or result.stdout}')
+                lane.app('pane.focus', terminal=target)
+                result = lane.app('mod.open', name='namedrop-' + action)
+                case['command'] = {'command': 'mod.open', 'name': 'namedrop-' + action, 'response': result}
+                if not result.get('ok'):
+                    raise AssertionError(f'{action} launcher refused: {result}')
                 def candidates():
                     return [t for t in terminals() if t['address'] not in before
                             and t.get('labels', {}).get('namedrop.popup') == 'true']

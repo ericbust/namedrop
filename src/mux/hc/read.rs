@@ -130,25 +130,61 @@ impl Reader<'_> {
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(a),Ok(b)) if a==b)
 }
+fn checkout_root(folder: &Path) -> Option<PathBuf> {
+    // A space folder is fixed at creation, so a terminal's later cwd is not its checkout.
+    if !folder.is_absolute() || !folder.join(".git").exists() {
+        return None;
+    }
+    let mut command = std::process::Command::new("git");
+    command
+        .args(["-C"])
+        .arg(folder)
+        .args(["rev-parse", "--show-toplevel"]);
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+    ] {
+        command.env_remove(name);
+    }
+    let output = crate::runtime::output_bounded(
+        command,
+        std::time::Duration::from_secs(2),
+        &AtomicBool::new(false),
+        64 * 1024,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let root = PathBuf::from(
+        String::from_utf8(output.stdout)
+            .ok()?
+            .trim_end_matches(['\n', '\r']),
+    );
+    same_path(folder, &root).then_some(root)
+}
 fn space_view(id: &str, document: &Value) -> SpaceView {
     let doc = document["spaces"]
         .as_array()
         .and_then(|spaces| spaces.iter().find(|s| s["id"] == id));
     let folder = doc.and_then(|d| d["folder"].as_str());
+    let checkout = folder.map(Path::new).and_then(checkout_root);
     SpaceView {
         id: SpaceId::new(id),
         label: doc.and_then(|d| d["name"].as_str()).map(str::to_owned),
         number: None,
-        checkout: folder.map(|folder| Checkout {
-            path: folder.into(),
+        checkout: checkout.as_ref().map(|folder| Checkout {
+            path: folder.clone(),
             label: None,
             branch: None,
             repo_key: None,
             repo_name: None,
         }),
         worktree: Some(
-            folder
-                .map(WorktreeId::new)
+            checkout
+                .map(|folder| WorktreeId::new(folder.to_string_lossy()))
                 .unwrap_or_else(|| WorktreeId::new(format!("hc-space:{id}"))),
         ),
         panes: vec![],
@@ -423,6 +459,187 @@ mod tests {
         sync::Arc,
         time::Duration,
     };
+    struct TestFolder(PathBuf);
+    impl TestFolder {
+        fn new(name: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "nd-hc-{name}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+    fn git(folder: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    fn init_git(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        git(folder, &["init", "-q"]);
+    }
+    #[test]
+    fn checkout_identity_requires_the_top_level_and_accepts_linked_worktrees() {
+        let fixture = TestFolder::new("identity");
+        let repo = fixture.0.join("repo");
+        init_git(&repo);
+        let nested = repo.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let home = fixture.0.join("home");
+        std::fs::create_dir(&home).unwrap();
+        for folder in [&home, &nested] {
+            let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":folder}]}));
+            assert!(view.checkout.is_none());
+            assert_eq!(view.worktree, Some(WorktreeId::new("hc-space:sp1")));
+        }
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=Namedrop test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        );
+        let linked = fixture.0.join("linked");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
+        assert!(linked.join(".git").is_file());
+        for folder in [&repo, &linked] {
+            let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":folder}]}));
+            let canonical = folder.canonicalize().unwrap();
+            assert_eq!(view.checkout.unwrap().path, canonical);
+            assert_eq!(
+                view.worktree,
+                Some(WorktreeId::new(canonical.to_string_lossy()))
+            );
+        }
+    }
+    #[test]
+    fn home_space_activation_uses_a_synthetic_key_but_checkout_state_is_refused() {
+        use std::sync::atomic::Ordering;
+        for checkout in [false, true] {
+            let fixture = TestFolder::new("activate");
+            let home = fixture.0.join("home");
+            std::fs::create_dir(&home).unwrap();
+            if checkout {
+                init_git(&home);
+            }
+            let state = home.join("state");
+            let path = fixture.0.join("core.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let stop = stopped.clone();
+            let folder = home.clone();
+            let server = std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let (mut peer, _) = match listener.accept() {
+                        Ok(peer) => peer,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(2));
+                            continue;
+                        }
+                        Err(error) => panic!("{error}"),
+                    };
+                    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut line = String::new();
+                    BufReader::new(peer.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert!(request["params"].get("caller").is_none());
+                    let result = match request["method"].as_str().unwrap() {
+                        "terminal.list" => json!({"terminals":[]}),
+                        "doc.get" => {
+                            json!({"value":{"spaces":[{"id":"sp1","name":"Home","folder":folder}]},"version":1})
+                        }
+                        method => panic!("unexpected request {method}"),
+                    };
+                    writeln!(
+                        peer,
+                        "{}",
+                        json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+                    )
+                    .unwrap();
+                }
+            });
+            let mux = HcMux {
+                socket: super::super::rpc::Socket::new(
+                    path,
+                    Budget::ADAPTER_DEFAULT,
+                    Arc::default(),
+                ),
+                endpoint: Endpoint::parse("hc:core"),
+            };
+            let ids = crate::ProcessIds::default();
+            let runtime = crate::LifecycleRuntime {
+                state_directory: &state,
+                home_directory: Some(&home),
+                agent_config: crate::AgentConfigDirectories::default(),
+                cwd: &home,
+                workspace_id: Some("sp1"),
+                current_pane_id: None,
+                session_socket_id: "hc:core",
+                mux: &mux,
+                clock: &crate::SystemClock,
+                ids: &ids,
+            };
+            let discovered = crate::discover_worktree_for_workspace(&mux, "sp1").unwrap();
+            assert_eq!(discovered.worktree_attached, checkout);
+            if !checkout {
+                assert_eq!(discovered.worktree_id, WorktreeId::new("hc-space:sp1"));
+            }
+            let result = crate::lifecycle::activate_from_naming_screen(&runtime);
+            stopped.store(true, Ordering::Relaxed);
+            server.join().unwrap();
+            if checkout {
+                let error = result.unwrap_err();
+                assert!(error.contains("trusted Namedrop state"), "{error}");
+                assert!(!state.exists());
+            } else {
+                let result = result.unwrap();
+                assert_eq!(result["worktree_id"], Value::Null);
+                // The successful activation is stored under the endpoint and space, not the folder.
+                let mut store = crate::StateStore::open(&state).unwrap();
+                let active = store
+                    .transaction(|tx| {
+                        tx.worktree_state(&crate::StateNamespace::for_space("hc:core", "sp1"))
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert!(active.activated);
+            }
+        }
+    }
     fn terminal(state: &str, app: Option<&str>, kind: Option<&str>) -> wire::Terminal {
         wire::decode(json!({"address":"t7","state":"live","labels":{"herdr.space":"sp1","herdr.tab":"tb1"},"cwd":"/work","created_ms":42,"pid":10,"reported":true,"rows":24,"status":{"state":state,"app":app,"kind":kind},"future":{}})).unwrap()
     }
@@ -433,10 +650,10 @@ mod tests {
         for depth in [Depth::Spaces, Depth::Panes] {
             let mut full = space_view("sp1", &document);
             project_space(&mut full, Scope::Space(&id), depth);
-            assert_eq!(full.checkout.as_ref().unwrap().path, Path::new("/work"));
+            assert!(full.checkout.is_none());
             match depth {
                 Depth::Spaces => assert!(full.worktree.is_none()),
-                Depth::Panes => assert_eq!(full.worktree, Some(WorktreeId::new("/work"))),
+                Depth::Panes => assert_eq!(full.worktree, Some(WorktreeId::new("hc-space:sp1"))),
             }
             let mut partial = space_view("sp1", &document);
             project_space(&mut partial, Scope::PanesOf(&id), depth);
@@ -501,6 +718,10 @@ mod tests {
     }
     #[test]
     fn fake_and_hc_share_read_contract_over_one_world() {
+        let fixture = TestFolder::new("contract");
+        let checkout = fixture.0.join("checkout");
+        init_git(&checkout);
+        let checkout = checkout.canonicalize().unwrap();
         let process = PaneProcess {
             shell_pid: Some(10),
             foreground_group: None,
@@ -511,7 +732,7 @@ mod tests {
             .endpoint("hc:core")
             .space("sp1")
             .label("Work")
-            .checkout("/work")
+            .checkout(&checkout)
             .pane("t7")
             .terminal("t7")
             .tab("tb1")
@@ -583,7 +804,7 @@ mod tests {
             ),
             endpoint: Endpoint::parse("hc:core"),
         };
-        fn check(mux: &dyn MuxRead, process: &PaneProcess) {
+        fn check(mux: &dyn MuxRead, process: &PaneProcess, checkout: &Path) {
             let all = mux.survey(Scope::All, Depth::Panes).unwrap();
             assert_eq!(all.spaces.len(), 1);
             assert!(all.spaces[0].label.is_none());
@@ -592,11 +813,11 @@ mod tests {
             let full = mux
                 .survey(Scope::Space(&SpaceId::new("sp1")), Depth::Panes)
                 .unwrap();
+            assert_eq!(full.spaces[0].checkout.as_ref().unwrap().path, checkout);
             assert_eq!(
-                full.spaces[0].checkout.as_ref().unwrap().path,
-                Path::new("/work")
+                full.spaces[0].worktree,
+                Some(WorktreeId::new(checkout.to_string_lossy()))
             );
-            assert_eq!(full.spaces[0].worktree, Some(WorktreeId::new("/work")));
             let partial = mux
                 .survey(Scope::PanesOf(&SpaceId::new("sp1")), Depth::Spaces)
                 .unwrap();
@@ -632,8 +853,8 @@ mod tests {
             );
             assert_eq!(mux.integration_root().unwrap(), None);
         }
-        check(&fake, &process);
-        check(&hc, &process);
+        check(&fake, &process, &checkout);
+        check(&hc, &process, &checkout);
         thread.join().unwrap();
         std::fs::remove_file(path).unwrap();
     }

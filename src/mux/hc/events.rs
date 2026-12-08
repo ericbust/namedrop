@@ -223,6 +223,16 @@ impl HcEvents {
         )?)?;
         Ok(self.model.document(doc.value))
     }
+    pub(crate) fn popups(&self) -> Vec<String> {
+        self.model
+            .terminals
+            .values()
+            .filter(|t| {
+                t.state == "live" && t.labels.get("namedrop.popup").is_some_and(|v| v == "true")
+            })
+            .map(|t| t.address.clone())
+            .collect()
+    }
     pub(crate) fn next(
         &mut self,
         within: Duration,

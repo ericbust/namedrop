@@ -191,9 +191,7 @@ class Lane:
                      self.root / 'config',
                      self.root / 'state', self.root / 'run', self.root / 'home', self.root / 'bin',
                      self.root / 'work', self.root / 'Herdr.app',
-                     self.root / 'app-home/mods/namedrop/main.js',
-                     self.root / 'bin/observe-herdr-app', self.root / 'reply-notifications.jsonl',
-                     self.root / 'app-notification-calls.jsonl', self.root / 'notification-observer.json',
+                     self.root / 'app-home/mods',
                      self.root / 'Herdr.app/Contents/MacOS/Herdr',
                      self.root / 'cleanup-errors.json', self.root / 'started.json', self.root / 'source.json',
                      self.root / 'codex-isolation.json',
@@ -217,6 +215,9 @@ class Lane:
                 real = real.resolve()
                 require(actual != real and not actual.is_relative_to(real) and not real.is_relative_to(actual),
                         f'scratch path overlaps personal host: {item} -> {real}')
+        for item in (self.root / 'app-home/mods').rglob('*'):
+            actual = item.resolve()
+            require(actual.is_relative_to(self.root), f'scratch path escapes root: {item} -> {actual}')
         if check_home:
             self.validate_home()
 
@@ -297,7 +298,7 @@ class Lane:
     def environment(self):
         result = self.hcx('--env')
         environment = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
-        environment.update(HERDR_APP_BIN_PATH=str(self.root / 'bin/observe-herdr-app'),
+        environment.update(HERDR_APP_BIN_PATH=str(self.root / 'Herdr.app/Contents/MacOS/Herdr'),
                            NAMEDROP_STATE_DIR=str(self.root / 'state/namedrop'),
                            CLAUDE_CONFIG_DIR=str(self.root / 'claude'), CODEX_HOME=str(self.codex_home),
                            DISABLE_AUTOUPDATER='1', XDG_CACHE_HOME=str(self.root / 'cache'),
@@ -411,7 +412,7 @@ class Lane:
         wait(lambda: self.hcx('--app', 'status', check=False), lambda r: r.returncode == 0, 60)
         self.record_started()
         self.app('overlay.close')
-        # A personal layout keeps the dock but removes the default sidebars.
+        # The scratch layout keeps terminal tabs and removes the default sidebars.
         layout = self.root / 'app-home/layouts/hc-testbed.json'
         if not layout.exists():
             layout.write_text(json.dumps({'id': 'root', 'type': 'row', 'font_size': 12,
@@ -420,12 +421,6 @@ class Lane:
                     {'id': 'main', 'type': 'block', 'content': {'tab': 'active'}}]}]}, indent=2))
         self.app('layout.switch', name='hc-testbed')
         self.app('app.zoom_reset')
-        self.app('mod.open', name='namedrop')
-        wait(lambda: self.app('namedrop.ping'), lambda r: r.get('ok'), 30)
-        dock = self.namedrop('hc', 'dock')
-        (self.root / 'dock.json').write_text(dock.stdout + dock.stderr)
-        require(dock.returncode == 0, 'scratch panel docking failed: ' + dock.stdout + dock.stderr)
-        wait(lambda: self.app('namedrop.ping'), lambda r: r.get('ok'), 30)
         (self.root / 'app-mode.txt').write_text('GUI app launched hidden with open -g -j -n; driven through scratch herdr-app do, never focused.\n')
 
     def app(self, command, **params):

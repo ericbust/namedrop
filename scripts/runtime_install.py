@@ -313,7 +313,7 @@ class HcInstall(Install):
 
     def prepare_mod(self):
         import shutil
-        source = self.root / 'integrations/herdr-app/mods/namedrop'
+        source = self.root / 'integrations/herdr-app/launcher'
         target = self.state / 'runtime/herdr-app/namedrop'
         require(source.is_dir() and all((source / name).is_file() for name in ('main.js', 'mod.json')),
                 'The release is missing the Namedrop mod.')
@@ -338,5 +338,5 @@ class HcInstall(Install):
         require(record.get('state') == str(self.state)
                 and Path(record['launcher']).resolve() == (self.state / 'runtime/namedrop').resolve()
                 and record.get('module') == data.get('module')
-                and json.loads((Path(record['module']) / 'config.json').read_text()).get('namedrop') == record['launcher'],
+                and all(json.loads((Path(module) / 'config.json').read_text()).get('namedrop') == record['launcher'] for module in record.get('modules', [record['module']])),
                 'Herdr app installation did not verify its mod and launcher.')

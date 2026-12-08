@@ -1,7 +1,6 @@
 //! Herdr app installation. No installer operation starts a core or app.
 pub mod install;
 pub use install::run_install;
-pub mod dock;
 
 use std::{ffi::OsString, fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
@@ -52,8 +51,11 @@ pub(crate) fn shortcuts(home: Option<&std::path::Path>) -> serde_json::Value {
 }
 
 fn shortcut_report(app: &std::path::Path) -> Result<serde_json::Value, String> {
-    let module = app.join("mods/namedrop");
-    if !module.join("main.js").is_file() || !module.join("mod.json").is_file() {
+    let module = app.join("mods/namedrop-name");
+    if install::launcher_actions().iter().any(|(action, _)| {
+        let directory = app.join(format!("mods/namedrop-{action}"));
+        !directory.join("main.js").is_file() || !directory.join("mod.json").is_file()
+    }) {
         return Ok(serde_json::json!({"status":"hc_no_module", "repair":SHORTCUT_REPAIR}));
     }
     let keys = install::read_json(&app.join("keys.json"))?;
@@ -71,7 +73,7 @@ fn shortcut_report(app: &std::path::Path) -> Result<serde_json::Value, String> {
         .map(|(key, action)| {
             let effective = global.and_then(|keys| keys.get(*key));
             let status = match effective {
-                Some(value) if value.as_str() == Some(*action) => "in_effect",
+                Some(value) if *value == install::key_binding(action) => "in_effect",
                 Some(_) => "shadowed",
                 None => "unmapped",
             };
@@ -114,10 +116,13 @@ mod shortcut_tests {
         let root =
             std::env::temp_dir().join(format!("nd-hc-shortcut-report-{}", std::process::id()));
         let app = root.join("app");
-        fs::create_dir_all(app.join("mods/namedrop")).unwrap();
-        fs::write(app.join("mods/namedrop/main.js"), "module").unwrap();
-        fs::write(app.join("mods/namedrop/mod.json"), "{}").unwrap();
-        let original = r#"{"global":{"alt-shift-i":"personal.action","alt-shift-m":"namedrop.manage","personal":"keep"}}"#;
+        for (action, _) in install::launcher_actions() {
+            let module = app.join(format!("mods/namedrop-{action}"));
+            fs::create_dir_all(&module).unwrap();
+            fs::write(module.join("main.js"), "module").unwrap();
+            fs::write(module.join("mod.json"), "{}").unwrap();
+        }
+        let original = r#"{"global":{"alt-shift-i":"personal.action","alt-shift-m":{"command":"mod.open","args":{"name":"namedrop-manage"}},"personal":"keep"}}"#;
         fs::write(app.join("keys.json"), original).unwrap();
         let report = shortcut_report(&app).unwrap();
         assert_eq!(report["status"], "hc_module");
@@ -134,7 +139,7 @@ mod shortcut_tests {
                 .all(|key| key["status"] == "unmapped")
         );
         assert!(!app.join("keys.json").exists());
-        fs::remove_file(app.join("mods/namedrop/main.js")).unwrap();
+        fs::remove_file(app.join("mods/namedrop-name/main.js")).unwrap();
         assert_eq!(shortcut_report(&app).unwrap()["status"], "hc_no_module");
         fs::remove_dir_all(root).unwrap();
     }

@@ -5,6 +5,7 @@ pub(crate) mod events;
 mod input;
 pub(crate) mod local;
 mod paint;
+pub(crate) mod popups;
 mod read;
 pub(crate) mod rpc;
 pub(crate) mod wire;
@@ -49,6 +50,10 @@ pub(super) fn connect(
 }
 impl MuxAct for HcMux {
     fn apply(&self, effect: &Effect) -> Result<Applied, MuxError> {
+        if let Effect::OpenPopup(popup) = effect {
+            crate::hc_bridge::ensure(Path::new(&popup.state_dir), self)
+                .map_err(MuxError::Unavailable)?;
+        }
         act::apply(self, effect)
     }
     fn open_space(&self, cwd: &str, label: &str) -> Result<NewSpace, MuxError> {

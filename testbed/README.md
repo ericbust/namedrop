@@ -428,7 +428,8 @@ root or into personal hosts are refused before startup. The scratch GUI app
 starts hidden with `open -g -j -n`; the driver uses `herdr-app do` and never
 focuses it. This is a command-driven GUI check, not a headless renderer test.
 The scratch app uses a personal `hc-testbed` layout with a 12-pixel terminal
-font and the Namedrop panel docked. Each agent gets a separate tab through
+font. Namedrop actions open their launchers through `mod.open`. Each agent
+gets a separate tab through
 `terminal.keep`; initial terminal labels identify the space for early hooks
 and leave the tab unset so the app gives each agent its own tab.
 The core receives `size: {cols: 120, rows: 40}` at launch. Before startup
@@ -498,7 +499,7 @@ and kills that terminal, restarts Codex in a new tab, and records
 `test` names both agents with `namedrop name` and immediately fails on any open
 `attention-integration-package-*` item, printing its summary and saving `integration-attention.json`.
 It requires both registered
-sessions in `address list`, then checks the loaded mod, pane Doctor and fresh
+sessions in `address list`, then checks launcher files, pane Doctor and fresh
 bridge heartbeat. Doctor entries at severity `info` print as information; any
 other severity fails, including `ND-HC-*`. It sends the CHECKLIST `pong` and
 `ping` mentions both ways,
@@ -509,29 +510,14 @@ The note's digest must equal SHA256 of that hop's full pointer and JSON-quoted b
 as `src/pointer/hc_note.rs` computes it. A Claude Stop must occur after that delivery's
 recorded prompt and before the next prompt; the warm-up Stop does not count.
 The captured note is also executed in isolated interactive zsh, bash and sh.
-It opens every popup, reads its first screen and checks that closing removes
-the terminal and process. Reply notification evidence comes from a lane-owned
-`bin/observe-herdr-app` wrapper selected by `HERDR_APP_BIN_PATH` for the installer,
-app, agents and product helpers. It forwards unchanged arguments and environment to
-the actual scratch app executable. For `do` calls, it preserves stdout, stderr and
-exit status, and records the command, response and timestamps in
-`app-notification-calls.jsonl`. A valid `namedrop.toast:<JSON>` call counts only
-when the app returns exit 0 and `{"ok":true}`. Such calls also enter
-`reply-notifications.jsonl` with the real title and body. This observes the product's
-notify effect at the app control boundary, not rendered toast pixels or a native
-`notify()` invocation. Startup sends a harmless `namedrop.ping` through the wrapper
-to verify that boundary. `notification-observer.json` records its target and scope.
-The installed mod stays byte-identical to the shipped source for Doctor's
-`ND-HC-003` check. Mod hot reload, docking and `hc ensure` cannot unload this
-process wrapper. Saved hosts from the former mod observer require `--fresh`
-because their process environments retain the old app path. Each run truncates
-both call logs. Both exchanges must settle,
-and each reply needs an accepted toast naming its sender or body after its store
-creation time. Overlay presence alone does not count. A missing match reports each
-reply direction, message id, expected content and time, quotes accepted and refused
-toast evidence, and names both logs. `reply-notification-matches.json` retains both
-directions even on failure. An absent ping receipt identifies unverified lane
-observation instead of attributing silence to the product.
+It focuses the target pane and opens every popup through `mod.open` of
+`namedrop-<action>`. Each case reads its first screen and checks that closing
+removes the terminal and process. No panel is required.
+A typed human mention to Codex must produce one stored request and one
+`return_to_source` reply. The lane checks human and agent provenance, exactly
+one delivery, attempt and acknowledgement per message, and no retry or duplicate
+during the 45-second watch after settlement. `typed-mention.json` retains this
+evidence. The Herdr app owns agent notifications and sounds.
 It then checks an empty backlog,
 no live claims and healthy Doctor. Safety retains before/after mtimes and hashes.
 A changed real path fails if its path or content contains a lane root, core,

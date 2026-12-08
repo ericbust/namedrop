@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
 
     activate()
     source = state / 'runtime/herdr-app/namedrop'
-    assert (source / 'main.js').read_bytes() == (release / 'integrations/herdr-app/mods/namedrop/main.js').read_bytes()
+    assert (source / 'main.js').read_bytes() == (release / 'integrations/herdr-app/launcher/main.js').read_bytes()
     assert not (place / 'home/.config/namedrop/hc.json').exists(), 'Herdr-only activation installed the app'
     packages = place / 'home/.agents/skills/namedrop'
     def app_sections(present):
@@ -84,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     assert (state / 'runtime/owner').read_text() == 'herdr\n'
     assert {str(p.relative_to(state / 'runtime')): p.read_bytes()
             for p in (state / 'runtime').rglob('*') if p.is_file() and not p.name.endswith('.lock')} == runtime_before
-    module = place / 'app/mods/namedrop'
+    module = place / 'app/mods/namedrop-name'
     assert json.loads((module / 'config.json').read_text())['namedrop'] == str(launcher)
     app_sections(True)
     removed = subprocess.run([str(launcher), '--plugin-state', str(state), '--json', 'hc', 'install',
@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
         key_value['global']['alt-shift-m'] = 'personal.command'
         key_value['global']['ctrl-k'] = 'personal.other'
         keys.write_text(json.dumps(key_value))
-        main = release / 'integrations/herdr-app/mods/namedrop/main.js'
+        main = release / 'integrations/herdr-app/launcher/main.js'
         original = main.read_bytes()
         try:
             main.write_bytes(original + b'\n// lane H update fixture\n')
@@ -131,7 +131,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
                 activate()
             finally:
                 env = previous_env
-            assert (module / 'main.js').read_bytes() == main.read_bytes(), 'Herdr update left the app mod stale'
+            assert (module / 'main.js').read_bytes() == main.read_bytes().replace(b'__ACTION__', b'name').replace(b'__TITLE__', b'Name this pane'), 'Herdr update left the app mod stale'
             assert (source / 'main.js').read_bytes() == main.read_bytes(), 'Doctor source was not refreshed'
             assert not (place / 'other-app').exists(), 'update ignored the recorded app home'
             assert json.loads(keys.read_text()) == key_value, 'Herdr update changed personal keys'
@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             assert record.read_bytes() == record_before
             assert keys.read_text() == 'invalid JSON'
             assert (source / 'main.js').read_bytes() == main.read_bytes()
-            assert (module / 'main.js').read_bytes() == staged_before
+            assert (module / 'main.js').read_bytes() == staged_before.replace(b'__ACTION__', b'name').replace(b'__TITLE__', b'Name this pane')
             app_sections(True)
         finally:
             keys.write_bytes(keys_before)
@@ -226,7 +226,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
         assert removed.returncode == 0, (removed.stdout, removed.stderr)
         assert json.loads(removed.stdout)['data']['packages_removed'] is False
         assert not (records / 'hc.json').exists()
-        assert not (place / 'app/mods/namedrop').exists()
+        assert not (place / 'app/mods/namedrop-name').exists()
         assert not (old / 'runtime/retired.json').exists(), 'app removal retired the Rex survivor'
         activated = runtime_activation.invoke(release, herdr_env)
         assert activated.returncode == 0, (activated.stdout, activated.stderr)
@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
         assert 'This archive publishes no runtime.' in adopted.stdout, adopted.stdout
         app = json.loads((records / 'hc.json').read_text())
         assert app['state'] == str(state) and app['launcher'] == str(state / 'runtime/namedrop'), app
-        assert json.loads((place / 'app/mods/namedrop/config.json').read_text())['namedrop'] == app['launcher']
+        assert json.loads((place / 'app/mods/namedrop-name/config.json').read_text())['namedrop'] == app['launcher']
         assert (state / 'runtime/owner').read_text() == 'herdr\n'
         assert json.loads((old / 'runtime/retired.json').read_text()) == marker
         print('Scratch takeover passed: standalone Rex + app refusal, app removal, Herdr activation, app adoption')
@@ -282,18 +282,18 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             (app_a / 'mods').chmod(0o700)
         assert json.loads((app_b / 'keys.json').read_text())['global'] == bindings, 'moved home lost shortcuts'
         record = json.loads((home / '.config/namedrop/hc.json').read_text())
-        assert record['module'] == str(app_b / 'mods/namedrop'), record
+        assert record['module'] == str(app_b / 'mods/namedrop-name'), record
         assert record['inserted_keys'] == bindings, record
         if setting in ('cleanup-fails', 'mod-cleanup-fails'):
             assert str(app_a).encode() in result.stderr and b'Warning:' in result.stderr, result.stderr
         else:
-            assert not (app_a / 'mods/namedrop').exists(), 'move orphaned old mod'
+            assert not (app_a / 'mods/namedrop-name').exists(), 'move orphaned old mod'
             assert json.loads(keys_a.read_text())['global'] == personal, 'move changed personal keys or left owned keys'
         removed = subprocess.run([str(place / 'state/runtime/namedrop'), 'hc', 'install', '--remove',
                                   '--json', '--input-json', '{"confirmed":true}'],
                                  env=env, cwd=release, capture_output=True, timeout=45)
         assert removed.returncode == 0, (removed.stdout, removed.stderr)
-        assert not (app_b / 'mods/namedrop').exists()
+        assert not (app_b / 'mods/namedrop-name').exists()
         assert json.loads((app_b / 'keys.json').read_text())['global'] == {}
         assert not (home / '.config/namedrop/hc.json').exists()
     place = root / 'alias'
@@ -308,14 +308,14 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
     for step, app_home in enumerate((real, place / 'via/app', real, place / 'via/app')):
         env['HERDR_APP_HOME'] = str(app_home)
         if step == 2:
-            shutil.rmtree(real / 'mods/namedrop')
+            shutil.rmtree(real / 'mods/namedrop-name')
         if step == 3:
             shutil.rmtree(real)
         result = subprocess.run(['sh', str(release / 'scripts/install.sh'), '--host', 'hc', '--yes'],
                                 env=env, cwd=release, capture_output=True, timeout=45)
         assert result.returncode == 0, (result.stdout, result.stderr)
         assert b'Warning:' not in result.stderr, result.stderr
-        assert (real / 'mods/namedrop/main.js').is_file(), 'an alias of the app home removed the new mod'
+        assert (real / 'mods/namedrop-name/main.js').is_file(), 'an alias of the app home removed the new mod'
         assert len(json.loads((real / 'keys.json').read_text())['global']) == 5, 'an alias of the app home lost shortcuts'
     for last in ('rex', 'hc'):
         place = root / last
@@ -382,7 +382,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             install('hc')
             app_record = place / 'home/.config/namedrop/hc.json'
             keys = place / 'app/keys.json'
-            app_module = place / 'app/mods/namedrop'
+            app_module = place / 'app/mods/namedrop-name'
             app_main = app_module / 'main.js'
             app_main.write_bytes(app_main.read_bytes() + b'\n// stale managed copy\n')
             before_app = app_record.read_bytes(), keys.read_bytes(), app_main.read_bytes()
@@ -478,7 +478,7 @@ with tempfile.TemporaryDirectory(prefix='nd-coexist-', dir='/tmp') as folder:
             if last == 'rex':
                 command([], shell='rex')
                 assert not marker.exists(), 'Rex shell repair retired the runtime'
-                assert not (place / 'app/mods/namedrop').exists(), 'Rex repair resurrected the removed host'
+                assert not (place / 'app/mods/namedrop-name').exists(), 'Rex repair resurrected the removed host'
             runtime = place / 'state/runtime'
             pending = runtime / ('removing-' + last + '.json')
             args = ['install'] if last == 'rex' else ['hc', 'install']

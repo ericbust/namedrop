@@ -90,22 +90,6 @@ fn app(socket: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
     }
 }
 
-fn toast_text(text: &str, max_bytes: usize) -> String {
-    let mut text: String = text
-        .chars()
-        .map(|ch| if ch.is_control() { ' ' } else { ch })
-        .collect();
-    if text.len() > max_bytes {
-        let mut end = max_bytes - '…'.len_utf8();
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-        text.push('…');
-    }
-    text
-}
-
 fn labels(actions: &dyn Actions, pane: &PaneId, values: Value) -> Result<Applied, MuxError> {
     wire::local_terminal(pane.as_str())?;
     for (key, value) in values.as_object().expect("authored label map") {
@@ -180,17 +164,8 @@ fn apply_with(
             actions.app("tab.rename", json!({"id":tab.as_str(),"name":label}))?;
             Ok(Applied::Done)
         }
-        Effect::Notify {
-            title,
-            body,
-            sound: _,
-        } => {
-            let title = toast_text(title, 160);
-            let body = toast_text(body, 1024);
-            let command = format!("namedrop.toast:{}", json!({"title":title,"body":body}));
-            actions.app(&command, json!({}))?;
-            Ok(Applied::Done)
-        }
+        // Herdr app owns agent attention and completion notices.
+        Effect::Notify { .. } => Ok(Applied::Done),
         Effect::OpenPopup(popup) => {
             let launcher =
                 match crate::installed_runtime::directory().map_err(MuxError::Unavailable)? {
@@ -240,7 +215,6 @@ fn popup_with(
         Some(SessionClaim::Reported(session)) => session.as_str(),
         _ => "",
     };
-    actions.app("namedrop.ping", json!({}))?;
     let terminal = actions.core("terminal.run", json!({
         "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
         "cwd":target.cwd, "no_parent":true, "rm":true,
@@ -417,62 +391,28 @@ mod tests {
             fake.calls.borrow()[3],
             ("tab.rename".into(), json!({"id":"tb1","name":"renamed"}))
         );
+        let before_notify = fake.calls.borrow().len();
         for sound in [false, true] {
-            effect(
-                &fake,
-                Effect::Notify {
-                    title: "reply".into(),
-                    body: "from beta".into(),
-                    sound,
-                },
-            )
-            .unwrap();
             assert_eq!(
-                fake.calls.borrow().last().unwrap(),
-                &(
-                    format!(
-                        "namedrop.toast:{}",
-                        json!({"title":"reply","body":"from beta"})
-                    ),
-                    json!({})
+                effect(
+                    &fake,
+                    Effect::Notify {
+                        title: "reply".into(),
+                        body: "from beta".into(),
+                        sound,
+                    }
                 )
+                .unwrap(),
+                Applied::Done
             );
         }
+        assert_eq!(fake.calls.borrow().len(), before_notify);
         let count = fake.calls.borrow().len();
         assert_eq!(
             effect(&fake, Effect::ReloadKeybindings).unwrap(),
             Applied::Unsupported
         );
         assert_eq!(fake.calls.borrow().len(), count);
-    }
-    #[test]
-    fn reply_toasts_flatten_controls_and_truncate_utf8_with_an_ellipsis() {
-        let fake = Fake::default();
-        for (body, expected) in [
-            (
-                "one\nsecond\r\tline\0".to_owned(),
-                "one second  line ".to_owned(),
-            ),
-            ("é".repeat(600), format!("{}…", "é".repeat(510))),
-            ("x".repeat(1024), "x".repeat(1024)),
-        ] {
-            effect(
-                &fake,
-                Effect::Notify {
-                    title: "reply\nreceived".into(),
-                    body,
-                    sound: false,
-                },
-            )
-            .unwrap();
-            let calls = fake.calls.borrow();
-            let command = &calls.last().unwrap().0;
-            let notice: Value =
-                serde_json::from_str(command.strip_prefix("namedrop.toast:").unwrap()).unwrap();
-            assert_eq!(notice["title"], "reply received");
-            assert_eq!(notice["body"], expected);
-            assert!(notice["body"].as_str().unwrap().len() <= 1024);
-        }
     }
     #[test]
     fn labels_are_bounded_and_checked_before_any_write() {
@@ -529,11 +469,9 @@ mod tests {
             (PopupScreen::Tour, "tour"),
         ] {
             let fake = Fake::default();
-            fake.replies.borrow_mut().extend([
-                Ok(json!({})),
-                Ok(json!({"address":"t2"})),
-                Ok(json!({"overlay":"peek"})),
-            ]);
+            fake.replies
+                .borrow_mut()
+                .extend([Ok(json!({"address":"t2"})), Ok(json!({"overlay":"peek"}))]);
             assert_eq!(
                 popup_with(
                     &fake,
@@ -545,50 +483,27 @@ mod tests {
                 Applied::Opened(json!({"overlay":"peek"}))
             );
             let calls = fake.calls.borrow();
-            assert_eq!(calls[0], ("namedrop.ping".into(), json!({})));
-            assert_eq!(calls[1].0, "terminal.run");
-            assert_eq!(calls[1].1["rm"], true);
-            assert_eq!(calls[1].1["labels"], json!({"namedrop.popup":"true"}));
-            assert_eq!(calls[1].1["no_parent"], true);
-            assert_eq!(calls[1].1["size"], json!({"cols":80,"rows":24}));
-            assert!(calls[1].1.get("parent").is_none());
+            assert_eq!(calls[0].0, "terminal.run");
+            assert_eq!(calls[0].1["rm"], true);
+            assert_eq!(calls[0].1["labels"], json!({"namedrop.popup":"true"}));
+            assert_eq!(calls[0].1["no_parent"], true);
+            assert_eq!(calls[0].1["size"], json!({"cols":80,"rows":24}));
+            assert!(calls[0].1.get("parent").is_none());
             assert_eq!(
-                calls[1].1["argv"],
+                calls[0].1["argv"],
                 json!(["/bin/sh", "--endpoint", "hc:core", "ui", "run", mode])
             );
             assert_eq!(
-                calls[1].1["env"],
+                calls[0].1["env"],
                 json!({"NAMEDROP_TARGET_WORKSPACE":"sp1","NAMEDROP_TARGET_PANE":"t1","NAMEDROP_TARGET_TERMINAL":"t1","NAMEDROP_TARGET_SESSION":"","NAMEDROP_STATE_DIR":"/tmp/state with spaces"})
             );
-            assert_eq!(calls[2], ("terminal.peek".into(), json!({"terminal":"t2"})));
+            assert_eq!(calls[1], ("terminal.peek".into(), json!({"terminal":"t2"})));
         }
     }
-    #[test]
-    fn popup_requires_its_lifetime_owner_before_starting_a_terminal() {
-        let fake = Fake::default();
-        fake.replies
-            .borrow_mut()
-            .push_back(Err(MuxError::Unavailable("mod not loaded".into())));
-        assert!(
-            popup_with(
-                &fake,
-                &popup(PopupScreen::Name),
-                &Endpoint::parse("hc:core"),
-                Path::new("/bin/sh")
-            )
-            .is_err()
-        );
-        assert_eq!(
-            *fake.calls.borrow(),
-            vec![("namedrop.ping".into(), json!({}))]
-        );
-    }
-
     #[test]
     fn failed_overlay_kills_its_helper_and_invalid_targets_start_nothing() {
         let fake = Fake::default();
         fake.replies.borrow_mut().extend([
-            Ok(json!({})),
             Ok(json!({"address":"t2"})),
             Err(MuxError::Unavailable("closed window".into())),
         ]);
@@ -602,7 +517,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            fake.calls.borrow()[3],
+            fake.calls.borrow()[2],
             ("terminal.kill".into(), json!({"terminal":"t2"}))
         );
         let fake = Fake::default();
@@ -671,11 +586,9 @@ mod tests {
     #[test]
     fn popup_effect_dispatches_to_the_overlay_handler() {
         let fake = Fake::default();
-        fake.replies.borrow_mut().extend([
-            Ok(json!({})),
-            Ok(json!({"address":"t2"})),
-            Ok(json!({"overlay":"peek"})),
-        ]);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"overlay":"peek"}))]);
         assert_eq!(
             effect(
                 &fake,
@@ -684,7 +597,7 @@ mod tests {
             .unwrap(),
             Applied::Opened(json!({"overlay":"peek"}))
         );
-        assert_eq!(fake.calls.borrow()[1].1["no_parent"], true);
-        assert_eq!(fake.calls.borrow()[2].0, "terminal.peek");
+        assert_eq!(fake.calls.borrow()[0].1["no_parent"], true);
+        assert_eq!(fake.calls.borrow()[1].0, "terminal.peek");
     }
 }

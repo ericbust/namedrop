@@ -284,6 +284,8 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
     let mut connected = true;
     let mut opened = Instant::now();
     let mut update_due = Instant::now();
+    let mut popup_due = Instant::now();
+    let mut popups = crate::mux::hc::popups::Janitor::default();
     let mut last_received = Instant::now();
     while !STOP.load(Ordering::Relaxed)
         && lock.held()
@@ -312,7 +314,8 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
         let deadline = pending
             .due()
             .unwrap_or(last_received + HEARTBEAT_TIMEOUT)
-            .min(last_received + HEARTBEAT_TIMEOUT);
+            .min(last_received + HEARTBEAT_TIMEOUT)
+            .min(popup_due);
         let wait = deadline.saturating_duration_since(Instant::now());
         match stream.next(wait, &STOP) {
             Ok(events) => {
@@ -349,6 +352,10 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
         }
         if pending.due().is_some_and(|due| due <= Instant::now()) || !connected {
             flush(state, endpoint, &mut pending, &lock, &workers);
+        }
+        if connected && popup_due <= Instant::now() {
+            popups.sweep(&socket, stream.popups());
+            popup_due = Instant::now() + crate::mux::hc::popups::INTERVAL;
         }
         if update_due <= Instant::now() {
             use crate::Clock;

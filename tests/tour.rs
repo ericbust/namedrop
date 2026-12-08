@@ -513,7 +513,7 @@ fn hc_failed_popup_can_retry_and_success_is_shown_only_once() {
     let attempts = AtomicU64::new(0);
     mux.on_apply(move |_, _| {
         if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
-            Err(MuxError::Unavailable("namedrop.ping unreachable".into()))
+            Err(MuxError::Unavailable("Herdr app popup unavailable".into()))
         } else {
             Ok(())
         }
@@ -524,7 +524,7 @@ fn hc_failed_popup_can_retry_and_success_is_shown_only_once() {
     let failed = tour::show_for_first_agent(&runtime, &space, None);
     assert_eq!(failed["shown"], false);
     assert_eq!(failed["reason"], "open_failed");
-    assert_eq!(failed["error"], "namedrop.ping unreachable");
+    assert_eq!(failed["error"], "Herdr app popup unavailable");
     assert!(!tour::is_shown(directory.path(), tour::CURRENT_ID).unwrap());
 
     let retried = tour::show_for_first_agent(&runtime, &space, None);
@@ -547,7 +547,7 @@ fn hc_failed_popup_reports_a_marker_reset_failure() {
         let marker = popup.state_dir.join("tours-shown").join(tour::CURRENT_ID);
         fs::remove_file(&marker).unwrap();
         fs::create_dir(&marker).unwrap();
-        Err(MuxError::Unavailable("namedrop.ping unreachable".into()))
+        Err(MuxError::Unavailable("Herdr app popup unavailable".into()))
     });
     let runtime = runtime(directory.path(), &mux, &ids);
     let space = worktree(vec![pane("t7", Some(AgentRuntime::Codex))]);

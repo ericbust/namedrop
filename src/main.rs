@@ -215,7 +215,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    let mut cli = match Cli::try_parse_at(inherited) {
+    let cli = match Cli::try_parse_at(inherited) {
         Ok(cli) => cli,
         Err(error)
             if matches!(
@@ -250,22 +250,6 @@ fn main() -> ExitCode {
             );
         }
     };
-    if let Some(request) = cli.hc_dock_request() {
-        return finish_for(
-            "hc.dock",
-            namedrop::hc_ui::dock::run(request),
-            cli.result_format(io::stdout().is_terminal()),
-            namedrop::mux::MuxKind::Hc,
-        );
-    }
-    if let Err(error) = cli.resolve_hc_roster(inherited) {
-        return finish_for(
-            "address.list",
-            Err(error),
-            ResultFormat::Full,
-            namedrop::mux::MuxKind::Hc,
-        );
-    }
     if let Some(ensure) = cli.hc_bridge() {
         let endpoint = cli.runtime.endpoint.as_deref();
         let endpoint = endpoint.map(namedrop::mux::Endpoint::parse);
