@@ -526,8 +526,10 @@ fn remove_legacy_panel(module: &Path) -> Result<(), String> {
         .is_some_and(|manifest| {
             manifest["title"] == "Namedrop"
                 && manifest["palette"].as_array().is_some_and(|entries| {
+                    // Early panels lacked the mod.open entry but always offered Activate.
                     entries.iter().any(|entry| {
-                        entry["command"] == "mod.open" && entry["args"]["name"] == "namedrop"
+                        (entry["command"] == "mod.open" && entry["args"]["name"] == "namedrop")
+                            || entry["command"] == "namedrop.activate"
                     })
                 })
         });
@@ -797,25 +799,42 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let module = root.join("mods/namedrop");
         fs::create_dir_all(&module).unwrap();
-        for name in [
-            "main.js",
-            "mod.json",
-            "model.js",
-            "keys.json",
-            "config.json",
-        ] {
-            fs::write(module.join(name), name).unwrap();
+        let manifests = [
+            json!({"title":"Namedrop","palette":[{"title":"Mine","command":"mine.go"}]}),
+            json!({"title":"My namedrop","palette":[{"command":"mod.open","args":{"name":"namedrop"}}]}),
+        ];
+        for manifest in manifests {
+            let manifest = manifest.to_string();
+            for name in ["main.js", "model.js", "keys.json", "config.json"] {
+                fs::write(module.join(name), name).unwrap();
+            }
+            fs::write(module.join("mod.json"), &manifest).unwrap();
+            remove_legacy_panel(&module).unwrap();
+            for name in ["main.js", "model.js", "keys.json", "config.json"] {
+                assert_eq!(fs::read_to_string(module.join(name)).unwrap(), name);
+            }
+            assert_eq!(
+                fs::read_to_string(module.join("mod.json")).unwrap(),
+                manifest
+            );
         }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_first_docked_panel_is_recognized_by_its_activate_entry() {
+        let root = std::env::temp_dir().join(format!("nd-hc-first-panel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let module = root.join("mods/namedrop");
+        fs::create_dir_all(&module).unwrap();
+        fs::write(module.join("main.js"), "main").unwrap();
+        fs::write(
+            module.join("mod.json"),
+            json!({"place":"right","title":"Namedrop","palette":[{"title":"Namedrop: Activate","command":"namedrop.activate"}]}).to_string(),
+        )
+        .unwrap();
         remove_legacy_panel(&module).unwrap();
-        for name in [
-            "main.js",
-            "mod.json",
-            "model.js",
-            "keys.json",
-            "config.json",
-        ] {
-            assert_eq!(fs::read_to_string(module.join(name)).unwrap(), name);
-        }
+        assert!(!module.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 

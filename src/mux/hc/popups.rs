@@ -319,8 +319,8 @@ mod tests {
                 |_| panic!("view is either shown or unknown"),
             );
         }
-        // Each failure waits 1 s, each success one 250 ms interval: about 80 checks in 100 s.
-        assert!(checks > 60, "{checks}");
+        // Each failure waits 1 s, each success one 250 ms interval: about 160 checks in 100 s.
+        assert!(checks > 120, "{checks}");
     }
 
     #[test]

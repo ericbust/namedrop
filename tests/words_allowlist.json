@@ -1819,7 +1819,7 @@
         [439, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
         [464, "Invalid recorded Herdr app mod path"],
         [469, "Invalid recorded Herdr app mod path"],
-        [581, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
+        [583, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
         [45, "../../integrations/herdr-app/launcher/main.js"],
         [46, "../../integrations/herdr-app/launcher/mod.json"]
       ]
