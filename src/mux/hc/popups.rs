@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     os::unix::net::UnixStream,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -15,6 +15,7 @@ const VIEW_GRACE: Duration = Duration::from_secs(5);
 struct Lifetime {
     seen: bool,
     deadline: Instant,
+    warned: bool,
 }
 
 #[derive(Default)]
@@ -22,15 +23,16 @@ pub(crate) struct Janitor(BTreeMap<String, Lifetime>);
 
 impl Janitor {
     pub(crate) fn sweep(&mut self, socket: &rpc::Socket, terminals: Vec<String>) {
-        let app = std::env::var_os("HOME").and_then(|home| {
-            crate::hc_ui::install::app_home_from(Path::new(&home), |name| std::env::var_os(name))
-                .ok()
-        });
-        let Some(app) = app else { return };
+        let app = std::env::var_os("HOME")
+            .ok_or_else(|| MuxError::Unavailable("No HOME for the Herdr app install record".into()))
+            .and_then(|home| app_socket(Path::new(&home)));
         self.check(
             Instant::now(),
             terminals,
-            |terminal| has_view(&app.join("herdr-app.sock"), terminal),
+            |terminal| match &app {
+                Ok(path) => has_view(path, terminal),
+                Err(error) => Err(error.clone()),
+            },
             |terminal| {
                 socket
                     .call(
@@ -56,11 +58,16 @@ impl Janitor {
             let lifetime = self.0.entry(address.clone()).or_insert(Lifetime {
                 seen: false,
                 deadline: now + VIEW_GRACE,
+                warned: false,
             });
             match view(&address) {
                 Ok(true) => lifetime.seen = true,
                 Ok(false) if lifetime.seen || now >= lifetime.deadline => {
                     let _ = kill(&address);
+                }
+                Err(error) if !lifetime.warned => {
+                    eprintln!("Herdr app popup {address} view check failed: {error}");
+                    lifetime.warned = true;
                 }
                 Ok(false) | Err(_) => (),
             }
@@ -68,19 +75,27 @@ impl Janitor {
     }
 }
 
+fn app_socket(home: &Path) -> Result<PathBuf, MuxError> {
+    let record = crate::hc_ui::install::read_json(&home.join(".config/namedrop/hc.json"))
+        .map_err(MuxError::Unavailable)?;
+    let module = record["module"]
+        .as_str()
+        .map(Path::new)
+        .filter(|module| {
+            module.is_absolute()
+                && (module.ends_with("mods/namedrop") || module.ends_with("mods/namedrop-name"))
+        })
+        .ok_or_else(|| MuxError::Unavailable("Invalid recorded Herdr app mod path".into()))?;
+    let app = module
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| MuxError::Unavailable("Invalid recorded Herdr app home".into()))?;
+    Ok(app.join("herdr-app.sock"))
+}
+
 fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
-    let mut peer = match UnixStream::connect(socket) {
-        Ok(peer) => peer,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(false);
-        }
-        Err(error) => return Err(MuxError::Unavailable(error.to_string())),
-    };
+    let mut peer =
+        UnixStream::connect(socket).map_err(|error| MuxError::Unavailable(error.to_string()))?;
     peer.set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| MuxError::Unavailable(e.to_string()))?;
     peer.set_write_timeout(Some(Duration::from_secs(2)))
@@ -102,8 +117,17 @@ fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
         serde_json::from_str(&line).map_err(|e| MuxError::Protocol(e.to_string()))?;
     if reply["ok"] == true {
         Ok(true)
-    } else if reply["error"].is_string() {
-        Ok(false)
+    } else if let Some(error) = reply["error"].as_str() {
+        // App 0.1.20's shown_terminal_view refusal is a string on the app control socket.
+        if error
+            == format!(
+                "terminal {terminal:?} is running but not shown in this window, so it has no view"
+            )
+        {
+            Ok(false)
+        } else {
+            Err(MuxError::Unavailable(error.to_owned()))
+        }
     } else {
         Err(MuxError::Protocol(
             "Herdr app returned no view result".into(),
@@ -115,6 +139,33 @@ fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn popup_socket_comes_from_install_record() {
+        let root = std::env::temp_dir().join(format!("nd-hc-recorded-app-{}", std::process::id()));
+        let home = root.join("home");
+        let app = root.join("installed-app");
+        std::fs::create_dir_all(home.join(".config/namedrop")).unwrap();
+        let record = home.join(".config/namedrop/hc.json");
+        for module in ["mods/namedrop-name", "mods/namedrop"] {
+            std::fs::write(&record, json!({"module": app.join(module)}).to_string()).unwrap();
+            assert_eq!(app_socket(&home).unwrap(), app.join("herdr-app.sock"));
+        }
+        for bad in [
+            json!({}),
+            json!({"module":"relative/mods/namedrop-name"}),
+            json!({"module": app.join("unowned/namedrop-name")}),
+        ] {
+            std::fs::write(&record, bad.to_string()).unwrap();
+            assert!(
+                app_socket(&home).is_err(),
+                "invalid record must not fall back to environment"
+            );
+        }
+        std::fs::remove_file(&record).unwrap();
+        assert!(app_socket(&home).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn unseen_helpers_get_five_seconds_and_closed_views_are_retired() {
@@ -167,7 +218,14 @@ mod tests {
         let path = std::env::temp_dir().join(format!("nd-hc-view-{}.sock", std::process::id()));
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let thread = std::thread::spawn(move || {
-            for reply in [json!({"ok":true}), json!({"error":"no view"})] {
+            for reply in [
+                json!({"ok":true}),
+                json!({"error":"terminal \"t7\" is running but not shown in this window, so it has no view"}),
+                json!({"error":"the window did not answer"}),
+                json!({"error":"terminal.scroll lines is not a whole number: null"}),
+                json!({"error":"terminal \"t8\" is running but not shown in this window, so it has no view"}),
+                json!({"error":"no view"}),
+            ] {
                 let (mut peer, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(peer.try_clone().unwrap())
@@ -182,8 +240,21 @@ mod tests {
         });
         assert!(has_view(&path, "t7").unwrap());
         assert!(!has_view(&path, "t7").unwrap());
+        for _ in 0..4 {
+            assert!(
+                has_view(&path, "t7").is_err(),
+                "unrecognized app error must preserve popup"
+            );
+        }
         thread.join().unwrap();
+        assert!(
+            has_view(&path, "t7").is_err(),
+            "refused app socket is unknown view state"
+        );
         std::fs::remove_file(&path).unwrap();
-        assert!(!has_view(&path, "t7").unwrap());
+        assert!(
+            has_view(&path, "t7").is_err(),
+            "absent app socket is unknown view state"
+        );
     }
 }

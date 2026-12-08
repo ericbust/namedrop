@@ -3,6 +3,7 @@ use crate::{AgentRuntime, SpaceId, WorktreeId, mux::*};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
@@ -131,40 +132,30 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(a),Ok(b)) if a==b)
 }
 fn checkout_root(folder: &Path) -> Option<PathBuf> {
-    // A space folder is fixed at creation, so a terminal's later cwd is not its checkout.
-    if !folder.is_absolute() || !folder.join(".git").exists() {
+    // Only the fixed space folder's own marker determines checkout identity.
+    if !folder.is_absolute() {
         return None;
     }
-    let mut command = std::process::Command::new("git");
-    command
-        .args(["-C"])
-        .arg(folder)
-        .args(["rev-parse", "--show-toplevel"]);
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-    ] {
-        command.env_remove(name);
+    let marker = folder.join(".git");
+    let metadata = marker.metadata().ok()?;
+    if !metadata.is_dir() {
+        if !metadata.is_file() {
+            return None;
+        }
+        let mut first = Vec::new();
+        BufReader::new(std::fs::File::open(marker).ok()?)
+            .read_until(b'\n', &mut first)
+            .ok()?;
+        if first
+            .strip_prefix(b"gitdir: ")
+            .is_none_or(|path| path.trim_ascii().is_empty())
+        {
+            return None;
+        }
     }
-    let output = crate::runtime::output_bounded(
-        command,
-        std::time::Duration::from_secs(2),
-        &AtomicBool::new(false),
-        64 * 1024,
-    )
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let root = PathBuf::from(
-        String::from_utf8(output.stdout)
-            .ok()?
-            .trim_end_matches(['\n', '\r']),
-    );
-    same_path(folder, &root).then_some(root)
+    folder.canonicalize().ok()
 }
+
 fn space_view(id: &str, document: &Value) -> SpaceView {
     let doc = document["spaces"]
         .as_array()
@@ -544,14 +535,53 @@ mod tests {
         }
     }
     #[test]
+    fn checkout_identity_depends_only_on_the_folder_marker() {
+        let fixture = TestFolder::new("markers");
+        let repo = fixture.0.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let linked = fixture.0.join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            "gitdir: ../missing-metadata\nignored second line\n",
+        )
+        .unwrap();
+        for folder in [&repo, &linked] {
+            let canonical = folder.canonicalize().unwrap();
+            for _ in 0..2 {
+                let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":folder}]}));
+                assert_eq!(
+                    view.worktree,
+                    Some(WorktreeId::new(canonical.to_string_lossy()))
+                );
+                assert_eq!(view.checkout.unwrap().path, canonical);
+            }
+        }
+        let malformed = fixture.0.join("malformed");
+        std::fs::create_dir(&malformed).unwrap();
+        for text in [
+            "",
+            "gitdir: \n",
+            "other: /repo\n",
+            "ignored\ngitdir: /repo\n",
+        ] {
+            std::fs::write(malformed.join(".git"), text).unwrap();
+            let view = space_view("sp1", &json!({"spaces":[{"id":"sp1","folder":malformed}]}));
+            assert!(view.checkout.is_none());
+            assert_eq!(view.worktree, Some(WorktreeId::new("hc-space:sp1")));
+        }
+    }
+    #[test]
     fn home_space_activation_uses_a_synthetic_key_but_checkout_state_is_refused() {
         use std::sync::atomic::Ordering;
-        for checkout in [false, true] {
+        for (checkout, git_works) in [(false, false), (true, true), (true, false)] {
             let fixture = TestFolder::new("activate");
             let home = fixture.0.join("home");
             std::fs::create_dir(&home).unwrap();
-            if checkout {
+            if git_works {
                 init_git(&home);
+            } else if checkout {
+                std::fs::create_dir(home.join(".git")).unwrap();
             }
             let state = home.join("state");
             let path = fixture.0.join("core.sock");
@@ -614,10 +644,6 @@ mod tests {
                 ids: &ids,
             };
             let discovered = crate::discover_worktree_for_workspace(&mux, "sp1").unwrap();
-            assert_eq!(discovered.worktree_attached, checkout);
-            if !checkout {
-                assert_eq!(discovered.worktree_id, WorktreeId::new("hc-space:sp1"));
-            }
             let result = crate::lifecycle::activate_from_naming_screen(&runtime);
             stopped.store(true, Ordering::Relaxed);
             server.join().unwrap();
@@ -637,6 +663,10 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 assert!(active.activated);
+            }
+            assert_eq!(discovered.worktree_attached, checkout);
+            if !checkout {
+                assert_eq!(discovered.worktree_id, WorktreeId::new("hc-space:sp1"));
             }
         }
     }

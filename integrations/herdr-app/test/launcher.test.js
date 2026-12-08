@@ -9,18 +9,23 @@ const actions = { activate: "Activate", name: "Name this pane", manage: "Manage"
 async function launch(action, options = {}) {
   const calls = [], notices = [], closed = [], reads = [];
   let focus = options.terminal === undefined ? "t1" : options.terminal;
+  let view;
   const api = {
     View: class {}, div: () => ({}), appHome: () => "/app", checking: () => options.checking ?? false,
-    closeOverlay: (overlay) => closed.push(overlay), focused: () => ({ terminal: focus }),
+    closeOverlay: (overlay) => { closed.push(overlay); view.close?.(); }, focused: () => ({ terminal: focus }),
     props: () => ({ overlay: "tiny" }), notify: (notice) => notices.push(notice),
     readTextFile: async (path) => { reads.push(path); focus = "t2"; return options.config ?? '{"namedrop":"/runtime/namedrop"}'; },
-    exec: async (binary, args) => { calls.push({ binary, args }); return options.result ?? { code: 0 }; },
+    exec: async (binary, args) => { calls.push({ binary, args }); return options.execute ? options.execute() : options.result ?? { code: 0 }; },
   };
   const source = template.replaceAll("__ACTION__", action).replaceAll("__TITLE__", actions[action])
     .replace(/^import .*;\n/gm, "").replace("export default class", "return class");
   const Mod = new Function(...Object.keys(api), source)(...Object.values(api));
   const tasks = [];
-  const view = new Mod(); view.init({}, { spawn(body) { tasks.push(body()); } });
+  view = new Mod(); view.init({}, { spawn(body) { tasks.push(body()); } });
+  if (options.pending) {
+    await new Promise(setImmediate);
+    await options.pending({ calls, notices, closed, view });
+  }
   await Promise.all(tasks);
   return { calls, notices, closed, reads, view };
 }
@@ -65,3 +70,22 @@ test("stderr and malformed config errors close without starting another mod", as
     assert.deepEqual(invalid.calls, []); assert.equal(invalid.notices.length, 1); assert.deepEqual(invalid.closed, ["tiny"]);
   }
 });
+
+for (const failure of ["status", "rejection"]) {
+  test(`launcher stays open while exec is pending, then reports ${failure} and closes`, async () => {
+    let settle, reject;
+    const execution = new Promise((resolve, fail) => { settle = resolve; reject = fail; });
+    const h = await launch("activate", {
+      execute: () => execution,
+      pending: ({ calls, notices, closed }) => {
+        assert.equal(calls.length, 1);
+        assert.deepEqual(closed, [], "stay open until exec finishes so the failure toast survives");
+        assert.deepEqual(notices, []);
+        if (failure === "status") settle({ code: 1, stderr: "action refused" });
+        else reject(new Error("action refused"));
+      },
+    });
+    assert.deepEqual(h.closed, ["tiny"]);
+    assert.deepEqual(h.notices, [{ title: "Namedrop: Activate failed", body: "action refused", level: "error" }]);
+  });
+}

@@ -3,7 +3,6 @@ import { appHome, checking, closeOverlay, exec, focused, notify, props, readText
 
 export default class NamedropLauncher extends View {
   init(_props, cx) {
-    this.closed = false;
     if (checking()) return;
     const terminal = focused()?.terminal;
     const overlay = props()?.overlay;
@@ -15,7 +14,7 @@ export default class NamedropLauncher extends View {
         if (typeof config.namedrop !== "string" || !config.namedrop.startsWith("/")) {
           throw new Error("Namedrop config must contain an absolute binary path. Repair the Herdr app installation.");
         }
-        if (this.closed) return;
+        // Stay open until the action ends: the app drops a closed copy's callbacks, and with them the failure toast.
         const result = await exec(config.namedrop, ["hc", "action", "__ACTION__", "--terminal", terminal]);
         if (result.code !== 0) {
           let message;
@@ -24,13 +23,12 @@ export default class NamedropLauncher extends View {
             : result.stderr?.trim() || `Namedrop exited with status ${result.code}.`);
         }
       } catch (error) {
-        if (!this.closed) notify({ title: "Namedrop: __TITLE__ failed", body: String(error.message ?? error), level: "error" });
+        notify({ title: "Namedrop: __TITLE__ failed", body: String(error.message ?? error), level: "error" });
       } finally {
-        if (!this.closed && overlay) closeOverlay(overlay);
+        if (overlay) closeOverlay(overlay);
       }
     });
   }
 
   render() { return div(); }
-  close() { this.closed = true; }
 }

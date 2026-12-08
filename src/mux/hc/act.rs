@@ -165,7 +165,7 @@ fn apply_with(
             Ok(Applied::Done)
         }
         // Herdr app owns agent attention and completion notices.
-        Effect::Notify { .. } => Ok(Applied::Done),
+        Effect::Notify { .. } => Ok(Applied::Unsupported),
         Effect::OpenPopup(popup) => {
             let launcher =
                 match crate::installed_runtime::directory().map_err(MuxError::Unavailable)? {
@@ -403,7 +403,7 @@ mod tests {
                     }
                 )
                 .unwrap(),
-                Applied::Done
+                Applied::Unsupported
             );
         }
         assert_eq!(fake.calls.borrow().len(), before_notify);

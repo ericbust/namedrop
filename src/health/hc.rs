@@ -295,11 +295,32 @@ fn keys_issue(app: &Path) -> HealthIssue {
             json!({"key":default_key,"action":action,"effective_action":effective_action,"effective_keys":effective_keys})
         })
         .collect();
+    let legacy_bindings: Vec<_> = keys
+        .as_ref()
+        .ok()
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .flat_map(|(context, bindings)| {
+            bindings
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(move |(key, binding)| {
+                    let old_action = binding.as_str()?;
+                    let action = old_action
+                        .strip_prefix("namedrop.")
+                        .filter(|action| !action.is_empty())?;
+                    Some(json!({"context":context,"key":key,"action":old_action,
+                    "replacement":crate::hc_ui::install::key_binding(action)}))
+                })
+        })
+        .collect();
     let all_mapped = bindings.iter().all(|binding| {
         !binding["effective_action"].is_null()
             || !binding["effective_keys"].as_array().unwrap().is_empty()
     });
-    let detail = bindings
+    let mut detail = bindings
         .iter()
         .map(|binding| {
             if !binding["effective_action"].is_null() {
@@ -328,10 +349,21 @@ fn keys_issue(app: &Path) -> HealthIssue {
         })
         .collect::<Vec<_>>()
         .join("; ");
+    for binding in &legacy_bindings {
+        detail.push_str(&format!(
+            "; {} {}: replace {} with {}",
+            binding["context"].as_str().unwrap(),
+            binding["key"].as_str().unwrap(),
+            binding["action"].as_str().unwrap(),
+            binding["replacement"]
+        ));
+    }
     let mut check = check(
         "ND-HC-005",
-        all_mapped,
-        if all_mapped {
+        all_mapped && legacy_bindings.is_empty(),
+        if !legacy_bindings.is_empty() {
+            "Some Herdr app keys use retired Namedrop actions."
+        } else if all_mapped {
             "Herdr app keys retain their effective bindings."
         } else {
             "Some Herdr app keys are unmapped."
@@ -339,7 +371,8 @@ fn keys_issue(app: &Path) -> HealthIssue {
         &detail,
         "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want.",
     );
-    check.diagnostic = json!({"keys":bindings,"path":app.join("keys.json")});
+    check.diagnostic =
+        json!({"keys":bindings,"legacy_bindings":legacy_bindings,"path":app.join("keys.json")});
     check
 }
 
@@ -434,6 +467,44 @@ mod tests {
         });
         (env, server)
     }
+    #[test]
+    fn personal_legacy_action_keys_report_replacements_without_changes() {
+        let root = std::env::temp_dir().join(format!("nd-hc-legacy-keys-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut keys = json!({});
+        crate::hc_ui::install::merge_keys(&mut keys, &json!({})).unwrap();
+        keys["global"]["ctrl-personal"] = json!("namedrop.activate");
+        keys["terminal"] = json!({"ctrl-legacy":"namedrop.channels", "ctrl-other":"person.action"});
+        let original = keys.to_string();
+        fs::write(root.join("keys.json"), &original).unwrap();
+        let issue = keys_issue(&root);
+        assert_eq!(issue.code, "ND-HC-005");
+        assert_eq!(
+            issue.severity,
+            HealthSeverity::Notice,
+            "legacy actions require replacement"
+        );
+        assert_eq!(
+            issue.diagnostic["legacy_bindings"],
+            json!([
+                {"context":"global","key":"ctrl-personal","action":"namedrop.activate","replacement":{"command":"mod.open","args":{"name":"namedrop-activate"}}},
+                {"context":"terminal","key":"ctrl-legacy","action":"namedrop.channels","replacement":{"command":"mod.open","args":{"name":"namedrop-channels"}}}
+            ])
+        );
+        assert!(issue.explanation.contains("ctrl-personal"));
+        assert!(issue.explanation.contains("ctrl-legacy"));
+        assert!(
+            issue
+                .explanation
+                .contains(r#"{"args":{"name":"namedrop-activate"},"command":"mod.open"}"#)
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("keys.json")).unwrap(),
+            original
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn explicit_socket_wins_over_inherited_socket_without_id_mismatch() {
         let root = root("explicit");

@@ -243,6 +243,22 @@ fn flush(
     }
 }
 
+fn wait_deadline(
+    pending: Option<Instant>,
+    last_received: Instant,
+    popup_due: Instant,
+    popups: &[String],
+) -> Instant {
+    let deadline = pending
+        .unwrap_or(last_received + HEARTBEAT_TIMEOUT)
+        .min(last_received + HEARTBEAT_TIMEOUT);
+    if popups.is_empty() {
+        deadline
+    } else {
+        deadline.min(popup_due)
+    }
+}
+
 pub fn run(state: &Path, endpoint: &Endpoint) -> ExitCode {
     match serve(state, endpoint) {
         Ok(()) => ExitCode::SUCCESS,
@@ -311,11 +327,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
                 }
             }
         }
-        let deadline = pending
-            .due()
-            .unwrap_or(last_received + HEARTBEAT_TIMEOUT)
-            .min(last_received + HEARTBEAT_TIMEOUT)
-            .min(popup_due);
+        let deadline = wait_deadline(pending.due(), last_received, popup_due, &stream.popups());
         let wait = deadline.saturating_duration_since(Instant::now());
         match stream.next(wait, &STOP) {
             Ok(events) => {
@@ -353,8 +365,9 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
         if pending.due().is_some_and(|due| due <= Instant::now()) || !connected {
             flush(state, endpoint, &mut pending, &lock, &workers);
         }
-        if connected && popup_due <= Instant::now() {
-            popups.sweep(&socket, stream.popups());
+        let popup_terminals = stream.popups();
+        if connected && !popup_terminals.is_empty() && popup_due <= Instant::now() {
+            popups.sweep(&socket, popup_terminals);
             popup_due = Instant::now() + crate::mux::hc::popups::INTERVAL;
         }
         if update_due <= Instant::now() {
@@ -377,6 +390,27 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn popup_polling_stops_when_no_popups_are_tracked() {
+        let now = Instant::now();
+        let popup_due = now + crate::mux::hc::popups::INTERVAL;
+        let popup = vec!["t7".to_owned()];
+        assert_eq!(wait_deadline(None, now, popup_due, &popup), popup_due);
+        assert_eq!(
+            wait_deadline(None, now, popup_due, &[]),
+            now + HEARTBEAT_TIMEOUT,
+            "an empty popup set must wait for the core heartbeat"
+        );
+        let queued = now + Duration::from_secs(1);
+        assert_eq!(wait_deadline(Some(queued), now, popup_due, &[]), queued);
+        assert_eq!(
+            wait_deadline(None, now, now - Duration::from_secs(1), &[]),
+            now + HEARTBEAT_TIMEOUT,
+            "a stale popup deadline must not spin the idle bridge"
+        );
+        assert_eq!(wait_deadline(None, now, popup_due, &popup), popup_due);
+    }
+
     #[test]
     fn ensure_uses_the_connected_socket_after_endpoint_canonicalization() {
         use std::io::{BufRead, BufReader, Write};
