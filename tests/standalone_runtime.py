@@ -338,6 +338,40 @@ class StandaloneChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 policy.verify(changed)
 
+    def test_hc_install_verification_checks_popup_assets_without_launcher_config(self):
+        state = self.base / 'state'
+        launcher = state / 'runtime/namedrop'
+        module = self.base / 'app/mods/namedrop-name'
+        popup = module.parent / 'namedrop-popup'
+        for path in (launcher.parent, module, popup):
+            path.mkdir(parents=True, exist_ok=True)
+        launcher.write_text('launcher')
+        (module / 'config.json').write_text(json.dumps({'namedrop': str(launcher)}))
+        for name in ('main.js', 'mod.json'):
+            (popup / name).write_text('popup asset')
+        record = dict(state=str(state), launcher=str(launcher), module=str(module), modules=[str(module), str(popup)])
+        path = Path(self.env['HOME']) / '.config/namedrop/hc.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record))
+        payload = dict(status='ok', operation='hc.install', data=dict(host='hc', state_directory=str(state),
+                       module=str(module), integration_packages={'codex': {'installed': True}}))
+        policy = runtime_install.HcInstall(self.root, state, launcher)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            policy.verify(payload)
+            for name in ('main.js', 'mod.json'):
+                (popup / name).unlink()
+                with self.subTest(missing=name), self.assertRaisesRegex(RuntimeError, 'verify its mod'):
+                    policy.verify(payload)
+                (popup / name).write_text('popup asset')
+            foreign = self.base / 'foreign/namedrop-popup'
+            foreign.mkdir(parents=True)
+            for name in ('main.js', 'mod.json'):
+                (foreign / name).write_text('foreign popup asset')
+            record['modules'][-1] = str(foreign)
+            path.write_text(json.dumps(record))
+            with self.assertRaises(FileNotFoundError):
+                policy.verify(payload)
+
     @unittest.skipUnless(shutil.which('git'), 'needs git')
     def test_checkout_source_records_repository_origin_and_version(self):
         checkout = self.base / 'clone'

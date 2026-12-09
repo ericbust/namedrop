@@ -338,5 +338,9 @@ class HcInstall(Install):
         require(record.get('state') == str(self.state)
                 and Path(record['launcher']).resolve() == (self.state / 'runtime/namedrop').resolve()
                 and record.get('module') == data.get('module')
-                and all(json.loads((Path(module) / 'config.json').read_text()).get('namedrop') == record['launcher'] for module in record.get('modules', [record['module']])),
+                and all(
+                    all((Path(module) / name).is_file() for name in ('main.js', 'mod.json'))
+                    if Path(module) == Path(record['module']).parent / 'namedrop-popup'
+                    else json.loads((Path(module) / 'config.json').read_text()).get('namedrop') == record['launcher']
+                    for module in record.get('modules', [record['module']])),
                 'Herdr app installation did not verify its mod and launcher.')

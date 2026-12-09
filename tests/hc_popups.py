@@ -61,6 +61,12 @@ def wait_for(fetch, accepts, description, timeout=25):
     raise AssertionError(f'{description}: {last!r}')
 
 
+def assert_popup_size(terminal):
+    cols, rows = terminal['cols'], terminal['rows']
+    if not (80 <= cols <= 100 and 0 < rows <= 40):
+        raise AssertionError(f'popup dialog size outside expected range: {cols}x{rows}')
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -139,7 +145,10 @@ def run(lane):
                 if lane.app_status()['overlays'].count('layout') <= baseline:
                     raise AssertionError(f'popup overlay closed while shown for {POPUP_HOLD}s')
                 case['held_seconds'] = POPUP_HOLD
-                lane.app('overlay.close', id='terminal-peek')
+                size = lane.rpc.ok('terminal.get', {'terminal': popup['address']})
+                assert_popup_size(size)
+                case['size'] = {'cols': size['cols'], 'rows': size['rows']}
+                lane.app('overlay.close')
                 retire(popup, case)
                 wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
                          action + ' overlay closes')
@@ -153,7 +162,7 @@ def run(lane):
                     pending = [t for t in terminals() if t['address'] not in before
                                and t.get('labels', {}).get('namedrop.popup') == 'true']
                     if pending:
-                        lane.app('overlay.close', id='terminal-peek')
+                        lane.app('overlay.close')
                     for orphan in pending:
                         cleanup = {'terminal': orphan['address']}
                         case.setdefault('cleanup', []).append(cleanup)

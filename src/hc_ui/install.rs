@@ -47,6 +47,26 @@ pub(crate) fn launcher_files(action: &str, launcher: &Path) -> Vec<(&'static str
     )
 }
 
+pub(crate) fn popup_files() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "main.js",
+            include_str!("../../integrations/herdr-app/popup/main.js").into(),
+        ),
+        (
+            "mod.json",
+            include_str!("../../integrations/herdr-app/popup/mod.json").into(),
+        ),
+    ]
+}
+
+fn module_paths(app: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    LAUNCHER_ACTIONS
+        .iter()
+        .map(|(action, _)| app.join(format!("mods/namedrop-{action}")))
+        .chain(std::iter::once(app.join("mods/namedrop-popup")))
+}
+
 fn render_launcher(
     action: &str,
     launcher: &Path,
@@ -276,11 +296,7 @@ fn install_files(
         &record_path(home),
         std::iter::once(app.join("keys.json"))
             .chain(std::iter::once(app.join("mods/namedrop")))
-            .chain(
-                LAUNCHER_ACTIONS
-                    .iter()
-                    .map(|(action, _)| app.join(format!("mods/namedrop-{action}"))),
-            )
+            .chain(module_paths(app))
             .collect(),
         |transaction| {
             install_files_inner(home, state, app, launcher, source, directories, transaction)
@@ -304,8 +320,7 @@ fn install_files_inner(
     let record_file = record_path(home);
     let previous = read_json(&record_file)?;
     let recorded = previous["module"].as_str().map(Path::new);
-    for (action, _) in LAUNCHER_ACTIONS {
-        let destination = app.join(format!("mods/namedrop-{action}"));
+    for destination in module_paths(app) {
         let managed = previous["modules"].as_array().is_some_and(|paths| {
             paths.iter().any(|path| {
                 path.as_str().is_some_and(|path| {
@@ -351,10 +366,7 @@ fn install_files_inner(
     {
         return Err("Namedrop launcher manifest must be an object".into());
     }
-    let modules: Vec<_> = LAUNCHER_ACTIONS
-        .iter()
-        .map(|(action, _)| app.join(format!("mods/namedrop-{action}")))
-        .collect();
+    let modules: Vec<_> = module_paths(app).collect();
     let files: Vec<_> = LAUNCHER_ACTIONS
         .iter()
         .map(|(action, _)| {
@@ -363,6 +375,10 @@ fn install_files_inner(
                 render_launcher(action, launcher, &main, &manifest),
             )
         })
+        .chain(std::iter::once((
+            app.join("mods/namedrop-popup"),
+            popup_files(),
+        )))
         .collect();
     for (directory, assets) in &files {
         for (name, _) in assets {
@@ -489,13 +505,15 @@ fn remove_app_files(
     if let Some(modules) = record["modules"].as_array() {
         for path in modules {
             let path = Path::new(path.as_str().ok_or("Invalid recorded launcher path")?);
-            if !LAUNCHER_ACTIONS
-                .iter()
-                .any(|(action, _)| path == app.join(format!("mods/namedrop-{action}")))
-            {
+            if !module_paths(app).any(|managed| path == managed) {
                 return Err("Invalid recorded launcher path".into());
             }
-            remove_owned_mod(path, &["main.js", "mod.json", "config.json"])?;
+            let files: &[&str] = if path.ends_with("namedrop-popup") {
+                &["main.js", "mod.json"]
+            } else {
+                &["main.js", "mod.json", "config.json"]
+            };
+            remove_owned_mod(path, files)?;
         }
     }
     for path in std::iter::once(app.join("mods/namedrop")).chain(
@@ -780,6 +798,23 @@ mod tests {
             assert!(!files[0].1.contains("nextCommand"));
             assert!(!files[0].1.contains("__ACTION__"));
         }
+    }
+
+    #[test]
+    fn popup_is_a_separate_hidden_module_without_actions_or_keys() {
+        let files = popup_files();
+        assert_eq!(files.len(), 2);
+        let manifest: Value = serde_json::from_str(&files[1].1).unwrap();
+        assert_eq!(
+            manifest,
+            json!({"place":"none","overlay":{"width":1,"height":1}})
+        );
+        assert!(
+            !launcher_actions()
+                .iter()
+                .any(|(action, _)| *action == "popup")
+        );
+        assert!(!DEFAULT_KEYS.iter().any(|(_, action)| *action == "popup"));
     }
 
     fn legacy_contents(name: &str) -> String {

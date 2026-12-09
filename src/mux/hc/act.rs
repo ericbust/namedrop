@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::AtomicBool,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(super) trait Actions {
@@ -39,60 +39,46 @@ fn app(socket: &Path, directory: &Path, command: &str, params: Value) -> Result<
         .map_err(|e| MuxError::Unavailable(e.to_string()))?;
     let binary = crate::hc_ui::app_binary(|name| std::env::var_os(name))
         .ok_or_else(|| MuxError::Unavailable("Herdr app executable was not found".into()))?;
-    let ready_until = Instant::now() + Duration::from_secs(2);
-    loop {
-        let binary = &binary;
-        let mut process = Command::new(binary);
-        process
-            .env_clear()
-            .env("HERDR_APP_HOME", directory)
-            .env("HC_SOCKET", socket)
-            .env("HC_SESSION", "namedrop");
-        for name in [
-            "HOME",
-            "PATH",
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "XDG_RUNTIME_DIR",
-            "TMPDIR",
-            "LANG",
-            "USER",
-            "HERDR_CORE_DIRS",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                process.env(name, value);
-            }
+    let mut process = Command::new(binary);
+    process
+        .env_clear()
+        .env("HERDR_APP_HOME", directory)
+        .env("HC_SOCKET", socket)
+        .env("HC_SESSION", "namedrop");
+    for name in [
+        "HOME",
+        "PATH",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+        "LANG",
+        "USER",
+        "HERDR_CORE_DIRS",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            process.env(name, value);
         }
-        process.args(["do", command, &params.to_string()]);
-        let output = crate::runtime::output_bounded(
-            process,
-            Duration::from_secs(5),
-            &AtomicBool::new(false),
-            1024 * 1024,
-        )
-        .map_err(MuxError::Unavailable)?;
-        if !output.status.success() {
-            let refusal = serde_json::from_slice::<Value>(&output.stdout).ok();
-            // The app learns new terminals asynchronously. Only an explicit refusal is safe to retry.
-            if command == "terminal.peek"
-                && refusal.as_ref().is_some_and(|r| r["error"].is_string())
-                && Instant::now() < ready_until
-            {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            let detail = if output.stderr.is_empty() {
-                &output.stdout
-            } else {
-                &output.stderr
-            };
-            return Err(MuxError::Unavailable(
-                String::from_utf8_lossy(detail).trim().to_owned(),
-            ));
-        }
-        return serde_json::from_slice(&output.stdout)
-            .map_err(|e| MuxError::Protocol(e.to_string()));
     }
+    process.args(["do", command, &params.to_string()]);
+    let output = crate::runtime::output_bounded(
+        process,
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+        1024 * 1024,
+    )
+    .map_err(MuxError::Unavailable)?;
+    if !output.status.success() {
+        let detail = if output.stderr.is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
+        return Err(MuxError::Unavailable(
+            String::from_utf8_lossy(detail).trim().to_owned(),
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| MuxError::Protocol(e.to_string()))
 }
 
 fn labels(actions: &dyn Actions, pane: &PaneId, values: Value) -> Result<Applied, MuxError> {
@@ -224,7 +210,7 @@ fn popup_with(
     let terminal = actions.core("terminal.run", json!({
         "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
         "cwd":target.cwd, "no_parent":true, "rm":true,
-        "labels":{"namedrop.popup":"true", (super::popups::SOCKET_LABEL):directory.join("herdr-app.sock")}, "size":{"cols":80,"rows":24},
+        "labels":{"namedrop.popup":"true", (super::popups::SOCKET_LABEL):directory.join("herdr-app.sock")}, "size":{"cols":84,"rows":26},
         "env":{"NAMEDROP_TARGET_WORKSPACE":target.space.as_str(), "NAMEDROP_TARGET_PANE":target.id.as_str(),
             "NAMEDROP_TARGET_TERMINAL":target.terminal.as_str(), "NAMEDROP_TARGET_SESSION":session,
             "NAMEDROP_STATE_DIR":popup.state_dir}
@@ -233,7 +219,7 @@ fn popup_with(
         .as_str()
         .ok_or_else(|| MuxError::Protocol("Herdr app returned no popup terminal".into()))?;
     wire::local_terminal(address)?;
-    match actions.app_at(&directory, "terminal.peek", json!({"terminal":address})) {
+    match actions.app_at(&directory, "mod.open", json!({"name":"namedrop-popup"})) {
         Ok(reply) => Ok(Applied::Opened(reply)),
         Err(error) => {
             let _ = actions.core("terminal.kill", json!({"terminal":address}));
@@ -482,7 +468,7 @@ mod tests {
             let fake = Fake::default();
             fake.replies
                 .borrow_mut()
-                .extend([Ok(json!({"address":"t2"})), Ok(json!({"overlay":"peek"}))]);
+                .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
             assert_eq!(
                 popup_with(
                     &fake,
@@ -491,17 +477,17 @@ mod tests {
                     Path::new("/bin/sh")
                 )
                 .unwrap(),
-                Applied::Opened(json!({"overlay":"peek"}))
+                Applied::Opened(json!({"ok":true}))
             );
             let calls = fake.calls.borrow();
             assert_eq!(calls[0].0, "terminal.run");
             assert_eq!(calls[0].1["rm"], true);
             assert_eq!(
                 calls[0].1["labels"]["namedrop.popup_socket"], "/tmp/nd-fake-app/herdr-app.sock",
-                "janitor must address the window used by peek"
+                "janitor must address the window used by the dialog"
             );
             assert_eq!(calls[0].1["no_parent"], true);
-            assert_eq!(calls[0].1["size"], json!({"cols":80,"rows":24}));
+            assert_eq!(calls[0].1["size"], json!({"cols":84,"rows":26}));
             assert!(calls[0].1.get("parent").is_none());
             assert_eq!(
                 calls[0].1["argv"],
@@ -511,7 +497,10 @@ mod tests {
                 calls[0].1["env"],
                 json!({"NAMEDROP_TARGET_WORKSPACE":"sp1","NAMEDROP_TARGET_PANE":"t1","NAMEDROP_TARGET_TERMINAL":"t1","NAMEDROP_TARGET_SESSION":"","NAMEDROP_STATE_DIR":"/tmp/state with spaces"})
             );
-            assert_eq!(calls[1], ("terminal.peek".into(), json!({"terminal":"t2"})));
+            assert_eq!(
+                calls[1],
+                ("mod.open".into(), json!({"name":"namedrop-popup"}))
+            );
             assert_eq!(
                 fake.app_directories.borrow().as_slice(),
                 [Path::new("/tmp/nd-fake-app")]
@@ -606,16 +595,16 @@ mod tests {
         let fake = Fake::default();
         fake.replies
             .borrow_mut()
-            .extend([Ok(json!({"address":"t2"})), Ok(json!({"overlay":"peek"}))]);
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
         assert_eq!(
             effect(
                 &fake,
                 Effect::OpenPopup(Box::new(popup(PopupScreen::Doctor)))
             )
             .unwrap(),
-            Applied::Opened(json!({"overlay":"peek"}))
+            Applied::Opened(json!({"ok":true}))
         );
         assert_eq!(fake.calls.borrow()[0].1["no_parent"], true);
-        assert_eq!(fake.calls.borrow()[1].0, "terminal.peek");
+        assert_eq!(fake.calls.borrow()[1].0, "mod.open");
     }
 }

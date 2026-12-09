@@ -567,11 +567,14 @@ class PopupLaunchers(unittest.TestCase):
                     active.append({'address': 'popup-' + action, 'pid': 100,
                                    'labels': {'namedrop.popup': 'true'}, 'argv': ['namedrop', 'ui', 'run', action]})
                 elif command == 'overlay.close':
+                    self.assertEqual(params, {})
                     active.clear()
                 return {'ok': True}
             def rpc(method, params):
                 if method == 'terminal.list':
                     return {'terminals': list(active)}
+                if method == 'terminal.get':
+                    return {'cols': 84, 'rows': 26}
                 if method == 'terminal.read':
                     action = params['terminal'].removeprefix('popup-')
                     return {'text': '\n'.join(next(needles for _, name, needles in module.SCREENS if name == action))}
@@ -590,6 +593,14 @@ class PopupLaunchers(unittest.TestCase):
                 index = calls.index(('mod.open', {'name': 'namedrop-' + action}))
                 self.assertEqual(calls[index - 1], ('pane.focus', {'terminal': 't1'}))
             self.assertFalse(active)
+
+    def test_popup_dialog_size_guard_accepts_bounds_and_refuses_full_window_or_empty_grid(self):
+        module = hc_live.load_test('hc_popups', REPO)
+        for cols, rows in [(80, 1), (84, 26), (100, 40)]:
+            module.assert_popup_size({'cols': cols, 'rows': rows})
+        for cols, rows in [(79, 26), (101, 26), (84, 0), (84, 41), (200, 120)]:
+            with self.assertRaisesRegex(AssertionError, 'popup dialog size'):
+                module.assert_popup_size({'cols': cols, 'rows': rows})
 
 
 class FailedReports(unittest.TestCase):

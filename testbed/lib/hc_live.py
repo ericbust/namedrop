@@ -305,7 +305,7 @@ def start_agents(lane):
         send(lane, agent, livetest.WARM_UP_PROMPT)
         wait(lambda: terminal(lane, agent), lambda t: (t.get('status') or {}).get('state') in ('done', 'idle')
              and t.get('turn', 0) > before_turn, 120)
-    lane.app('overlay.close', id='terminal-peek')
+    lane.app('overlay.close')
     lane.namedrop('hc', 'ensure')
 
 
@@ -667,7 +667,7 @@ def typed_mention_check(lane):
 
 def popups_check(lane):
     load_test('hc_popups', hc_lane.REPO).run(lane)
-    return f'all 5 popup screens rendered, held 8s and removed; pause and resume launchers took effect, activate launcher ran on an active space; {lane.root}/popups/evidence.json'
+    return f'all 5 popup screens opened as dialogs, rendered, held 8s and removed; pause and resume launchers took effect, activate launcher ran on an active space; {lane.root}/popups/evidence.json'
 
 
 def backlog_check(lane):
