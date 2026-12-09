@@ -1169,7 +1169,7 @@ def main():
                             "stderr": result.stderr, "output": output}
 
                 def wake(role):
-                    # The generated wrapper runs this after a block; a bare hook call never drains.
+                    # The hook starts its own background wake after a block; run one here so the check waits on a drain it started.
                     agent = agents[role]
                     command(launcher, "hook", "mailbox-wake", "--state-directory", state, stdin="", kind="wake",
                             cwd=agent["cwd"], context=dict(tool_environment(agent["pane"]), CODEX_SESSION_ID=agent["session"]))
@@ -1257,7 +1257,7 @@ def main():
                             "h: the installed codex wrapper passes the block through", wrapped["stdout"])
                     forwarded = deliveries("h-send", ["beta-lead"])["beta-lead"]
                     require(forwarded["untrusted_body"].endswith("hi from the wrapper") and sender_workspace(forwarded) == "alpha",
-                            "h: the wrapper's own mailbox wake delivers to Beta Space's lead",
+                            "h: the hook's own mailbox wake delivers to Beta Space's lead",
                             {"body": forwarded["untrusted_body"], "sender": forwarded["control"]["sender"]})
                     bound(forwarded, "complete.no-reply")
 

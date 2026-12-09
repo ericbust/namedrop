@@ -32,6 +32,6 @@ Preconditions: the same as [cross-workspace mentions](cross-workspace.md), whose
 
 ## Limits
 
-- A `handoff results` or `handoff status` read by the coordination's owner holds that revision's nudge for ten minutes (`WORKER_QUIET_MS` in `src/store/coordination.rs`). A read after the nudge went out does not recall it.
+- A `handoff results` or `handoff status` read by the coordination's owner holds that revision's nudge for ten minutes (`WORKER_QUIET_MS` in `src/store/coordination.rs`). A read after the nudge was delivered does not recall it; a read while it is still queued holds it. `tests/coordination_runtime.rs` covers the hold.
 - The simulated agents never read their envelopes. The helper runs each bound operation for them.
 - No lead restart, adoption, remote nudge suppression or missing-disposition warning is driven natively. `tests/cross_workspace_tracking.rs` covers those against FakeHerdr.

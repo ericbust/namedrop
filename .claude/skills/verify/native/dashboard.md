@@ -36,7 +36,7 @@ Preconditions:
 
 ## Gotchas
 
-- `channels --ui <dir>` refuses while a server with a different UI is running for that state, and names the PID to stop (`kill <pid>`). `server` can also report `restarted`. Stop a server started with the embedded UI before passing `--ui`.
+- `channels --ui <dir>` refuses while a server with a different UI is running for that state, and names the PID to stop (`kill <pid>`). With tailnet access on, the server switches UI instead of refusing and reports `server: restarted`. Stop a server started with the embedded UI before passing `--ui`.
 - A new stream first receives the frame the server already cached for that space. A change committed just before the stream opened arrives in the following frame. Wait for the expected frame rather than asserting on the first.
 - A workspace that was never activated has no stored space, so its page reports `unknown` with an empty `workspace_id`. It changes to `active` once the workspace activates while the page is open.
 - The server starts with the caller's state directory and runs detached in its own process group. Stopping the Herdr server does not stop it. Stop it by its recorded PID, never by process name.

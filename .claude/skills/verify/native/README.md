@@ -29,7 +29,11 @@ helper stopped them. This is not triaged. The helper stages `setup.sh`, `run.sh`
 `ModuleNotFoundError` when a script it imports is missing from that list. The helper starts its own
 `herdr server` with an isolated home, configuration, state and socket under
 `/tmp/nd-verify-*`, links the candidate as a disposable plugin, and tears everything down
-in `finally`, failing the run if a leftover process had to be stopped. Evidence and the
+in `finally`, failing the run if a leftover process had to be stopped. It then keeps the
+`/tmp/nd-verify-*` fixture (it prints `Fixture retained for cleanup:`); delete it once you
+have read the evidence. One of three `cross-workspace` runs on 2026-12-09 stopped after step f
+with no `outcome` in `summary.json`, although all three leads had received the `#all`
+message; it is not triaged. Evidence and the
 JSON summary land under `.scratch/verify/`. It never touches the real `~/.herdr`,
 `~/.claude` or `~/.codex`.
 
