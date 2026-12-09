@@ -415,7 +415,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
         self.assertEqual([c.args[0] for c in self.lane.rpc.ok.call_args_list],
                          ['terminal.get', 'terminal.get'])
 
-    def agent_start_fixture(self, *, repeat_review=False, cols=120):
+    def agent_start_fixture(self, *, repeat_review=False, cols=120, startup_popup=False):
         account = self.home / 'account'
         launcher = account / '.local/bin/codex-personal'
         launcher.parent.mkdir(parents=True)
@@ -424,9 +424,13 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
         claude.parent.mkdir(exist_ok=True)
         claude.touch()
         panes, launches, keys = {}, [], []
+        if startup_popup:
+            panes['tour'] = {'address': 'tour', 'labels': {'namedrop.popup': 'true'}, 'state': 'live'}
         self.lane.rpc = mock.Mock()
 
         def rpc(method, params):
+            if method == 'terminal.list':
+                return {'terminals': list(panes.values())}
             address = params.get('terminal')
             if method == 'terminal.run':
                 address = 't' + str(len(launches) + 2)
@@ -459,6 +463,10 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
                 return {'space': 'sp1', 'tab': 'tb-shell', 'terminal': 't1'}
             if command == 'terminal.park':
                 panes[params['terminal']]['labels'] = {}
+            if command == 'terminal.send_key':
+                self.assertEqual(params, {'terminal': 'tour', 'keys': 'escape'})
+                del panes[params['terminal']]
+                return {'ok': True}
             return {}
 
         def hcx(*args, **kwargs):
@@ -492,6 +500,13 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
                    if c.args[0] == 'terminal.send']
         self.assertEqual(prompts, [livetest.WARM_UP_PROMPT] * 2)
         self.assertEqual(livetest.WARM_UP_PROMPT, 'hi')
+
+    def test_startup_tour_closes_by_exact_terminal_escape(self):
+        self.agent_start_fixture(startup_popup=True)
+        hc_live.start_agents(self.lane)
+        self.lane.app.assert_any_call('terminal.send_key', terminal='tour', keys='escape')
+        self.assertFalse(any(call.args[0] == 'overlay.close' for call in self.lane.app.call_args_list))
+        self.assertNotIn('tour', [t['address'] for t in self.lane.rpc.ok('terminal.list', {'all': True})['terminals']])
 
     def test_hook_review_uses_down_enter_and_restarts_in_new_wide_tab_before_prompt(self):
         launches, keys = self.agent_start_fixture()
@@ -549,48 +564,141 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
 
 
 class PopupLaunchers(unittest.TestCase):
-    def test_every_popup_uses_focused_terminal_launcher_and_retires_helper(self):
-        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
-            module = hc_live.load_test('hc_popups', REPO)
-            calls = []
-            active = []
-            paused = [False]
-            lane = SimpleNamespace(root=Path(temporary), link=REPO, endpoint='hc:fixture',
-                                   binary=REPO / 'target/debug/namedrop', state={'terminals': {'claude': 't1'}})
-            def app(command, **params):
-                calls.append((command, params))
-                if command == 'mod.open':
-                    action = params['name'].removeprefix('namedrop-')
-                    if action in ('pause', 'resume', 'activate'):
-                        paused[0] = action == 'pause' or (paused[0] and action == 'activate')
-                        return {'ok': True}
-                    active.append({'address': 'popup-' + action, 'pid': 100,
-                                   'labels': {'namedrop.popup': 'true'}, 'argv': ['namedrop', 'ui', 'run', action]})
-                elif command == 'overlay.close':
-                    active.clear()
-                return {'ok': True}
-            def rpc(method, params):
-                if method == 'terminal.list':
-                    return {'terminals': list(active)}
-                if method == 'terminal.read':
-                    action = params['terminal'].removeprefix('popup-')
-                    return {'text': '\n'.join(next(needles for _, name, needles in module.SCREENS if name == action))}
-                self.fail((method, params))
-            lane.app = app
-            lane.app_status = lambda: {'overlays': ['layout'] if active else [], 'errors': []}
-            lane.pane_command = lambda _args, _name: {'data': {'issues': [{'code': 'ND-SPACE-001'}] if paused[0] else []}}
-            lane.rpc = SimpleNamespace(ok=rpc)
-            with mock.patch.object(module, 'alive', side_effect=lambda _pid: bool(active)), \
-                 mock.patch.object(module, 'POPUP_HOLD', 0), contextlib.redirect_stdout(io.StringIO()):
+    def run_fake(self, defect=None):
+        temporary = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(temporary.cleanup)
+        module = hc_live.load_test('hc_popups', REPO)
+        calls, active, views = [], [], set()
+        paused = False
+        overlays = 1  # An unrelated layout must survive every popup.
+        lane = SimpleNamespace(root=Path(temporary.name), link=REPO, endpoint='hc:fixture',
+                               binary=REPO / 'target/debug/namedrop', state={'terminals': {'claude': 't1'}})
+        request = lane.root / 'state/namedrop/hc/popup-request.json'
+        request.parent.mkdir(parents=True)
+        socket = str(lane.root / 'app-home/herdr-app.sock')
+        def open_popup(action):
+            nonlocal overlays
+            address = 'popup-' + action
+            active.append({'address': address, 'pid': 100, 'labels': {'namedrop.popup': 'true'},
+                           'argv': ['namedrop', 'ui', 'run', action]})
+            if defect != 'missing-request':
+                request.write_text(json.dumps({'terminal': 'unrelated' if defect == 'wrong-terminal' else address,
+                                               'socket': '/wrong.sock' if defect == 'wrong-socket' else socket}))
+            # The popup mod opens only the terminal named by the request file.
+            if request.exists():
+                selected = json.loads(request.read_text())
+                if selected['socket'] == socket and any(t['address'] == selected['terminal'] for t in active):
+                    views.add(selected['terminal'])
+            overlays += 1  # Count alone cannot prove which terminal has a view.
+        def app(command, **params):
+            nonlocal paused, overlays
+            calls.append((command, params))
+            if command == 'mod.open':
+                action = params['name'].removeprefix('namedrop-')
+                if action in ('pause', 'resume'):
+                    paused = action == 'pause'
+                elif not (action == 'activate' and defect == 'activate-missing'):
+                    open_popup('doctor' if action == 'activate' else action)
+            elif command == 'terminal.scroll':
+                self.assertEqual(params['lines'], 0)
+                return {'ok': params['terminal'] in views}
+            elif command == 'terminal.send_key':
+                self.assertEqual(params['keys'], 'escape')
+                address = params['terminal']
+                if address not in views:
+                    return {'ok': False}
+                views.remove(address)
+                active[:] = [t for t in active if t['address'] != address]
+                activate = ('mod.open', {'name': 'namedrop-activate'}) in calls
+                if defect != 'leaked-layout' and not (activate and defect == 'activate-leak'):
+                    overlays -= 1
+            elif command == 'overlay.close':
+                self.assertEqual(params, {})
+                views.clear()
+                active.clear()
+                overlays = 1
+            return {'ok': True}
+        def rpc(method, params):
+            if method == 'terminal.list':
+                return {'terminals': list(active)}
+            if method == 'terminal.get':
+                self.assertTrue(any(t['address'] == params['terminal'] for t in active))
+                return {'cols': 84, 'rows': 23 if defect == 'short-grid' else 26}
+            if method == 'terminal.read':
+                action = params['terminal'].removeprefix('popup-')
+                return {'text': '\n'.join(next(needles for _, name, needles in module.SCREENS if name == action))}
+            if method == 'terminal.kill':
+                active[:] = [t for t in active if t['address'] != params['terminal']]
+                return {}
+            self.fail((method, params))
+        def immediate_wait(fetch, accepts, description, timeout=25):
+            value = fetch()
+            if not accepts(value):
+                raise AssertionError(f'{description}: {value!r}')
+            return value
+        lane.app = app
+        lane.app_status = lambda: {'overlays': ['layout'] * overlays, 'errors': []}
+        lane.pane_command = lambda _args, _name: {'data': {'issues': [{'code': 'ND-SPACE-001'}] if paused else []}}
+        lane.rpc = SimpleNamespace(ok=rpc)
+        output = io.StringIO()
+        with mock.patch.object(module, 'alive', side_effect=lambda _pid: bool(active)), \
+             mock.patch.object(module, 'POPUP_HOLD', 0), \
+             mock.patch.object(module, 'wait_for', side_effect=immediate_wait), contextlib.redirect_stdout(output):
+            if defect:
+                with self.assertRaisesRegex(AssertionError, 'popup checks failed'):
+                    module.run(lane)
+                report = json.loads((lane.root / 'popups/evidence.json').read_text())
+            else:
                 report = module.run(lane)
-            self.assertEqual([case['action'] for case in report['cases']][5:], ['pause', 'resume', 'activate'])
-            self.assertEqual(len(report['cases']), 8)
-            self.assertTrue(all(case['passed'] for case in report['cases']))
-            for _, action, _ in module.SCREENS:
-                index = calls.index(('mod.open', {'name': 'namedrop-' + action}))
-                self.assertEqual(calls[index - 1], ('pane.focus', {'terminal': 't1'}))
-            self.assertFalse(active)
+        return report, calls, active, overlays, output.getvalue()
 
+    def test_every_popup_uses_exact_request_terminal_and_escape_restores_baseline(self):
+        report, calls, active, overlays, output = self.run_fake()
+        self.assertEqual([case['action'] for case in report['cases']][5:], ['pause', 'resume', 'activate'])
+        self.assertEqual(len(report['cases']), 8)
+        self.assertTrue(all(case['passed'] for case in report['cases']))
+        self.assertEqual(report['layout_baseline'], 1)
+        for action in ('name', 'manage', 'doctor', 'status', 'tour', 'activate'):
+            index = calls.index(('mod.open', {'name': 'namedrop-' + action}))
+            self.assertEqual(calls[index - 1], ('pane.focus', {'terminal': 't1'}))
+            address = 'popup-' + ('doctor' if action == 'activate' else action)
+            self.assertIn(('terminal.scroll', {'terminal': address, 'lines': 0}), calls)
+            self.assertIn(('terminal.send_key', {'terminal': address, 'keys': 'escape'}), calls)
+        self.assertEqual(sum(command == 'terminal.send_key' for command, _ in calls), 6)
+        self.assertFalse(any(command == 'overlay.close' for command, _ in calls))
+        self.assertFalse(active)
+        self.assertEqual(overlays, 1)
+        self.assertIn('PASS 5 hc popup screens and 3 launcher actions', output)
+
+    def test_popup_lane_rejects_missing_or_wrong_request_view_size_and_leaked_baseline(self):
+        for defect in ('missing-request', 'wrong-terminal', 'wrong-socket', 'short-grid', 'leaked-layout'):
+            with self.subTest(defect=defect):
+                report, _, _, _, _ = self.run_fake(defect)
+                self.assertFalse(report['cases'][0]['passed'])
+                expected = ('size outside' if defect == 'short-grid' else
+                            'baseline' if defect == 'leaked-layout' else 'no app view')
+                self.assertIn(expected, report['cases'][0]['error'])
+                if defect == 'leaked-layout':
+                    self.assertFalse(report['cases'][1]['passed'])
+                    self.assertIn('starts at run overlay baseline', report['cases'][1]['error'])
+
+    def test_activate_must_open_and_close_its_doctor_popup(self):
+        for defect in ('activate-missing', 'activate-leak'):
+            with self.subTest(defect=defect):
+                report, _, _, _, _ = self.run_fake(defect)
+                self.assertTrue(all(case['passed'] for case in report['cases'][:-1]))
+                case = report['cases'][-1]
+                self.assertEqual(case['action'], 'activate')
+                self.assertFalse(case['passed'])
+                self.assertIn('opens Doctor popup' if defect == 'activate-missing' else 'baseline', case['error'])
+
+    def test_popup_dialog_size_guard_accepts_bounds_and_refuses_full_window_or_short_grid(self):
+        module = hc_live.load_test('hc_popups', REPO)
+        for cols, rows in [(80, 24), (84, 26), (100, 40)]:
+            module.assert_popup_size({'cols': cols, 'rows': rows})
+        for cols, rows in [(79, 26), (101, 26), (84, 0), (84, 23), (84, 41), (200, 120)]:
+            with self.assertRaisesRegex(AssertionError, 'popup dialog size'):
+                module.assert_popup_size({'cols': cols, 'rows': rows})
 
 class FailedReports(unittest.TestCase):
     def test_keyboard_interrupt_never_passes_and_still_cleans_up(self):

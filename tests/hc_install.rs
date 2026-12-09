@@ -493,7 +493,7 @@ fn repair_replaces_the_owned_panel_with_launchers_and_migrates_only_owned_keys()
     fs::create_dir_all(app.join("layouts")).unwrap();
     fs::write(app.join("layouts/main.json"), "personal layout").unwrap();
     let result = f.run(false);
-    assert_eq!(result["modules"].as_array().unwrap().len(), 10);
+    assert_eq!(result["modules"].as_array().unwrap().len(), 11);
     assert!(!panel.join("main.js").exists());
     assert_eq!(
         fs::read_to_string(panel.join("personal.txt")).unwrap(),
@@ -507,6 +507,13 @@ fn repair_replaces_the_owned_panel_with_launchers_and_migrates_only_owned_keys()
         let module = Path::new(module.as_str().unwrap());
         let manifest: Value =
             serde_json::from_slice(&fs::read(module.join("mod.json")).unwrap()).unwrap();
+        if module.ends_with("namedrop-popup") {
+            assert_eq!(
+                manifest,
+                json!({"place":"none","overlay":{"width":1,"height":1}})
+            );
+            continue;
+        }
         assert_eq!(manifest["palette"].as_array().unwrap().len(), 1);
         assert_eq!(manifest["palette"][0]["command"], "mod.open");
         assert_eq!(
@@ -565,4 +572,197 @@ fn remove_accepts_the_owned_legacy_panel_without_touching_layouts() {
         json!({"global":{"ctrl-k":"person.keep"}})
     );
     assert!(!record_path.exists());
+}
+
+#[test]
+fn popup_module_is_owned_repaired_and_removed_with_personal_files_preserved() {
+    let f = Fixture::new();
+    let first = f.run(false);
+    let popup = f.0.join("app/mods/namedrop-popup");
+    assert!(first["modules"].as_array().unwrap().contains(&json!(popup)));
+    let config: Value =
+        serde_json::from_slice(&fs::read(popup.join("config.json")).unwrap()).unwrap();
+    assert_eq!(
+        config,
+        json!({"request":f.0.join("state/hc/popup-request.json")})
+    );
+    for name in ["main.js", "mod.json", "config.json"] {
+        let expected = fs::read(popup.join(name)).unwrap();
+        fs::write(popup.join(name), "stale").unwrap();
+        f.run(false);
+        assert_eq!(fs::read(popup.join(name)).unwrap(), expected);
+    }
+    fs::write(popup.join("personal.txt"), "keep").unwrap();
+    f.run(true);
+    assert!(!popup.join("main.js").exists());
+    assert!(!popup.join("mod.json").exists());
+    assert!(!popup.join("config.json").exists());
+    assert_eq!(
+        fs::read_to_string(popup.join("personal.txt")).unwrap(),
+        "keep"
+    );
+}
+
+#[test]
+fn repair_upgrades_action_only_installation_with_popup_module() {
+    let f = Fixture::new();
+    f.run(false);
+    let popup = f.0.join("app/mods/namedrop-popup");
+    fs::remove_dir_all(&popup).unwrap();
+    let record_path = f.0.join("home/.config/namedrop/hc.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    record["modules"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|module| module != &json!(popup));
+    assert_eq!(record["modules"].as_array().unwrap().len(), 10);
+    fs::write(record_path, record.to_string()).unwrap();
+    let keys = fs::read(f.0.join("app/keys.json")).unwrap();
+    let repaired = f.run(false);
+    assert_eq!(repaired["modules"].as_array().unwrap().len(), 11);
+    assert!(popup.join("main.js").is_file());
+    assert!(popup.join("mod.json").is_file());
+    assert!(popup.join("config.json").is_file());
+    assert_eq!(fs::read(f.0.join("app/keys.json")).unwrap(), keys);
+}
+
+#[test]
+fn unowned_popup_is_preserved_on_fresh_install_upgrade_and_removal() {
+    for upgrade in [false, true] {
+        let f = Fixture::new();
+        let popup = f.0.join("app/mods/namedrop-popup");
+        if upgrade {
+            f.run(false);
+            fs::remove_dir_all(&popup).unwrap();
+            let record_path = f.0.join("home/.config/namedrop/hc.json");
+            let mut record: Value =
+                serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+            record["modules"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|module| module != &json!(popup));
+            fs::write(record_path, record.to_string()).unwrap();
+        }
+        fs::create_dir_all(&popup).unwrap();
+        fs::write(popup.join("main.js"), "personal popup").unwrap();
+        let output = bounded(
+            f.command(false)
+                .args(["--input-json", "{\"confirmed\":true}"])
+                .spawn()
+                .unwrap(),
+        );
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("not managed by Namedrop"),
+            "{output:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(popup.join("main.js")).unwrap(),
+            "personal popup"
+        );
+        f.run(true);
+        assert_eq!(
+            fs::read_to_string(popup.join("main.js")).unwrap(),
+            "personal popup"
+        );
+    }
+}
+
+#[test]
+fn repair_adopts_only_exact_unrecorded_popup_files() {
+    for changed in [
+        None,
+        Some("main.js"),
+        Some("mod.json"),
+        Some("config.json"),
+        Some("personal.txt"),
+    ] {
+        let f = Fixture::new();
+        f.run(false);
+        let popup = f.0.join("app/mods/namedrop-popup");
+        let record_path = f.0.join("home/.config/namedrop/hc.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+        record["modules"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|module| module != &json!(popup));
+        fs::write(&record_path, record.to_string()).unwrap();
+        if let Some(name) = changed {
+            fs::write(popup.join(name), "personal contents").unwrap();
+        }
+        let before: Vec<_> = fs::read_dir(&popup)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (path.clone(), fs::read(path).unwrap())
+            })
+            .collect();
+        if changed.is_none() {
+            let repaired = f.run(false);
+            assert!(
+                repaired["modules"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(popup))
+            );
+            let record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+            assert!(
+                record["modules"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(popup))
+            );
+            for (path, bytes) in &before {
+                assert_eq!(fs::read(path).unwrap(), *bytes);
+            }
+            f.run(true);
+            assert!(!popup.exists());
+        } else {
+            let output = bounded(
+                f.command(false)
+                    .args(["--input-json", "{\"confirmed\":true}"])
+                    .spawn()
+                    .unwrap(),
+            );
+            assert!(!output.status.success(), "{changed:?}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("not managed by Namedrop"),
+                "{output:?}"
+            );
+            f.run(true);
+            for (path, bytes) in before {
+                assert_eq!(fs::read(path).unwrap(), bytes);
+            }
+        }
+    }
+}
+
+#[test]
+fn fresh_install_adopts_exact_popup_left_after_rollback() {
+    let f = Fixture::new();
+    f.run(false);
+    let popup = f.0.join("app/mods/namedrop-popup");
+    let files: Vec<_> = ["main.js", "mod.json", "config.json"]
+        .into_iter()
+        .map(|name| (name, fs::read(popup.join(name)).unwrap()))
+        .collect();
+    fs::remove_file(f.0.join("home/.config/namedrop/hc.json")).unwrap();
+    for entry in fs::read_dir(f.0.join("app/mods")).unwrap() {
+        let path = entry.unwrap().path();
+        if path != popup {
+            fs::remove_dir_all(path).unwrap();
+        }
+    }
+    let installed = f.run(false);
+    assert!(
+        installed["modules"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(popup))
+    );
+    for (name, bytes) in files {
+        assert_eq!(fs::read(popup.join(name)).unwrap(), bytes);
+    }
+    f.run(true);
+    assert!(!popup.exists());
 }

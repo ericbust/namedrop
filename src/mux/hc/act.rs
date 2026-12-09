@@ -4,13 +4,20 @@ use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::AtomicBool,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 pub(super) trait Actions {
     fn core(&self, method: &str, params: Value) -> Result<Value, MuxError>;
     fn app_home(&self) -> Result<PathBuf, MuxError>;
+    fn has_view(&self, socket: &Path, terminal: &str, timeout: Duration) -> Result<bool, MuxError>;
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
     fn app_at(&self, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError>;
     fn app(&self, command: &str, params: Value) -> Result<Value, MuxError> {
         self.app_at(&self.app_home()?, command, params)
@@ -18,6 +25,9 @@ pub(super) trait Actions {
 }
 
 impl Actions for HcMux {
+    fn has_view(&self, socket: &Path, terminal: &str, timeout: Duration) -> Result<bool, MuxError> {
+        super::popups::has_view_with_timeout(socket, terminal, timeout)
+    }
     fn core(&self, method: &str, params: Value) -> Result<Value, MuxError> {
         self.socket
             .call(method, params, Budget::ADAPTER_DEFAULT, None)
@@ -39,60 +49,46 @@ fn app(socket: &Path, directory: &Path, command: &str, params: Value) -> Result<
         .map_err(|e| MuxError::Unavailable(e.to_string()))?;
     let binary = crate::hc_ui::app_binary(|name| std::env::var_os(name))
         .ok_or_else(|| MuxError::Unavailable("Herdr app executable was not found".into()))?;
-    let ready_until = Instant::now() + Duration::from_secs(2);
-    loop {
-        let binary = &binary;
-        let mut process = Command::new(binary);
-        process
-            .env_clear()
-            .env("HERDR_APP_HOME", directory)
-            .env("HC_SOCKET", socket)
-            .env("HC_SESSION", "namedrop");
-        for name in [
-            "HOME",
-            "PATH",
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "XDG_RUNTIME_DIR",
-            "TMPDIR",
-            "LANG",
-            "USER",
-            "HERDR_CORE_DIRS",
-        ] {
-            if let Some(value) = std::env::var_os(name) {
-                process.env(name, value);
-            }
+    let mut process = Command::new(binary);
+    process
+        .env_clear()
+        .env("HERDR_APP_HOME", directory)
+        .env("HC_SOCKET", socket)
+        .env("HC_SESSION", "namedrop");
+    for name in [
+        "HOME",
+        "PATH",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "TMPDIR",
+        "LANG",
+        "USER",
+        "HERDR_CORE_DIRS",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            process.env(name, value);
         }
-        process.args(["do", command, &params.to_string()]);
-        let output = crate::runtime::output_bounded(
-            process,
-            Duration::from_secs(5),
-            &AtomicBool::new(false),
-            1024 * 1024,
-        )
-        .map_err(MuxError::Unavailable)?;
-        if !output.status.success() {
-            let refusal = serde_json::from_slice::<Value>(&output.stdout).ok();
-            // The app learns new terminals asynchronously. Only an explicit refusal is safe to retry.
-            if command == "terminal.peek"
-                && refusal.as_ref().is_some_and(|r| r["error"].is_string())
-                && Instant::now() < ready_until
-            {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            let detail = if output.stderr.is_empty() {
-                &output.stdout
-            } else {
-                &output.stderr
-            };
-            return Err(MuxError::Unavailable(
-                String::from_utf8_lossy(detail).trim().to_owned(),
-            ));
-        }
-        return serde_json::from_slice(&output.stdout)
-            .map_err(|e| MuxError::Protocol(e.to_string()));
     }
+    process.args(["do", command, &params.to_string()]);
+    let output = crate::runtime::output_bounded(
+        process,
+        Duration::from_secs(5),
+        &AtomicBool::new(false),
+        1024 * 1024,
+    )
+    .map_err(MuxError::Unavailable)?;
+    if !output.status.success() {
+        let detail = if output.stderr.is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
+        return Err(MuxError::Unavailable(
+            String::from_utf8_lossy(detail).trim().to_owned(),
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| MuxError::Protocol(e.to_string()))
 }
 
 fn labels(actions: &dyn Actions, pane: &PaneId, values: Value) -> Result<Applied, MuxError> {
@@ -221,6 +217,8 @@ fn popup_with(
         _ => "",
     };
     let directory = actions.app_home()?;
+    // One popup at a time: the mod reads one request file, and a second mod.open toggles it closed.
+    let _turn = popup_turn(&popup.state_dir, actions)?;
     let terminal = actions.core("terminal.run", json!({
         "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
         "cwd":target.cwd, "no_parent":true, "rm":true,
@@ -233,13 +231,122 @@ fn popup_with(
         .as_str()
         .ok_or_else(|| MuxError::Protocol("Herdr app returned no popup terminal".into()))?;
     wire::local_terminal(address)?;
-    match actions.app_at(&directory, "terminal.peek", json!({"terminal":address})) {
-        Ok(reply) => Ok(Applied::Opened(reply)),
-        Err(error) => {
-            let _ = actions.core("terminal.kill", json!({"terminal":address}));
-            Err(error)
+    let socket = directory.join("herdr-app.sock");
+    let opened = (|| {
+        for _ in 0..2 {
+            write_popup_request(&popup.state_dir, address, &socket)
+                .map_err(|error| MuxError::Unavailable(error.to_string()))?;
+            let reply = actions.app_at(&directory, "mod.open", json!({"name":"namedrop-popup"}))?;
+            let deadline = actions.now() + Duration::from_secs(3);
+            while actions.now() < deadline {
+                let remaining = deadline.saturating_duration_since(actions.now());
+                match actions.has_view(&socket, address, remaining) {
+                    Ok(true) => return Ok(Applied::Opened(reply)),
+                    Ok(false) => {}
+                    // A probe error may only mean "not shown yet"; stop at once if the screen ended.
+                    Err(_) => {
+                        let ended = match actions.core("terminal.get", json!({"terminal":address}))
+                        {
+                            Ok(terminal) => terminal["state"] != "live",
+                            Err(MuxError::Gone(..)) => true,
+                            // Any other failure says nothing about the screen; keep waiting.
+                            Err(_) => false,
+                        };
+                        if ended {
+                            return Err(MuxError::Unavailable(
+                                "The Namedrop screen ended before it opened in the Herdr app."
+                                    .into(),
+                            ));
+                        }
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(actions.now());
+                if !remaining.is_zero() {
+                    actions.sleep(Duration::from_millis(100).min(remaining));
+                }
+            }
         }
+        Err(MuxError::Unavailable(
+            "The Namedrop screen did not open in the Herdr app.".into(),
+        ))
+    })();
+    if opened.is_err() {
+        let _ = actions.core("terminal.kill", json!({"terminal":address}));
     }
+    opened
+}
+
+struct PopupTurn(std::fs::File);
+
+impl Drop for PopupTurn {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn popup_turn(state: &Path, actions: &(impl Actions + ?Sized)) -> Result<PopupTurn, MuxError> {
+    use std::os::fd::AsRawFd;
+    let unavailable = |error: std::io::Error| MuxError::Unavailable(error.to_string());
+    let directory = std::path::absolute(state).map_err(unavailable)?.join("hc");
+    std::fs::create_dir_all(&directory).map_err(unavailable)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join("popup.lock"))
+        .map_err(unavailable)?;
+    // A holder normally finishes within about 7 s (two 3 s view waits); a hung app's
+    // two 5 s mod.open calls can stretch that to about 16 s.
+    let deadline = actions.now() + Duration::from_secs(20);
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if ![
+            Some(libc::EWOULDBLOCK),
+            Some(libc::EAGAIN),
+            Some(libc::EINTR),
+        ]
+        .contains(&error.raw_os_error())
+        {
+            return Err(unavailable(error));
+        }
+        if actions.now() >= deadline {
+            return Err(MuxError::Unavailable(
+                "Another Namedrop screen is still opening in the Herdr app.".into(),
+            ));
+        }
+        actions.sleep(Duration::from_millis(50));
+    }
+    Ok(PopupTurn(file))
+}
+
+fn write_popup_request(state: &Path, terminal: &str, socket: &Path) -> std::io::Result<()> {
+    use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let directory = std::path::absolute(state)?.join("hc");
+    fs::create_dir_all(&directory)?;
+    let temporary = directory.join(format!(
+        ".popup-request-{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    let written = (|| {
+        file.write_all(
+            json!({"terminal":terminal,"socket":socket})
+                .to_string()
+                .as_bytes(),
+        )?;
+        fs::rename(&temporary, directory.join("popup-request.json"))
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
 }
 
 fn new_pane(reply: &Value, cwd: &str) -> Result<NewPane, MuxError> {
@@ -296,12 +403,49 @@ pub(super) fn close(mux: &impl Actions, closing: &Closing) -> Result<(), MuxErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, collections::VecDeque};
-    #[derive(Default)]
+    use std::{
+        cell::{Cell, RefCell},
+        collections::VecDeque,
+    };
     struct Fake {
         calls: RefCell<Vec<(String, Value)>>,
         replies: RefCell<VecDeque<Result<Value, MuxError>>>,
         app_directories: RefCell<Vec<PathBuf>>,
+        views: RefCell<VecDeque<Result<bool, MuxError>>>,
+        view_calls: RefCell<Vec<(PathBuf, String)>>,
+        view_budgets: RefCell<Vec<Duration>>,
+        probe_delay: Cell<Duration>,
+        now: Cell<Instant>,
+        ended: Cell<bool>,
+        core_error: Cell<bool>,
+        state_dir: PathBuf,
+    }
+    impl Default for Fake {
+        fn default() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            Self {
+                calls: RefCell::default(),
+                replies: RefCell::default(),
+                app_directories: RefCell::default(),
+                views: RefCell::default(),
+                view_calls: RefCell::default(),
+                view_budgets: RefCell::default(),
+                probe_delay: Cell::default(),
+                now: Cell::new(Instant::now()),
+                ended: Cell::new(false),
+                core_error: Cell::new(false),
+                state_dir: std::env::temp_dir().join(format!(
+                    "nd-popup-state with spaces-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                )),
+            }
+        }
+    }
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.state_dir);
+        }
     }
     impl Fake {
         fn request(&self, method: &str, params: Value) -> Result<Value, MuxError> {
@@ -314,13 +458,59 @@ mod tests {
         }
     }
     impl Actions for Fake {
+        fn has_view(
+            &self,
+            socket: &Path,
+            terminal: &str,
+            timeout: Duration,
+        ) -> Result<bool, MuxError> {
+            self.view_calls
+                .borrow_mut()
+                .push((socket.to_owned(), terminal.to_owned()));
+            self.view_budgets.borrow_mut().push(timeout);
+            self.now
+                .set(self.now.get() + self.probe_delay.get().min(timeout));
+            self.views.borrow_mut().pop_front().unwrap_or(Ok(true))
+        }
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+        fn sleep(&self, duration: Duration) {
+            self.now.set(self.now.get() + duration);
+        }
         fn core(&self, method: &str, params: Value) -> Result<Value, MuxError> {
+            if method == "terminal.get" {
+                assert_eq!(params, json!({"terminal":"t2"}));
+                if self.core_error.get() {
+                    return Err(MuxError::Unavailable("core restarting".into()));
+                }
+                return Ok(json!({"state": if self.ended.get() { "finished" } else { "live" }}));
+            }
             self.request(method, params)
         }
         fn app_home(&self) -> Result<PathBuf, MuxError> {
             Ok(PathBuf::from("/tmp/nd-fake-app"))
         }
         fn app_at(&self, directory: &Path, method: &str, params: Value) -> Result<Value, MuxError> {
+            if method == "mod.open" {
+                let request: Value = serde_json::from_slice(
+                    &std::fs::read(self.state_dir.join("hc/popup-request.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    request,
+                    json!({"terminal":"t2", "socket":directory.join("herdr-app.sock")})
+                );
+                assert!(
+                    std::fs::read_dir(self.state_dir.join("hc"))
+                        .unwrap()
+                        .all(|entry| !entry
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .ends_with(".tmp"))
+                );
+            }
             self.app_directories.borrow_mut().push(directory.to_owned());
             self.request(method, params)
         }
@@ -450,7 +640,7 @@ mod tests {
         );
         assert!(fake.calls.borrow().is_empty());
     }
-    fn popup(screen: PopupScreen) -> PopupSpec {
+    fn popup(screen: PopupScreen, state: &Path) -> PopupSpec {
         PopupSpec {
             screen,
             target: PaneFacts {
@@ -466,7 +656,7 @@ mod tests {
                 viewport_rows: None,
                 reports_session: false,
             },
-            state_dir: "/tmp/state with spaces".into(),
+            state_dir: state.to_owned(),
             socket: "hc:core".into(),
         }
     }
@@ -480,25 +670,38 @@ mod tests {
             (PopupScreen::Tour, "tour"),
         ] {
             let fake = Fake::default();
+            let start = fake.now();
             fake.replies
                 .borrow_mut()
-                .extend([Ok(json!({"address":"t2"})), Ok(json!({"overlay":"peek"}))]);
+                .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
             assert_eq!(
                 popup_with(
                     &fake,
-                    &popup(screen),
+                    &popup(screen, &fake.state_dir),
                     &Endpoint::parse("hc:core"),
                     Path::new("/bin/sh")
                 )
                 .unwrap(),
-                Applied::Opened(json!({"overlay":"peek"}))
+                Applied::Opened(json!({"ok":true}))
+            );
+            assert_eq!(
+                fake.view_calls.borrow().as_slice(),
+                &[(
+                    PathBuf::from("/tmp/nd-fake-app/herdr-app.sock"),
+                    "t2".into()
+                )]
+            );
+            assert_eq!(
+                fake.now(),
+                start,
+                "the first positive probe returns without sleeping"
             );
             let calls = fake.calls.borrow();
             assert_eq!(calls[0].0, "terminal.run");
             assert_eq!(calls[0].1["rm"], true);
             assert_eq!(
                 calls[0].1["labels"]["namedrop.popup_socket"], "/tmp/nd-fake-app/herdr-app.sock",
-                "janitor must address the window used by peek"
+                "janitor must address the window used by the dialog"
             );
             assert_eq!(calls[0].1["no_parent"], true);
             assert_eq!(calls[0].1["size"], json!({"cols":80,"rows":24}));
@@ -509,15 +712,282 @@ mod tests {
             );
             assert_eq!(
                 calls[0].1["env"],
-                json!({"NAMEDROP_TARGET_WORKSPACE":"sp1","NAMEDROP_TARGET_PANE":"t1","NAMEDROP_TARGET_TERMINAL":"t1","NAMEDROP_TARGET_SESSION":"","NAMEDROP_STATE_DIR":"/tmp/state with spaces"})
+                json!({"NAMEDROP_TARGET_WORKSPACE":"sp1","NAMEDROP_TARGET_PANE":"t1","NAMEDROP_TARGET_TERMINAL":"t1","NAMEDROP_TARGET_SESSION":"","NAMEDROP_STATE_DIR":fake.state_dir})
             );
-            assert_eq!(calls[1], ("terminal.peek".into(), json!({"terminal":"t2"})));
+            assert_eq!(
+                calls[1],
+                ("mod.open".into(), json!({"name":"namedrop-popup"}))
+            );
             assert_eq!(
                 fake.app_directories.borrow().as_slice(),
                 [Path::new("/tmp/nd-fake-app")]
             );
         }
     }
+    #[test]
+    fn popup_retries_once_after_three_seconds_and_requires_its_exact_view() {
+        for probe_errors in [false, true] {
+            let fake = Fake::default();
+            let start = fake.now();
+            fake.replies.borrow_mut().extend([
+                Ok(json!({"address":"t2"})),
+                Ok(json!({"ok":true,"attempt":1})),
+                Ok(json!({"ok":true,"attempt":2})),
+            ]);
+            fake.views.borrow_mut().extend((0..30).map(|_| {
+                if probe_errors {
+                    Err(MuxError::Protocol("unrecognized view result".into()))
+                } else {
+                    Ok(false)
+                }
+            }));
+            assert_eq!(
+                popup_with(
+                    &fake,
+                    &popup(PopupScreen::Name, &fake.state_dir),
+                    &Endpoint::parse("hc:core"),
+                    Path::new("/bin/sh")
+                )
+                .unwrap(),
+                Applied::Opened(json!({"ok":true,"attempt":2}))
+            );
+            assert_eq!(fake.now() - start, Duration::from_secs(3));
+            assert_eq!(
+                fake.calls
+                    .borrow()
+                    .iter()
+                    .map(|(method, _)| method.as_str())
+                    .collect::<Vec<_>>(),
+                ["terminal.run", "mod.open", "mod.open"]
+            );
+            assert_eq!(fake.view_calls.borrow().len(), 31);
+            assert!(
+                fake.view_calls
+                    .borrow()
+                    .iter()
+                    .all(|(socket, terminal)| socket
+                        == Path::new("/tmp/nd-fake-app/herdr-app.sock")
+                        && terminal == "t2")
+            );
+        }
+    }
+
+    #[test]
+    fn a_popup_waits_its_turn_and_gives_up_without_starting_a_terminal() {
+        use std::os::fd::AsRawFd;
+        let fake = Fake::default();
+        let hc = fake.state_dir.join("hc");
+        std::fs::create_dir_all(&hc).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(hc.join("popup.lock"))
+            .unwrap();
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let start = fake.now();
+        let error = popup_with(
+            &fake,
+            &popup(PopupScreen::Name, &fake.state_dir),
+            &Endpoint::parse("hc:core"),
+            Path::new("/bin/sh"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("still opening"), "{error}");
+        assert!(fake.now() - start >= Duration::from_secs(20));
+        assert!(fake.calls.borrow().is_empty());
+        drop(held);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        assert!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                Path::new("/bin/sh"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_core_error_while_probing_keeps_waiting_for_the_view() {
+        let fake = Fake::default();
+        fake.core_error.set(true);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        fake.views
+            .borrow_mut()
+            .extend([Err(MuxError::Protocol("no view result".into())), Ok(true)]);
+        assert!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                Path::new("/bin/sh"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn popup_whose_screen_ends_before_its_view_fails_at_once() {
+        let fake = Fake::default();
+        let start = fake.now();
+        fake.ended.set(true);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        fake.views
+            .borrow_mut()
+            .push_back(Err(MuxError::Protocol("no such terminal".into())));
+        let error = popup_with(
+            &fake,
+            &popup(PopupScreen::Name, &fake.state_dir),
+            &Endpoint::parse("hc:core"),
+            Path::new("/bin/sh"),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("ended before it opened"),
+            "{error}"
+        );
+        assert_eq!(fake.now(), start);
+        assert_eq!(
+            fake.calls
+                .borrow()
+                .iter()
+                .map(|(m, _)| m.as_str())
+                .collect::<Vec<_>>(),
+            ["terminal.run", "mod.open", "terminal.kill"]
+        );
+    }
+
+    #[test]
+    fn popup_without_a_view_after_both_attempts_is_killed_and_reports_failure() {
+        let fake = Fake::default();
+        let start = fake.now();
+        fake.replies
+            .borrow_mut()
+            .push_back(Ok(json!({"address":"t2"})));
+        fake.views.borrow_mut().extend((0..60).map(|_| Ok(false)));
+        let error = popup_with(
+            &fake,
+            &popup(PopupScreen::Name, &fake.state_dir),
+            &Endpoint::parse("hc:core"),
+            Path::new("/bin/sh"),
+        )
+        .unwrap_err();
+        assert!(matches!(error, MuxError::Unavailable(ref message)
+            if message == "The Namedrop screen did not open in the Herdr app."));
+        assert_eq!(fake.now() - start, Duration::from_secs(6));
+        assert_eq!(fake.view_calls.borrow().len(), 60);
+        let calls = fake.calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(method, _)| method.as_str())
+                .collect::<Vec<_>>(),
+            ["terminal.run", "mod.open", "mod.open", "terminal.kill"]
+        );
+        assert_eq!(calls[3].1, json!({"terminal":"t2"}));
+    }
+
+    #[test]
+    fn confirmation_probes_receive_only_the_remaining_deadline_budget() {
+        let fake = Fake::default();
+        let start = fake.now();
+        fake.probe_delay.set(Duration::from_secs(2));
+        fake.replies
+            .borrow_mut()
+            .push_back(Ok(json!({"address":"t2"})));
+        fake.views.borrow_mut().extend((0..4).map(|_| Ok(false)));
+        assert!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                Path::new("/bin/sh")
+            )
+            .is_err()
+        );
+        assert_eq!(fake.now() - start, Duration::from_secs(6));
+        assert_eq!(
+            fake.view_budgets.borrow().as_slice(),
+            &[
+                Duration::from_secs(3),
+                Duration::from_millis(900),
+                Duration::from_secs(3),
+                Duration::from_millis(900)
+            ]
+        );
+    }
+
+    #[test]
+    fn popup_request_replaces_the_complete_file_without_truncating_old_readers() {
+        let fake = Fake::default();
+        let socket = Path::new("/tmp/nd-fake-app/herdr-app.sock");
+        write_popup_request(&fake.state_dir, "old", socket).unwrap();
+        let request = fake.state_dir.join("hc/popup-request.json");
+        let previous = fake.state_dir.join("previous.json");
+        std::fs::hard_link(&request, &previous).unwrap();
+        write_popup_request(&fake.state_dir, "t2", socket).unwrap();
+        let read = |path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(read(request), json!({"terminal":"t2","socket":socket}));
+        assert_eq!(read(previous), json!({"terminal":"old","socket":socket}));
+        assert_eq!(
+            std::fs::read_dir(fake.state_dir.join("hc"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn unwritable_state_starts_nothing_and_a_request_rename_failure_kills_before_open() {
+        for rename_failure in [false, true] {
+            let fake = Fake::default();
+            let hc = fake.state_dir.join("hc");
+            std::fs::create_dir_all(&fake.state_dir).unwrap();
+            let preserved = if rename_failure {
+                let request = hc.join("popup-request.json");
+                std::fs::create_dir_all(&request).unwrap();
+                request.join("keep")
+            } else {
+                hc.clone()
+            };
+            std::fs::write(&preserved, "unchanged").unwrap();
+            fake.replies
+                .borrow_mut()
+                .push_back(Ok(json!({"address":"t2"})));
+            assert!(
+                popup_with(
+                    &fake,
+                    &popup(PopupScreen::Name, &fake.state_dir),
+                    &Endpoint::parse("hc:core"),
+                    Path::new("/bin/sh")
+                )
+                .is_err()
+            );
+            let calls = fake.calls.borrow();
+            if rename_failure {
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[0].0, "terminal.run");
+                assert_eq!(calls[1], ("terminal.kill".into(), json!({"terminal":"t2"})));
+                // The kept request directory and the popup lock; no temporary file.
+                assert_eq!(std::fs::read_dir(&hc).unwrap().count(), 2);
+            } else {
+                // Without a writable state directory the popup lock fails before anything starts.
+                assert!(calls.is_empty());
+            }
+            assert_eq!(std::fs::read_to_string(&preserved).unwrap(), "unchanged");
+            assert!(fake.view_calls.borrow().is_empty());
+            assert!(fake.app_directories.borrow().is_empty());
+        }
+    }
+
     #[test]
     fn failed_overlay_kills_its_helper_and_invalid_targets_start_nothing() {
         let fake = Fake::default();
@@ -528,7 +998,7 @@ mod tests {
         assert!(
             popup_with(
                 &fake,
-                &popup(PopupScreen::Name),
+                &popup(PopupScreen::Name, &fake.state_dir),
                 &Endpoint::parse("hc:core"),
                 Path::new("/bin/sh")
             )
@@ -538,8 +1008,9 @@ mod tests {
             fake.calls.borrow()[2],
             ("terminal.kill".into(), json!({"terminal":"t2"}))
         );
+        assert!(fake.view_calls.borrow().is_empty());
         let fake = Fake::default();
-        let mut spec = popup(PopupScreen::Name);
+        let mut spec = popup(PopupScreen::Name, &fake.state_dir);
         spec.target.tab = TabId::new("");
         assert!(
             popup_with(
@@ -553,7 +1024,7 @@ mod tests {
         assert!(
             popup_with(
                 &fake,
-                &popup(PopupScreen::Name),
+                &popup(PopupScreen::Name, &fake.state_dir),
                 &Endpoint::parse("hc:core"),
                 Path::new("/missing")
             )
@@ -606,16 +1077,16 @@ mod tests {
         let fake = Fake::default();
         fake.replies
             .borrow_mut()
-            .extend([Ok(json!({"address":"t2"})), Ok(json!({"overlay":"peek"}))]);
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
         assert_eq!(
             effect(
                 &fake,
-                Effect::OpenPopup(Box::new(popup(PopupScreen::Doctor)))
+                Effect::OpenPopup(Box::new(popup(PopupScreen::Doctor, &fake.state_dir)))
             )
             .unwrap(),
-            Applied::Opened(json!({"overlay":"peek"}))
+            Applied::Opened(json!({"ok":true}))
         );
         assert_eq!(fake.calls.borrow()[0].1["no_parent"], true);
-        assert_eq!(fake.calls.borrow()[1].0, "terminal.peek");
+        assert_eq!(fake.calls.borrow()[1].0, "mod.open");
     }
 }

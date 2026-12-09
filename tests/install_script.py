@@ -90,7 +90,13 @@ elif 'install' in args and 'hc' in args:
     for asset in (state / 'runtime/herdr-app/namedrop').iterdir():
         shutil.copyfile(asset, module / asset.name)
     (module / 'config.json').write_text(json.dumps(dict(namedrop=launcher)))
-    record = dict(state=str(state), launcher=launcher, module=str(module))
+    popup = module.with_name('namedrop-popup')
+    popup.mkdir(parents=True, exist_ok=True)
+    for name, contents in {popup_files!r}.items():
+        (popup / name).write_text(contents)
+    (popup / 'config.json').write_text(json.dumps(dict(request=str(state / 'hc/popup-request.json')),
+                                                 ensure_ascii=False, separators=(',', ':')) + '\\n')
+    record = dict(state=str(state), launcher=launcher, module=str(module), modules=[str(module), str(popup)])
     directory = home / '.config/namedrop'
     directory.mkdir(parents=True, exist_ok=True)
     (directory / 'hc.json').write_text(json.dumps(record))
@@ -168,7 +174,9 @@ class Installer(unittest.TestCase):
         self.binary = self.root / 'namedrop'
         self.binary.write_text(STUB.format(python=sys.executable, version=VERSION,
                                           contract=json.dumps(CONTRACT), schema=CONTRACT['state_schema'],
-                                          tests=str(REPO / 'tests')))
+                                          tests=str(REPO / 'tests'),
+                                          popup_files={name: (REPO / 'integrations/herdr-app/popup' / name).read_text()
+                                                       for name in ('main.js', 'mod.json')}))
         self.binary.chmod(0o755)
         # A built checkout: the scripts under test and the stub as its binary.
         self.checkout = self.root / 'checkout'

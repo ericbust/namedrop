@@ -789,7 +789,8 @@
       "file": "scripts/runtime_install.py",
       "reason": "A file or directory name of the agent packages, read and written, never printed as text.",
       "literals": [
-        [225, "herdr-plugin.toml"]
+        [225, "herdr-plugin.toml"],
+        [339, "hc/popup-request.json"]
       ]
     },
     {
@@ -1811,17 +1812,23 @@
       "file": "src/hc_ui/install.rs",
       "reason": "New Herdr app installation or Doctor text and technical paths. These checks and writes are selected only for hc; Herdr and Rex retain their existing paths.",
       "literals": [
-        [82, "HERDR_APP_HOME"],
-        [86, "herdr-app"],
-        [89, "HERDR_APP_HOME must be absolute"],
-        [244, "Herdr app installation or removal requires --input-json '{\"confirmed\":true}'"],
-        [260, "runtime/herdr-app/namedrop"],
-        [439, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
-        [464, "Invalid recorded Herdr app mod path"],
-        [469, "Invalid recorded Herdr app mod path"],
-        [583, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
+        [54, "../../integrations/herdr-app/popup/main.js"],
+        [58, "../../integrations/herdr-app/popup/mod.json"],
+        [93, "mods/namedrop-popup"],
+        [361, "mods/namedrop-popup"],
+        [411, "mods/namedrop-popup"],
+        [128, "HERDR_APP_HOME"],
+        [132, "herdr-app"],
+        [135, "HERDR_APP_HOME must be absolute"],
+        [290, "Herdr app installation or removal requires --input-json '{\"confirmed\":true}'"],
+        [308, "runtime/herdr-app/namedrop"],
+        [487, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
+        [512, "Invalid recorded Herdr app mod path"],
+        [517, "Invalid recorded Herdr app mod path"],
+        [628, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
         [45, "../../integrations/herdr-app/launcher/main.js"],
-        [46, "../../integrations/herdr-app/launcher/mod.json"]
+        [46, "../../integrations/herdr-app/launcher/mod.json"],
+        [64, "hc/popup-request.json"]
       ]
     },
     {
@@ -1829,28 +1836,32 @@
       "file": "src/health/hc.rs",
       "reason": "Herdr app Doctor-only messages and technical paths. Core status and identity, CLI discovery, window and mod checks run only for hc; Herdr and Rex retain their existing text.",
       "literals": [
-        [86, "HERDR_APP_HOME"],
-        [204, "Herdr app's CLI could not be found."],
-        [206, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
-        [209, "herdr-app.sock"],
-        [213, "Herdr app's window isn't running."],
-        [232, "Herdr app's core is reachable."],
-        [234, "Herdr app's core could not be reached."],
-        [237, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
-        [242, "Herdr app's core meets the version floor."],
-        [242, "Herdr app's core needs an update."],
-        [252, "Open the intended Herdr app session and run namedrop doctor again."],
-        [372, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."],
-        [365, "Some Herdr app keys use retired Namedrop actions."],
-        [141, "Herdr app is running without Namedrop launcher errors."],
-        [143, "Herdr app's Namedrop launchers have errors."],
-        [145, "Herdr app's status could not be checked."],
-        [148, "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again."],
-        [182, "Herdr app's launcher location is invalid."],
-        [205, "Doctor needs the Herdr app executable to read its status."],
-        [215, "Open this Herdr app window, then run namedrop doctor again."],
-        [266, "Herdr app's Namedrop launchers are current."],
-        [268, "Herdr app's Namedrop launchers need repair."]
+        [74, "mods/namedrop-popup"],
+        [127, "namedrop-popup"],
+        [156, "Doctor reads the running app's status and checks errors for Namedrop's action launchers and popup module."],
+        [282, "Compare Namedrop action launchers and popup module in {} with the installed runtime and check launcher config.json paths."],
+        [94, "HERDR_APP_HOME"],
+        [213, "Herdr app's CLI could not be found."],
+        [215, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
+        [218, "herdr-app.sock"],
+        [222, "Herdr app's window isn't running."],
+        [241, "Herdr app's core is reachable."],
+        [243, "Herdr app's core could not be reached."],
+        [246, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
+        [251, "Herdr app's core meets the version floor."],
+        [251, "Herdr app's core needs an update."],
+        [261, "Open the intended Herdr app session and run namedrop doctor again."],
+        [383, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."],
+        [376, "Some Herdr app keys use retired Namedrop actions."],
+        [150, "Herdr app is running without Namedrop launcher errors."],
+        [152, "Herdr app's Namedrop launchers have errors."],
+        [154, "Herdr app's status could not be checked."],
+        [157, "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again."],
+        [191, "Herdr app's launcher location is invalid."],
+        [214, "Doctor needs the Herdr app executable to read its status."],
+        [224, "Open this Herdr app window, then run namedrop doctor again."],
+        [277, "Herdr app's Namedrop launchers are current."],
+        [279, "Herdr app's Namedrop launchers need repair."]
       ]
     },
     {
@@ -1887,6 +1898,7 @@
       "file": "scripts/runtime_install.py",
       "reason": "New Herdr app installation or Doctor text and technical paths. These checks and writes are selected only for hc; Herdr and Rex retain their existing paths.",
       "literals": [
+        [338, "namedrop-popup"],
         [97, "herdr"],
         [98, "herdr"],
         [99, "herdr"],
@@ -1896,7 +1908,7 @@
         [312, "Finish the bound agent sessions and pending Namedrop work before installing Herdr app support again; nothing was stopped."],
         [317, "runtime/herdr-app/namedrop"],
         [336, "Herdr app installation did not verify its agent packages."],
-        [342, "Herdr app installation did not verify its mod and launcher."],
+        [352, "Herdr app installation did not verify its mod and launcher."],
         [316, "integrations/herdr-app/launcher"]
       ]
     },
@@ -1997,20 +2009,20 @@
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
         [30, "Herdr app RPC cancelled"],
-        [177, "Herdr app RPC cancelled"],
+        [193, "Herdr app RPC cancelled"],
         [33, "Herdr app RPC timed out"],
-        [311, "Herdr app RPC timed out"],
-        [78, "Invalid Herdr app RPC socket path"],
-        [151, "Herdr app RPC request exceeded frame limit"],
-        [160, "Herdr app RPC connection closed while writing"],
-        [402, "Herdr app RPC cancelled"],
-        [192, "Herdr app RPC exceeded frame limit"],
-        [204, "Herdr app RPC exceeded frame limit"],
-        [211, "Herdr app RPC connection closed"],
-        [319, "Herdr app RPC exceeded total response limit"],
-        [328, "Herdr app RPC exceeded notification limit"],
-        [338, "Invalid Herdr app RPC envelope"],
-        [348, "Herdr app core is not the local socket peer"]
+        [327, "Herdr app RPC timed out"],
+        [94, "Invalid Herdr app RPC socket path"],
+        [167, "Herdr app RPC request exceeded frame limit"],
+        [176, "Herdr app RPC connection closed while writing"],
+        [418, "Herdr app RPC cancelled"],
+        [208, "Herdr app RPC exceeded frame limit"],
+        [220, "Herdr app RPC exceeded frame limit"],
+        [227, "Herdr app RPC connection closed"],
+        [335, "Herdr app RPC exceeded total response limit"],
+        [344, "Herdr app RPC exceeded notification limit"],
+        [354, "Invalid Herdr app RPC envelope"],
+        [364, "Herdr app core is not the local socket peer"]
       ]
     },
     {
@@ -2093,8 +2105,8 @@
       "file": "src/health/hc.rs",
       "reason": "Doctor checks effective app keys, including preserved personal actions; only hc diagnostics use these messages.",
       "literals": [
-        [367, "Herdr app keys retain their effective bindings."],
-        [369, "Some Herdr app keys are unmapped."]
+        [378, "Herdr app keys retain their effective bindings."],
+        [380, "Some Herdr app keys are unmapped."]
       ]
     },
     {
@@ -2180,8 +2192,8 @@
       "file": "src/health/hc.rs",
       "reason": "Herdr app bridge, effect and Doctor messages and protocol names, reachable only through hc dispatch. Existing Herdr and Rex paths do not use these literals.",
       "literals": [
-        [166, "Namedrop's Herdr app bridge is alive."],
-        [168, "Namedrop's Herdr app bridge is not connected."]
+        [175, "Namedrop's Herdr app bridge is alive."],
+        [177, "Namedrop's Herdr app bridge is not connected."]
       ]
     },
     {
@@ -2189,18 +2201,26 @@
       "file": "src/mux/hc/act.rs",
       "reason": "Herdr app bridge, effect and Doctor messages and protocol names, reachable only through hc dispatch. Existing Herdr and Rex paths do not use these literals.",
       "literals": [
-        [38, "herdr-app.sock"],
-        [227, "herdr-app.sock"],
-        [41, "Herdr app executable was not found"],
-        [48, "HERDR_APP_HOME"],
-        [60, "HERDR_CORE_DIRS"],
-        [128, "Namedrop requires a local Herdr app space or tab"],
-        [209, "Open Namedrop from a pane in a Herdr app tab"],
-        [227, "namedrop.popup"],
-        [234, "Herdr app returned no popup terminal"],
-        [248, "Herdr app returned no terminal"],
-        [261, "Herdr app returned no space"],
-        [281, "Herdr app returned no tab"]
+        [239, "namedrop-popup"],
+        [48, "herdr-app.sock"],
+        [225, "herdr-app.sock"],
+        [234, "herdr-app.sock"],
+        [51, "Herdr app executable was not found"],
+        [55, "HERDR_APP_HOME"],
+        [67, "HERDR_CORE_DIRS"],
+        [124, "Namedrop requires a local Herdr app space or tab"],
+        [205, "Open Namedrop from a pane in a Herdr app tab"],
+        [225, "namedrop.popup"],
+        [232, "Herdr app returned no popup terminal"],
+        [355, "Herdr app returned no terminal"],
+        [368, "Herdr app returned no space"],
+        [388, "Herdr app returned no tab"],
+        [270, "The Namedrop screen did not open in the Herdr app."],
+        [329, ".popup-request-{}-{}.tmp"],
+        [344, "popup-request.json"],
+        [257, "The Namedrop screen ended before it opened in the Herdr app."],
+        [297, "popup.lock"],
+        [315, "Another Namedrop screen is still opening in the Herdr app."]
       ]
     },
     {
@@ -2329,7 +2349,8 @@
         [30, "herdr-app.sock"],
         [52, "hc-popup-janitor"],
         [135, "Herdr app popup {} view check failed: {error}"],
-        [185, "Herdr app returned no view result"]
+        [246, "Herdr app returned no view result"],
+        [180, "Herdr app view check timed out"]
       ]
     }
   ],

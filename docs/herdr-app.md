@@ -16,7 +16,7 @@
 4. In the Herdr app, open the command palette and run **Namedrop: Activate**, then **Namedrop: Name this pane**. Give peers names such as `@build` and `@review`.
 5. Run `namedrop doctor` in a Herdr app terminal. Doctor never starts a core or opens an app window. The [Doctor checks](#doctor-checks) explain its ND-HC codes.
 
-The installer writes action launchers such as `mods/namedrop-name/` and merges `keys.json` under `HERDR_APP_HOME`, or `$XDG_CONFIG_HOME/herdr-app` when set, otherwise `~/.config/herdr-app`. Each launcher's `config.json` records the absolute Namedrop executable path. A new installation owns a standalone runtime. If Namedrop is already installed in Herdr, the installer adopts Herdr's runtime as described below. Separate installation records select the active integrations; installing either preserves the other's configuration and module.
+The installer writes action launchers such as `mods/namedrop-name/`, the hidden `mods/namedrop-popup/` module, and merges `keys.json` under `HERDR_APP_HOME`, or `$XDG_CONFIG_HOME/herdr-app` when set, otherwise `~/.config/herdr-app`. Each launcher's `config.json` records the absolute Namedrop executable path. A new installation owns a standalone runtime. If Namedrop is already installed in Herdr, the installer adopts Herdr's runtime as described below. Separate installation records select the active integrations; installing either preserves the other's configuration and module.
 
 To install both integrations in the same standalone runtime:
 
@@ -57,7 +57,7 @@ The naming screen can activate the current space before you name its pane. Name 
 
 ### Popups and notices
 
-Name, Manage, Doctor, Agent status, and Tour open as terminal popups. Their action launchers close after opening the screen. Namedrop removes popup terminals when their peek closes or when they fail to get a view within five seconds. If an action fails, its launcher shows a short error title and the full reason in the toast body.
+Name, Manage, Doctor, Agent status, and Tour open as centered terminal dialogs, sized to fit an 80-column screen with a little room using your terminal font and spacing. Press Esc or click outside a dialog to close it. Their action launchers close after opening the screen. Namedrop removes popup terminals when their dialog closes or when they fail to get a view within eight seconds. If an action fails, its launcher shows a short error title and the full reason in the toast body.
 
 The Herdr app handles sounds and notices when an agent needs you or finishes unseen. Namedrop does not add its own needs-you or reply notices.
 
@@ -67,8 +67,8 @@ For an agent that has finished its turn, Namedrop types a short note starting wi
 
 - `ND-HC-001` checks that the existing core socket is reachable.
 - `ND-HC-002` checks the running core's 0.1.23 version floor.
-- `ND-HC-003` checks the installed action launcher files and executable path.
-- `ND-HC-004` checks that the app is running and reports no errors for Namedrop's action launchers.
+- `ND-HC-003` checks the installed action launcher and popup module files and the executable path.
+- `ND-HC-004` checks that the app is running and reports no errors for Namedrop's action launchers and popup module.
 - `ND-HC-005` reports effective key bindings and unmapped keys.
 - `ND-HC-006` reports when the socket reaches a different core than the selected endpoint.
 - `ND-HC-007` checks the bridge connection through a recent event or heartbeat, with a short startup grace period.

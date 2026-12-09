@@ -47,6 +47,52 @@ pub(crate) fn launcher_files(action: &str, launcher: &Path) -> Vec<(&'static str
     )
 }
 
+pub(crate) fn popup_files(state: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "main.js",
+            include_str!("../../integrations/herdr-app/popup/main.js").into(),
+        ),
+        (
+            "mod.json",
+            include_str!("../../integrations/herdr-app/popup/mod.json").into(),
+        ),
+        (
+            "config.json",
+            format!(
+                "{}\n",
+                json!({"request":state.join("hc/popup-request.json")})
+            ),
+        ),
+    ]
+}
+
+fn matches_popup_files(module: &Path, state: &Path) -> bool {
+    if !fs::symlink_metadata(module).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
+    }
+    let files = popup_files(state);
+    let Ok(entries) = fs::read_dir(module) else {
+        return false;
+    };
+    let Ok(entries) = entries.collect::<Result<Vec<_>, _>>() else {
+        return false;
+    };
+    entries.len() == files.len()
+        && files.iter().all(|(name, text)| {
+            let path = module.join(name);
+            fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+                && fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())
+        })
+}
+
+fn module_paths(app: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    LAUNCHER_ACTIONS
+        .iter()
+        .map(|(action, _)| app.join(format!("mods/namedrop-{action}")))
+        .chain(std::iter::once(app.join("mods/namedrop-popup")))
+}
+
 fn render_launcher(
     action: &str,
     launcher: &Path,
@@ -248,6 +294,8 @@ pub fn run_install(
         .home()
         .ok_or("Namedrop install needs an absolute HOME")?;
     let app = app_home(home, inherited)?;
+    let state = std::path::absolute(state).map_err(|error| error.to_string())?;
+    let state = state.as_path();
     let launcher = state.join("runtime/namedrop");
     if !remove && !fs::symlink_metadata(&launcher).is_ok_and(|m| m.is_file()) {
         return Err(
@@ -276,11 +324,7 @@ fn install_files(
         &record_path(home),
         std::iter::once(app.join("keys.json"))
             .chain(std::iter::once(app.join("mods/namedrop")))
-            .chain(
-                LAUNCHER_ACTIONS
-                    .iter()
-                    .map(|(action, _)| app.join(format!("mods/namedrop-{action}"))),
-            )
+            .chain(module_paths(app))
             .collect(),
         |transaction| {
             install_files_inner(home, state, app, launcher, source, directories, transaction)
@@ -304,8 +348,7 @@ fn install_files_inner(
     let record_file = record_path(home);
     let previous = read_json(&record_file)?;
     let recorded = previous["module"].as_str().map(Path::new);
-    for (action, _) in LAUNCHER_ACTIONS {
-        let destination = app.join(format!("mods/namedrop-{action}"));
+    for destination in module_paths(app) {
         let managed = previous["modules"].as_array().is_some_and(|paths| {
             paths.iter().any(|path| {
                 path.as_str().is_some_and(|path| {
@@ -313,7 +356,11 @@ fn install_files_inner(
                 })
             })
         });
-        if destination.exists() && !managed {
+        if destination.exists()
+            && !managed
+            && !(destination == app.join("mods/namedrop-popup")
+                && matches_popup_files(&destination, state))
+        {
             return Err(format!(
                 "{} is not managed by Namedrop",
                 destination.display()
@@ -351,10 +398,7 @@ fn install_files_inner(
     {
         return Err("Namedrop launcher manifest must be an object".into());
     }
-    let modules: Vec<_> = LAUNCHER_ACTIONS
-        .iter()
-        .map(|(action, _)| app.join(format!("mods/namedrop-{action}")))
-        .collect();
+    let modules: Vec<_> = module_paths(app).collect();
     let files: Vec<_> = LAUNCHER_ACTIONS
         .iter()
         .map(|(action, _)| {
@@ -363,6 +407,10 @@ fn install_files_inner(
                 render_launcher(action, launcher, &main, &manifest),
             )
         })
+        .chain(std::iter::once((
+            app.join("mods/namedrop-popup"),
+            popup_files(state),
+        )))
         .collect();
     for (directory, assets) in &files {
         for (name, _) in assets {
@@ -489,10 +537,7 @@ fn remove_app_files(
     if let Some(modules) = record["modules"].as_array() {
         for path in modules {
             let path = Path::new(path.as_str().ok_or("Invalid recorded launcher path")?);
-            if !LAUNCHER_ACTIONS
-                .iter()
-                .any(|(action, _)| path == app.join(format!("mods/namedrop-{action}")))
-            {
+            if !module_paths(app).any(|managed| path == managed) {
                 return Err("Invalid recorded launcher path".into());
             }
             remove_owned_mod(path, &["main.js", "mod.json", "config.json"])?;
@@ -780,6 +825,27 @@ mod tests {
             assert!(!files[0].1.contains("nextCommand"));
             assert!(!files[0].1.contains("__ACTION__"));
         }
+    }
+
+    #[test]
+    fn popup_is_a_separate_hidden_module_without_actions_or_keys() {
+        let files = popup_files(Path::new("/state with spaces"));
+        assert_eq!(files.len(), 3);
+        assert_eq!(
+            serde_json::from_str::<Value>(&files[2].1).unwrap(),
+            json!({"request":"/state with spaces/hc/popup-request.json"})
+        );
+        let manifest: Value = serde_json::from_str(&files[1].1).unwrap();
+        assert_eq!(
+            manifest,
+            json!({"place":"none","overlay":{"width":1,"height":1}})
+        );
+        assert!(
+            !launcher_actions()
+                .iter()
+                .any(|(action, _)| *action == "popup")
+        );
+        assert!(!DEFAULT_KEYS.iter().any(|(_, action)| *action == "popup"));
     }
 
     fn legacy_contents(name: &str) -> String {

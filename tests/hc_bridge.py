@@ -77,36 +77,6 @@ def bridge_check(result):
     return found
 
 
-def cua(tool, params):
-    result = subprocess.run(['cua-driver', tool, json.dumps(params)], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, (tool, result.returncode, result.stderr)
-    reply = json.loads(result.stdout)
-    (ROOT / ('cua-' + tool + '.json')).write_text(json.dumps(reply, indent=2))
-    return reply.get('structuredContent', reply)
-
-
-def dismiss_with_x(pid):
-    windows = cua('list_windows', {'pid': pid})
-    if isinstance(windows, dict):
-        windows = windows.get('windows', [])
-    windows = [window for window in windows if window.get('title') == 'Herdr' and window['bounds']['height'] > 100]
-    assert len(windows) == 1, windows
-    window = windows[0]
-    target = {'pid': pid, 'window_id': window['window_id']}
-    snapshot = cua('get_window_state', {**target, 'screenshot_out_file': str(ROOT / 'popup-cua.png')})
-    matches = [element for element in snapshot.get('elements', []) if element.get('label') in ['✕', 'Close', 'Close overlay']]
-    if len(matches) == 1:
-        cua('click', {**target, 'element_token': matches[0]['element_token']})
-    else:
-        assert snapshot['screenshot_frame_valid'], snapshot
-        # The pinned app's 80% peek has a 34-point header and its close button 26 points from the right.
-        width, height = snapshot['window_bounds']['width'], snapshot['window_bounds']['height']
-        x = (.9 * width - 26) * snapshot['screenshot_width'] / width
-        y = (.1 * height + 17) * snapshot['screenshot_height'] / height
-        cua('click', {**target, 'x': x, 'y': y, 'debug_image_out': str(ROOT / 'popup-x-click.png')})
-    cua('get_window_state', {**target, 'screenshot_out_file': str(ROOT / 'popup-dismissed-cua.png')})
-
-
 received = queue.Queue()
 observed = []
 
@@ -232,6 +202,9 @@ try:
         return [line.strip() for line in output.splitlines() if str(BINARY) in line and endpoint in line and ' ui run ' in line]
 
     def open_popup():
+        wait(lambda: json.loads(hcx('--app', 'status').stdout),
+             lambda value: value['overlays'].count('layout') == before_popup['overlays'].count('layout'),
+             'popup starts at run overlay baseline')
         app('pane.focus', terminal=target['terminal'])
         app('mod.open', name='namedrop-doctor')
         popups = wait(lambda: [terminal for terminal in rpc.ok('terminal.list', {'all': False})['terminals']
@@ -239,8 +212,13 @@ try:
         popup = popups[-1]
         assert popup.get('parent') is None, popup
         assert popup['labels']['namedrop.popup'] == 'true', popup
-        status = json.loads(hcx('--app', 'status').stdout)
-        assert status['overlays'].count('layout') > before_popup['overlays'].count('layout'), status
+        status = wait(lambda: json.loads(hcx('--app', 'status').stdout),
+                      lambda value: value['overlays'].count('layout') > before_popup['overlays'].count('layout'),
+                      'Doctor dialog opens')
+        wait(lambda: app('terminal.scroll', terminal=popup['address'], lines=0),
+             lambda result: result.get('ok'), 'exact Doctor terminal has a view')
+        size = rpc.ok('terminal.get', {'terminal': popup['address']})
+        assert 80 <= size['cols'] <= 100 and 24 <= size['rows'] <= 40, size
         rendered = wait(lambda: rpc.ok('terminal.read', {'terminal': popup['address']})['text'],
                         lambda text: 'Doctor' in text or 'doctor' in text, 'Doctor popup rendered')
         assert any(str(popup['pid']) == line.split()[0] for line in popup_processes()), popup
@@ -256,6 +234,9 @@ try:
             except ProcessLookupError:
                 return False
         wait(exists, lambda live: not live, label + ' ends process')
+        wait(lambda: json.loads(hcx('--app', 'status').stdout),
+             lambda value: value['overlays'].count('layout') == before_popup['overlays'].count('layout'),
+             label + ' restores run overlay baseline')
         process_evidence.append({'case': label, 'terminal': popup['address'], 'pid': popup['pid'], 'record_removed': True,
                                  'pid_alive': False, 'remaining_popup_processes': popup_processes()})
         (ROOT / 'popup-processes.json').write_text(json.dumps(process_evidence, indent=2))
@@ -265,33 +246,30 @@ try:
     (ROOT / 'popup-status.json').write_text(hcx('--app', 'status').stdout)
     hcx('--app', 'shot', str(ROOT / 'popup.png'))
     print('PASS popup opens without HERDR_APP_BIN_PATH and with ~/.local/bin off PATH')
-    dismiss_with_x(app_process.pid)
-    retired(popup, 'real X click')
-    closed = json.loads(hcx('--app', 'status').stdout)
-    assert closed['overlays'].count('layout') == before_popup['overlays'].count('layout'), closed
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            if app('terminal.send_key', terminal=popup['address'], keys='escape').get('ok'):
+                break
+        except (AssertionError, RuntimeError):
+            pass
+        assert time.monotonic() < deadline, 'popup Escape never accepted'
+        time.sleep(.1)
+    retired(popup, 'app Escape')
     assert popup_processes() == [], popup_processes()
-    print('PASS real X click removes popup record and leaves no namedrop ui run process')
+    print('PASS app Escape removes the exact dialog terminal and process and restores overlays')
 
     popup, _ = open_popup()
-    app('overlay.close', id='terminal-peek')
-    retired(popup, 'overlay.close')
+    app('overlay.close')
+    retired(popup, 'dialog dismissal')
     assert popup_processes() == [], popup_processes()
-    print('PASS overlay.close removes popup record and process')
-
-    popup, _ = open_popup()
-    app('terminal.peek', terminal=target['terminal'])
-    retired(popup, 'second terminal.peek')
-    assert rpc.ok('terminal.get', {'terminal': target['terminal']})['state'] == 'live'
-    assert popup_processes() == [], popup_processes()
-    app('overlay.close', id='terminal-peek')
-    print('PASS second terminal.peek retires popup and preserves the ordinary terminal')
+    print('PASS dialog dismissal removes popup record and process')
 
     popup, _ = open_popup()
     rpc.ok('terminal.keys', {'terminal': popup['address'], 'keys': ['esc']})
     retired(popup, 'normal Escape exit')
-    app('overlay.close', id='terminal-peek')
     assert popup_processes() == [], popup_processes()
-    print('PASS rm:true removes a normally finished popup')
+    print('PASS rm:true removes a normally finished dialog popup')
     heartbeat = ROOT / 'namedrop/hc-bridge' / (digest + '.json')
     wait(lambda: json.loads(heartbeat.read_text()), lambda value: value['connected'], 'bridge heartbeat')
     frozen_core = rpc.ok('server.status')['pid']

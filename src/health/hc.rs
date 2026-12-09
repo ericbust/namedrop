@@ -60,19 +60,27 @@ fn at_floor(version: &str) -> bool {
     semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(0, 1, 23))
 }
 
-fn launchers_current(app: &Path, launcher: &Path) -> bool {
-    crate::hc_ui::install::launcher_actions()
+fn launchers_current(app: &Path, launcher: &Path, state: &Path) -> bool {
+    let launchers = crate::hc_ui::install::launcher_actions()
         .iter()
-        .all(|(action, _)| {
-            let target = app.join(format!("mods/namedrop-{action}"));
+        .map(|(action, _)| {
+            (
+                app.join(format!("mods/namedrop-{action}")),
+                crate::hc_ui::install::launcher_files(action, launcher),
+            )
+        });
+    launchers
+        .chain(std::iter::once((
+            app.join("mods/namedrop-popup"),
+            crate::hc_ui::install::popup_files(state),
+        )))
+        .all(|(target, files)| {
             fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir())
-                && crate::hc_ui::install::launcher_files(action, launcher)
-                    .iter()
-                    .all(|(name, shipped)| {
-                        let path = target.join(name);
-                        fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-                            && fs::read(path).is_ok_and(|bytes| bytes == shipped.as_bytes())
-                    })
+                && files.iter().all(|(name, shipped)| {
+                    let path = target.join(name);
+                    fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                        && fs::read(path).is_ok_and(|bytes| bytes == shipped.as_bytes())
+                })
         })
 }
 
@@ -116,9 +124,10 @@ fn loaded_state(status: Result<Value, String>) -> HealthIssue {
         .ok()
         .and_then(|status| status["errors"].as_array());
     let namedrop_launcher = |name: &str| {
-        crate::hc_ui::install::launcher_actions()
-            .iter()
-            .any(|(action, _)| name == format!("namedrop-{action}"))
+        name == "namedrop-popup"
+            || crate::hc_ui::install::launcher_actions()
+                .iter()
+                .any(|(action, _)| name == format!("namedrop-{action}"))
     };
     let mod_errors = errors.is_some_and(|errors| {
         errors.iter().any(|error| {
@@ -144,7 +153,7 @@ fn loaded_state(status: Result<Value, String>) -> HealthIssue {
         } else {
             "Herdr app's status could not be checked."
         },
-        "Doctor reads the running app's status and checks errors for Namedrop's action launchers.",
+        "Doctor reads the running app's status and checks errors for Namedrop's action launchers and popup module.",
         "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again.",
     );
     result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e}))});
@@ -257,8 +266,10 @@ fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssu
 }
 
 fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
-    let launcher = state.join("runtime/namedrop");
-    let good = launcher.is_file() && launchers_current(app, &launcher);
+    let good = std::path::absolute(state).is_ok_and(|state| {
+        let launcher = state.join("runtime/namedrop");
+        launcher.is_file() && launchers_current(app, &launcher, &state)
+    });
     check(
         "ND-HC-003",
         good,
@@ -268,7 +279,7 @@ fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
             "Herdr app's Namedrop launchers need repair."
         },
         &format!(
-            "Compare Namedrop action launchers in {} with the installed runtime and check their config.json paths.",
+            "Compare Namedrop action launchers and popup module in {} with the installed runtime and check launcher config.json paths.",
             app.join("mods").display()
         ),
         REINSTALL,
@@ -724,10 +735,33 @@ mod tests {
                 fs::write(module.join(name), contents).unwrap();
             }
         }
+        let popup = app.join("mods/namedrop-popup");
+        fs::create_dir_all(&popup).unwrap();
+        for (name, contents) in crate::hc_ui::install::popup_files(&state) {
+            fs::write(popup.join(name), contents).unwrap();
+        }
         assert_eq!(
             installed_mod_issue(&state, &app).severity,
             HealthSeverity::Info
         );
+        for name in ["main.js", "mod.json", "config.json"] {
+            fs::write(popup.join(name), "stale").unwrap();
+            assert_eq!(
+                installed_mod_issue(&state, &app).severity,
+                HealthSeverity::Notice
+            );
+            for (name, contents) in crate::hc_ui::install::popup_files(&state) {
+                fs::write(popup.join(name), contents).unwrap();
+            }
+        }
+        fs::remove_file(popup.join("main.js")).unwrap();
+        assert_eq!(
+            installed_mod_issue(&state, &app).severity,
+            HealthSeverity::Notice
+        );
+        for (name, contents) in crate::hc_ui::install::popup_files(&state) {
+            fs::write(popup.join(name), contents).unwrap();
+        }
         let module = app.join("mods/namedrop-name");
         fs::write(module.join("main.js"), "old").unwrap();
         assert_eq!(
@@ -874,6 +908,9 @@ printf '%s\n' '{"errors":[],"overlays":[]}'
     fn launcher_errors_are_attributed_by_exact_identity() {
         for (error, broken) in [
             (json!("mod namedrop-name: main.js failed"), true),
+            (json!("mod namedrop-popup: main.js failed"), true),
+            (json!({"mod":"namedrop-popup","error":"failed"}), true),
+            (json!("mod namedrop-popup-extra: failed"), false),
             (json!("mod namedrop-activate: main.js failed"), true),
             (json!({"folder":"namedrop-doctor","error":"failed"}), true),
             (json!({"id":"namedrop-manage","error":"failed"}), true),

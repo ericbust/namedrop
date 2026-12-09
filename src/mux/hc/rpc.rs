@@ -68,6 +68,22 @@ pub(crate) struct Connection {
     received_bytes: usize,
     notifications: std::collections::VecDeque<Value>,
 }
+
+pub(super) fn connect_stream(endpoint: &Path, timeout: Duration) -> Result<UnixStream, MuxError> {
+    let limits = Limits {
+        deadline: Instant::now() + timeout,
+        poll_interval: POLL_INTERVAL,
+        stop: &AtomicBool::new(false),
+        cancelled: &AtomicBool::new(false),
+    };
+    let connection = Connection::connect(endpoint, &limits)?;
+    connection
+        .socket
+        .set_nonblocking(false)
+        .map_err(transport_error)?;
+    Ok(connection.socket)
+}
+
 impl Connection {
     fn connect(endpoint: &Path, budget: &Limits<'_>) -> Result<Self, MuxError> {
         budget.check()?;
