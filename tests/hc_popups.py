@@ -73,7 +73,15 @@ def assert_popup_view(lane, popup):
 
 
 def close_popup(lane, popup, baseline):
-    result = lane.app('terminal.send_key', terminal=popup['address'], keys='escape')
+    # The app attaches a dialog terminal's input a moment after its view.
+    def escape():
+        try:
+            return lane.app('terminal.send_key', terminal=popup['address'], keys='escape')
+        except RuntimeError as error:
+            if 'no attached input channel' not in str(error):
+                raise
+            return {'error': str(error)}
+    result = wait_for(escape, lambda result: result.get('ok'), 'popup Escape accepted', timeout=5)
     if not result.get('ok'):
         raise AssertionError(f'popup Escape refused: {result}')
     wait_for(lambda: lane.rpc.ok('terminal.list', {'all': True})['terminals'],
