@@ -24,13 +24,14 @@ Preconditions: the same as [cross-workspace mentions](cross-workspace.md), whose
 - Run `.claude/skills/verify/native/control-namedrop.py --feature cross-workspace-tracked --binary <candidate>`.
 - t-send. Alpha's lead runs `handoff begin`, then `send` `#beta-space @reviewer Review the release notes and reply.` with the `coordination_id`, through the CLI with its pane context. The receipt must carry one link at revision 1 and one forwarded copy in `beta-space`. Only Beta Space's reviewer receives an envelope. Its `control` must carry the coordination and the assignment, and its bound `reply` must default `work_outcome` to `needs_continuation`. `coordinations`, `coordination_assignments` and `coordination_links` must hold rows only for alpha.
 - t-reply. The helper runs the reviewer's bound `reply` with `work_outcome` `completed`. Its receipt must name the assignment. Only alpha's lead receives the reply, with the coordination id.
-- t-results. Alpha's `handoff results` for the coordination must show the assignment `completed`, `workspace` `beta-space`, and delivery `settled`. The helper completes the reply through its bound `complete.no-reply`.
-- t-nudge. Only alpha's lead receives a `coordination_nudge` for the coordination.
+- t-nudge. The helper completes the reply through its bound `complete.no-reply`. Only alpha's lead then receives a `coordination_nudge` for the coordination.
+- t-results. Alpha's `handoff results` for the coordination must show the assignment `completed`, `workspace` `beta-space`, and delivery `settled`. It runs after t-nudge because the lead's own read holds the nudge (see Limits).
 - t-resolve. The helper runs the nudge's bound `handoff.resolve` with `outcome` `completed`, then its `complete.no-reply`. Only alpha's lead receives the saved report, as `report_to_human`. No coordination row exists outside alpha. The request's reply disposition exists once in Beta Space and once, reflected, in alpha.
 - Every delivery check uses the cross-workspace rule: wait for the expected envelope counts, wait 3 s more, and require every simulated pane's count to match.
 - `cross-workspace-tracked.json` keeps every receipt, the results, the row counts per workspace, the dispositions, and every requirement with its observed value. It is saved on every stop, with `<role>-envelopes.json`, `state.sqlite3`, `summary.json` and `cleanup.json`.
 
 ## Limits
 
+- A `handoff results` or `handoff status` read by the coordination's owner holds that revision's nudge for ten minutes (`WORKER_QUIET_MS` in `src/store/coordination.rs`). A read after the nudge went out does not recall it.
 - The simulated agents never read their envelopes. The helper runs each bound operation for them.
 - No lead restart, adoption, remote nudge suppression or missing-disposition warning is driven natively. `tests/cross_workspace_tracking.rs` covers those against FakeHerdr.
