@@ -2212,15 +2212,15 @@
         [205, "Open Namedrop from a pane in a Herdr app tab"],
         [225, "namedrop.popup"],
         [232, "Herdr app returned no popup terminal"],
-        [340, "Herdr app returned no terminal"],
-        [353, "Herdr app returned no space"],
-        [373, "Herdr app returned no tab"],
-        [266, "The Namedrop screen did not open in the Herdr app."],
-        [314, ".popup-request-{}-{}.tmp"],
-        [329, "popup-request.json"],
-        [253, "The Namedrop screen ended before it opened in the Herdr app."],
-        [293, "popup.lock"],
-        [300, "Another Namedrop screen is still opening in the Herdr app."]
+        [355, "Herdr app returned no terminal"],
+        [368, "Herdr app returned no space"],
+        [388, "Herdr app returned no tab"],
+        [270, "The Namedrop screen did not open in the Herdr app."],
+        [329, ".popup-request-{}-{}.tmp"],
+        [344, "popup-request.json"],
+        [257, "The Namedrop screen ended before it opened in the Herdr app."],
+        [297, "popup.lock"],
+        [315, "Another Namedrop screen is still opening in the Herdr app."]
       ]
     },
     {

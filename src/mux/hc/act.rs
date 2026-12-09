@@ -245,10 +245,14 @@ fn popup_with(
                     Ok(false) => {}
                     // A probe error may only mean "not shown yet"; stop at once if the screen ended.
                     Err(_) => {
-                        let live = actions
-                            .core("terminal.get", json!({"terminal":address}))
-                            .is_ok_and(|t| t["state"] == "live");
-                        if !live {
+                        let ended = match actions.core("terminal.get", json!({"terminal":address}))
+                        {
+                            Ok(terminal) => terminal["state"] != "live",
+                            Err(MuxError::Gone(..)) => true,
+                            // Any other failure says nothing about the screen; keep waiting.
+                            Err(_) => false,
+                        };
+                        if ended {
                             return Err(MuxError::Unavailable(
                                 "The Namedrop screen ended before it opened in the Herdr app."
                                     .into(),
@@ -292,9 +296,20 @@ fn popup_turn(state: &Path, actions: &(impl Actions + ?Sized)) -> Result<PopupTu
         .write(true)
         .open(directory.join("popup.lock"))
         .map_err(unavailable)?;
-    // A holder finishes within about 7 s: two 3 s view waits plus the app calls.
-    let deadline = actions.now() + Duration::from_secs(10);
+    // A holder normally finishes within about 7 s (two 3 s view waits); a hung app's
+    // two 5 s mod.open calls can stretch that to about 16 s.
+    let deadline = actions.now() + Duration::from_secs(20);
     while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let error = std::io::Error::last_os_error();
+        if ![
+            Some(libc::EWOULDBLOCK),
+            Some(libc::EAGAIN),
+            Some(libc::EINTR),
+        ]
+        .contains(&error.raw_os_error())
+        {
+            return Err(unavailable(error));
+        }
         if actions.now() >= deadline {
             return Err(MuxError::Unavailable(
                 "Another Namedrop screen is still opening in the Herdr app.".into(),
@@ -402,6 +417,7 @@ mod tests {
         probe_delay: Cell<Duration>,
         now: Cell<Instant>,
         ended: Cell<bool>,
+        core_error: Cell<bool>,
         state_dir: PathBuf,
     }
     impl Default for Fake {
@@ -417,6 +433,7 @@ mod tests {
                 probe_delay: Cell::default(),
                 now: Cell::new(Instant::now()),
                 ended: Cell::new(false),
+                core_error: Cell::new(false),
                 state_dir: std::env::temp_dir().join(format!(
                     "nd-popup-state with spaces-{}-{}",
                     std::process::id(),
@@ -463,6 +480,10 @@ mod tests {
         }
         fn core(&self, method: &str, params: Value) -> Result<Value, MuxError> {
             if method == "terminal.get" {
+                assert_eq!(params, json!({"terminal":"t2"}));
+                if self.core_error.get() {
+                    return Err(MuxError::Unavailable("core restarting".into()));
+                }
                 return Ok(json!({"state": if self.ended.get() { "finished" } else { "live" }}));
             }
             self.request(method, params)
@@ -752,6 +773,66 @@ mod tests {
     }
 
     #[test]
+    fn a_popup_waits_its_turn_and_gives_up_without_starting_a_terminal() {
+        use std::os::fd::AsRawFd;
+        let fake = Fake::default();
+        let hc = fake.state_dir.join("hc");
+        std::fs::create_dir_all(&hc).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(hc.join("popup.lock"))
+            .unwrap();
+        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let start = fake.now();
+        let error = popup_with(
+            &fake,
+            &popup(PopupScreen::Name, &fake.state_dir),
+            &Endpoint::parse("hc:core"),
+            Path::new("/bin/sh"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("still opening"), "{error}");
+        assert!(fake.now() - start >= Duration::from_secs(20));
+        assert!(fake.calls.borrow().is_empty());
+        drop(held);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        assert!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                Path::new("/bin/sh"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_core_error_while_probing_keeps_waiting_for_the_view() {
+        let fake = Fake::default();
+        fake.core_error.set(true);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        fake.views
+            .borrow_mut()
+            .extend([Err(MuxError::Protocol("no view result".into())), Ok(true)]);
+        assert!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                Path::new("/bin/sh"),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn popup_whose_screen_ends_before_its_view_fails_at_once() {
         let fake = Fake::default();
         let start = fake.now();
@@ -865,7 +946,7 @@ mod tests {
     }
 
     #[test]
-    fn popup_request_write_or_rename_failure_kills_before_open_and_leaves_no_temp_file() {
+    fn unwritable_state_starts_nothing_and_a_request_rename_failure_kills_before_open() {
         for rename_failure in [false, true] {
             let fake = Fake::default();
             let hc = fake.state_dir.join("hc");

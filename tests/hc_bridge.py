@@ -251,7 +251,7 @@ try:
         try:
             if app('terminal.send_key', terminal=popup['address'], keys='escape').get('ok'):
                 break
-        except RuntimeError:
+        except (AssertionError, RuntimeError):
             pass
         assert time.monotonic() < deadline, 'popup Escape never accepted'
         time.sleep(.1)
