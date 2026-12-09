@@ -260,7 +260,7 @@ def main():
             root = base / "plugin"
             for name in ("scripts", "bin"):
                 (root / name).mkdir(parents=True)
-            for name in ("setup.sh", "run.sh", "runtime.py", "update.py"):
+            for name in ("setup.sh", "run.sh", "runtime.py", "runtime_install.py", "update.py"):
                 shutil.copyfile(REPO / "scripts" / name, root / "scripts" / name)
             for name in ("herdr-plugin.toml", "runtime.json"):
                 shutil.copyfile(REPO / name, root / name)
@@ -1169,7 +1169,7 @@ def main():
                             "stderr": result.stderr, "output": output}
 
                 def wake(role):
-                    # The generated wrapper runs this after a block; a bare hook call never drains.
+                    # The hook starts its own background wake after a block; run one here so the check waits on a drain it started.
                     agent = agents[role]
                     command(launcher, "hook", "mailbox-wake", "--state-directory", state, stdin="", kind="wake",
                             cwd=agent["cwd"], context=dict(tool_environment(agent["pane"]), CODEX_SESSION_ID=agent["session"]))
@@ -1257,7 +1257,7 @@ def main():
                             "h: the installed codex wrapper passes the block through", wrapped["stdout"])
                     forwarded = deliveries("h-send", ["beta-lead"])["beta-lead"]
                     require(forwarded["untrusted_body"].endswith("hi from the wrapper") and sender_workspace(forwarded) == "alpha",
-                            "h: the wrapper's own mailbox wake delivers to Beta Space's lead",
+                            "h: the hook's own mailbox wake delivers to Beta Space's lead",
                             {"body": forwarded["untrusted_body"], "sender": forwarded["control"]["sender"]})
                     bound(forwarded, "complete.no-reply")
 
@@ -1310,18 +1310,20 @@ def main():
                                 answer["control"].get("coordination_id") == coordination,
                                 "t-reply: alpha's lead receives the tracked reply",
                                 {"body": answer["untrusted_body"], "coordination_id": answer["control"].get("coordination_id")})
+                        bound(answer, "complete.no-reply")
+
+                        # The lead's own handoff.results read holds this revision's nudge for ten
+                        # minutes, so read results only after the nudge has gone out.
+                        nudge = deliveries("t-nudge", ["alpha-lead"])["alpha-lead"]
+                        require(nudge["control"].get("coordination_nudge") is True and
+                                nudge["control"].get("coordination_id") == coordination,
+                                "t-nudge: the idle lead is nudged to resolve the completed coordination", nudge["control"])
                         report = trace["results"] = as_agent("handoff", "results", pane=lead["pane"],
                                                              coordination_id=coordination)
                         assignment = (report.get("assignments") or [{}])[0]
                         require(assignment.get("work_outcome") == "completed" and assignment.get("workspace") == "beta-space"
                                 and assignment.get("delivery", {}).get("state") == "settled",
                                 "t-results: handoff.results in alpha shows the beta assignment completed", assignment)
-                        bound(answer, "complete.no-reply")
-
-                        nudge = deliveries("t-nudge", ["alpha-lead"])["alpha-lead"]
-                        require(nudge["control"].get("coordination_nudge") is True and
-                                nudge["control"].get("coordination_id") == coordination,
-                                "t-nudge: the idle lead is nudged to resolve the completed coordination", nudge["control"])
                         resolved = trace["resolve"] = bound(nudge, "handoff.resolve", outcome="completed",
                                                             report="Beta Space reviewed the release notes.")
                         require(resolved.get("outcome") == "completed" and resolved.get("report_saved") is True,

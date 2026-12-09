@@ -22,7 +22,8 @@ git diff @{u}.. --stat
 
 The testbed builds the checkout's HEAD. Commit before you run it; uncommitted edits are
 not tested. The kit warns about them only on a new or `--fresh` profile; a rerun of a
-kept profile stays silent.
+kept profile stays silent. The Herdr app lane is the exception: `hc` builds the working
+files, uncommitted edits included, so rerun it with `--fresh` after an edit.
 
 ## Herdr app lane
 
@@ -37,20 +38,41 @@ before any prompt. Recorded archive hooks and transcripts stay scratch. Codex us
 HOME with its personal login file linked into the real directory
 `home/.config/agent-accounts/codex-personal`, which is its `CODEX_HOME`.
 Before launch, no link under the lane HOME may resolve into personal HOME, except
-Codex auth.json. All other links, including scratch `~/.local/bin/claude`, must
-resolve inside the lane. This prevents the path escape behind the historical
+Codex auth.json and executable files under `~/.local/share/claude/versions/` or the pinned
+Codex release's `bin/`. A directory link into personal HOME always fails, and every other
+link must resolve inside the lane. This prevents the path escape behind the historical
 Claude relink incident. The real Claude launcher link is still checked after cleanup.
-Naming fails immediately on open `attention-integration-package-*` items and prints their summaries. It checks names and registration,
-both real mention round trips, digest-bound inert notes for Claude and Codex and actual hook
-body, Stop/final-message settling, every popup's rendering and removal,
-notifications, backlog and Doctor, and personal-host file/Claude-link safety.
+Naming fails immediately on open `attention-integration-package-*` items and prints
+their summaries. The lane checks:
+
+- names and registration;
+- both real mention round trips, with Stop/final-message settling and the actual hook body;
+- the digest-bound inert note on the exchange to a finished Claude;
+- the five screens (Name, Manage, Doctor, Agent status, Tour), each opened as a dialog of
+  80 to 100 columns by 24 to 40 rows, with an app view of that terminal and its first-screen
+  text matched, held 10 seconds (longer than the bridge's 8-second first-view deadline) and
+  closed with Escape;
+- Pause and Resume (`ND-SPACE-001`) and Activate's Doctor screen;
+- a typed human mention whose `return_to_source` reply settles once, with no repeat in 45
+  seconds;
+- backlog and Doctor, and personal-host file/Claude-link safety.
+
+The Herdr app owns agent notifications and sounds; the lane does not check toasts.
 Safety fails on lane markers in changed real paths or content, session-id digests
 in hook receipts, new personal Claude trust keys naming the lane, and any write
 to real app/core/default-session or `~/.local/bin` paths. Unrelated concurrent
-changes are informational. Read `safety-attribution.json` for the classification.
-Read and paste its `.txt` report under `~/.namedrop-testbed/reports/`.
-A failed or blocked check is not live proof. `tests/hc_popups.py --link . --fresh --yes`
-runs popup coverage separately. See [The Herdr app lane](../../../testbed/README.md#the-herdr-app-lane)
+changes are informational, but `~/.config/herdr-app` is always protected: a Herdr app you
+have open writes files such as `telemetry/today.json` there and fails `safety` although the
+lane, whose app writes under its scratch home, did not cause it. Read
+`safety-attribution.json` for the classification and the paths before you call a safety
+failure a lane fault, and close your own Herdr app before the run starts (the baseline is
+taken at startup) for a clean run. The report is
+`~/.namedrop-testbed/reports/<profile>-<UTC stamp>.txt` (with a `.json` beside it), written
+on a failure too. The default profile is `hc-<checkout name>`, and `hc test` has no
+`--keep`. `hc up` starts a profile that stays up until `hc down --link .` (or
+`--profile hc-<checkout name>`); a bare `hc down` targets `hc-live`. Paste the `.txt` report.
+A failed or blocked check is not live proof. `python3 -B tests/hc_popups.py --link . --fresh --yes`
+runs popup coverage separately in profile `hc-popups`. See [The Herdr app lane](../../../testbed/README.md#the-herdr-app-lane)
 for accounts, evidence and cleanup. `python3 -B tests/hc_testbed.py` proves the
 isolation and attribution rules offline; it does not certify the live exchanges.
 
@@ -289,7 +311,10 @@ The harness covers the happy path. Probe around the change at the same surface:
   alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
   and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
   rewords the answer fails the body check although the routing is right. `HELPER CASE`
-  arguments run one case. It takes 1 to 5 minutes.
+  arguments, such as `codex real`, run one case. It takes 1 to 5 minutes. On 2026-12-09
+  `codex real` once recorded no reply in a full run and then passed twice on its own; rerun
+  a failed case alone before you call it a regression, and still report the failed full run,
+  because a solo pass does not clear an order-dependent failure.
 - For anything the harness does not assert, pass `--keep` and drive the kept profile by
   hand with [references/manual-drive.md](references/manual-drive.md): pane reads, key
   presses, prompts, popups, Codex's log and pid file.
@@ -327,8 +352,12 @@ Namedrop run through the profile's `env -i` line as the manual drive notes show:
   covers a person's message answered by the final message and a turn held on a helper. Drive
   this one on a kept profile: a Stop that another Stop hook blocks (settles at the turn's
   second Stop, with the real final text).
-- No route written yet: an ignored nudge and `ND-COORDINATION-001`, popups other than Doctor's (`src/naming_ui.rs`,
-  `src/agent_status_ui.rs`), a broken `claude_command` (`ND-MODEL-002` as a notice), Channels
+- Popups (`src/naming_ui.rs`, `src/agent_status_ui.rs`, `src/tour.rs`) have live routes on the
+  Herdr app lane (`tests/hc_popups.py`, all five screens) and on Rex (`tests/rex_popups.py`),
+  but none as a Herdr popup beyond Doctor's; the native `tour` feature runs the tour screen in
+  a pane.
+- No route written yet: an ignored nudge and `ND-COORDINATION-001`, a broken `claude_command`
+  (`ND-MODEL-002` as a notice; the update notice probe covers only its invalid-settings form), Channels
   still on an old runtime (`ND-CHANNELS-002`), reminders with no clock (`ND-REMINDER-001`) and
   cancelling a reminder. No lane or probe drives these codes on purpose; unit and
   integration tests cover them. The tour
