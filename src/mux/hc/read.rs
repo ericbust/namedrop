@@ -647,6 +647,8 @@ mod tests {
                         }
                         Err(error) => panic!("{error}"),
                     };
+                    // On macOS an accepted socket inherits the listener's nonblocking flag.
+                    peer.set_nonblocking(false).unwrap();
                     peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                     let mut line = String::new();
                     BufReader::new(peer.try_clone().unwrap())
