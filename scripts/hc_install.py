@@ -51,6 +51,7 @@ def main(root, yes):
         policy.check_owner()
         require((root / 'integrations/herdr-app/launcher/main.js').is_file(), 'The release is missing the Namedrop mod.')
     print(f'Namedrop Herdr app install (beta)\nState directory: {state}\nLauncher: {state}/runtime/namedrop\nLaunchers: {app}/mods/namedrop-*\nKeys: {app}/keys.json')
+    print('Herdr app support is beta and under active development. docs/compatibility.md lists the versions it was tested with.')
     print('Installs shared Claude Code and Codex hooks. Existing personal key bindings are preserved.')
     if adopt:
         print("Herdr keeps its runtime and updates it. This archive publishes no runtime.")

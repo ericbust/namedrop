@@ -558,6 +558,17 @@
     },
     {
       "kind": "shared-home",
+      "text": "Herdr app support is beta and under active development. docs/compatibility.md lists the versions it was tested with.",
+      "surfaces": [
+        "install.sh"
+      ],
+      "sources": [
+        {"file": "scripts/hc_install.py", "line": 54, "source": "Herdr app support is beta and under active development. docs/compatibility.md lists the versions it was tested with."}
+      ],
+      "reason": "The Herdr app installer's preview says app support is beta, as the Rex installer does for Rex."
+    },
+    {
+      "kind": "shared-home",
       "text": "Unexpected mod asset: <path> Run sh scripts/install.sh --host hc to repair it. Namedrop stays installed for Rex; the updated runtime and agent packages stay installed.",
       "surfaces": [
         "install.sh"
@@ -574,7 +585,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/hc_install.py", "line": 83, "source": "In the Herdr app, open the command palette and run Namedrop: Activate, then Namedrop: Name this pane."}
+        {"file": "scripts/hc_install.py", "line": 84, "source": "In the Herdr app, open the command palette and run Namedrop: Activate, then Namedrop: Name this pane."}
       ],
       "reason": "The installer corpus now exercises explicit hc installation on a machine that also installs Rex. This preview and completion correctly name the requested app."
     },
@@ -618,7 +629,7 @@
         "install.sh"
       ],
       "sources": [
-        {"file": "scripts/hc_install.py", "line": 85, "source": "Start fresh agent sessions. See docs/herdr-app.md."}
+        {"file": "scripts/hc_install.py", "line": 86, "source": "Start fresh agent sessions. See docs/herdr-app.md."}
       ],
       "reason": "The installer corpus now exercises explicit hc installation on a machine that also installs Rex. This preview and completion correctly name the requested app."
     }
@@ -1880,8 +1891,8 @@
         [13, "HERDR_APP_HOME"],
         [13, "herdr-app"],
         [14, "HERDR_APP_HOME must be absolute."],
-        [60, "Install Namedrop for Herdr app? [y/N] "],
-        [94, "Herdr app installation stopped: {error}"],
+        [61, "Install Namedrop for Herdr app? [y/N] "],
+        [95, "Herdr app installation stopped: {error}"],
         [52, "integrations/herdr-app/launcher/main.js"]
       ]
     },
@@ -2318,8 +2329,8 @@
         [43, "Otherwise install Namedrop in Herdr again, or move that state directory away, "],
         [46, "Herdr's Namedrop runtime does not include Herdr app support and its mod source. "],
         [47, "Update Namedrop in Herdr and run Activate Namedrop first, "],
-        [56, "Herdr keeps its runtime and updates it. This archive publishes no runtime."],
-        [65, "--plugin-state"]
+        [57, "Herdr keeps its runtime and updates it. This archive publishes no runtime."],
+        [66, "--plugin-state"]
       ]
     },
     {
