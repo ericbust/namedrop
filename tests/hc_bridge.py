@@ -246,7 +246,7 @@ try:
     (ROOT / 'popup-status.json').write_text(hcx('--app', 'status').stdout)
     hcx('--app', 'shot', str(ROOT / 'popup.png'))
     print('PASS popup opens without HERDR_APP_BIN_PATH and with ~/.local/bin off PATH')
-    assert app('terminal.send_key', terminal=popup['address'], keys='Esc').get('ok')
+    assert app('terminal.send_key', terminal=popup['address'], keys='escape').get('ok')
     retired(popup, 'app Escape')
     assert popup_processes() == [], popup_processes()
     print('PASS app Escape removes the exact dialog terminal and process and restores overlays')

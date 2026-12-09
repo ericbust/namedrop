@@ -464,7 +464,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             if command == 'terminal.park':
                 panes[params['terminal']]['labels'] = {}
             if command == 'terminal.send_key':
-                self.assertEqual(params, {'terminal': 'tour', 'keys': 'Esc'})
+                self.assertEqual(params, {'terminal': 'tour', 'keys': 'escape'})
                 del panes[params['terminal']]
                 return {'ok': True}
             return {}
@@ -504,7 +504,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
     def test_startup_tour_closes_by_exact_terminal_escape(self):
         self.agent_start_fixture(startup_popup=True)
         hc_live.start_agents(self.lane)
-        self.lane.app.assert_any_call('terminal.send_key', terminal='tour', keys='Esc')
+        self.lane.app.assert_any_call('terminal.send_key', terminal='tour', keys='escape')
         self.assertFalse(any(call.args[0] == 'overlay.close' for call in self.lane.app.call_args_list))
         self.assertNotIn('tour', [t['address'] for t in self.lane.rpc.ok('terminal.list', {'all': True})['terminals']])
 
@@ -603,7 +603,7 @@ class PopupLaunchers(unittest.TestCase):
                 self.assertEqual(params['lines'], 0)
                 return {'ok': params['terminal'] in views}
             elif command == 'terminal.send_key':
-                self.assertEqual(params['keys'], 'Esc')
+                self.assertEqual(params['keys'], 'escape')
                 address = params['terminal']
                 if address not in views:
                     return {'ok': False}
@@ -663,7 +663,7 @@ class PopupLaunchers(unittest.TestCase):
             self.assertEqual(calls[index - 1], ('pane.focus', {'terminal': 't1'}))
             address = 'popup-' + ('doctor' if action == 'activate' else action)
             self.assertIn(('terminal.scroll', {'terminal': address, 'lines': 0}), calls)
-            self.assertIn(('terminal.send_key', {'terminal': address, 'keys': 'Esc'}), calls)
+            self.assertIn(('terminal.send_key', {'terminal': address, 'keys': 'escape'}), calls)
         self.assertEqual(sum(command == 'terminal.send_key' for command, _ in calls), 6)
         self.assertFalse(any(command == 'overlay.close' for command, _ in calls))
         self.assertFalse(active)

@@ -309,7 +309,7 @@ def start_agents(lane):
     popups = [t for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']
               if t.get('labels', {}).get('namedrop.popup') == 'true']
     for popup in popups:
-        closed = lane.app('terminal.send_key', terminal=popup['address'], keys='Esc')
+        closed = lane.app('terminal.send_key', terminal=popup['address'], keys='escape')
         require(closed.get('ok'), f'could not close startup popup {popup["address"]}: {closed}')
         wait(lambda: lane.rpc.ok('terminal.list', {'all': True})['terminals'],
              lambda rows: all(t['address'] != popup['address'] for t in rows), 25)

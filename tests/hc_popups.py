@@ -73,7 +73,7 @@ def assert_popup_view(lane, popup):
 
 
 def close_popup(lane, popup, baseline):
-    result = lane.app('terminal.send_key', terminal=popup['address'], keys='Esc')
+    result = lane.app('terminal.send_key', terminal=popup['address'], keys='escape')
     if not result.get('ok'):
         raise AssertionError(f'popup Escape refused: {result}')
     wait_for(lambda: lane.rpc.ok('terminal.list', {'all': True})['terminals'],
