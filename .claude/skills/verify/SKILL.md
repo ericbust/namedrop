@@ -302,7 +302,9 @@ The harness covers the happy path. Probe around the change at the same surface:
   alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
   and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
   rewords the answer fails the body check although the routing is right. `HELPER CASE`
-  arguments run one case. It takes 1 to 5 minutes.
+  arguments, such as `codex real`, run one case. It takes 1 to 5 minutes. On 2026-12-09
+  `codex real` once recorded no reply in a full run and then passed twice on its own; rerun
+  a failed case alone before you call it a regression.
 - For anything the harness does not assert, pass `--keep` and drive the kept profile by
   hand with [references/manual-drive.md](references/manual-drive.md): pane reads, key
   presses, prompts, popups, Codex's log and pid file.
