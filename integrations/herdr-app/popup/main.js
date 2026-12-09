@@ -6,10 +6,11 @@ export function popupSize(settings) {
   const padding = settings.terminal_padding ?? 0;
   const [vertical, horizontal] = Array.isArray(padding) ? padding : [padding, padding];
   // Layout px are designed at zoom 1; the app applies zoom to both overlay and terminal.
-  // No natural glyph height is exposed: estimate rows at 1.2em, columns at 0.6em.
+  // No glyph height is exposed: estimate columns at 0.6em and rows generously at 1.45em, so the
+  // terminal, started at 80x24, only grows when the dialog shows it (a shrink scrolls the screen off).
   return {
     width: Math.ceil(84 * font * 0.6 * (settings.terminal_cell_width ?? 1) + 2 * horizontal),
-    height: Math.ceil(26 * font * 1.2 * (settings.terminal_line_height ?? 1) + 2 * vertical),
+    height: Math.ceil(26 * font * 1.45 * (settings.terminal_line_height ?? 1) + 2 * vertical),
   };
 }
 

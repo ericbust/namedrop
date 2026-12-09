@@ -210,7 +210,7 @@ fn popup_with(
     let terminal = actions.core("terminal.run", json!({
         "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
         "cwd":target.cwd, "no_parent":true, "rm":true,
-        "labels":{"namedrop.popup":"true", (super::popups::SOCKET_LABEL):directory.join("herdr-app.sock")}, "size":{"cols":84,"rows":26},
+        "labels":{"namedrop.popup":"true", (super::popups::SOCKET_LABEL):directory.join("herdr-app.sock")}, "size":{"cols":80,"rows":24},
         "env":{"NAMEDROP_TARGET_WORKSPACE":target.space.as_str(), "NAMEDROP_TARGET_PANE":target.id.as_str(),
             "NAMEDROP_TARGET_TERMINAL":target.terminal.as_str(), "NAMEDROP_TARGET_SESSION":session,
             "NAMEDROP_STATE_DIR":popup.state_dir}
@@ -487,7 +487,7 @@ mod tests {
                 "janitor must address the window used by the dialog"
             );
             assert_eq!(calls[0].1["no_parent"], true);
-            assert_eq!(calls[0].1["size"], json!({"cols":84,"rows":26}));
+            assert_eq!(calls[0].1["size"], json!({"cols":80,"rows":24}));
             assert!(calls[0].1.get("parent").is_none());
             assert_eq!(
                 calls[0].1["argv"],

@@ -43,7 +43,7 @@ function launch(options = {}) {
 test("hidden entry opens every pending local popup as a centered terminal dialog and closes synchronously", () => {
   assert.deepEqual(manifest, { place: "none", overlay: { width: 1, height: 1 } });
   const h = launch({ terminals: [pending("t1"), pending("t2")] });
-  assert.deepEqual(h.opened, ["t1", "t2"].map(terminal => ({ kind: "dialog", width: 706, height: 437,
+  assert.deepEqual(h.opened, ["t1", "t2"].map(terminal => ({ kind: "dialog", width: 706, height: 528,
     layout: { type: "block", content: { terminal } } })));
   assert.deepEqual(h.reads, [["t1", 0, 0], ["t2", 0, 0]]);
   assert.deepEqual(h.closed, ["tiny"]);
@@ -93,10 +93,10 @@ test("open or scan failures notify and always close; even a failed notification 
 
 test("size follows font, cell multipliers and numeric or vertical/horizontal padding without double zoom", () => {
   const size = launch().popupSize;
-  assert.deepEqual(size({}), { width: 706, height: 437 });
-  assert.deepEqual(size({ font_size: 20 }), { width: 1008, height: 624 });
-  assert.deepEqual(size({ font_size: 20, terminal_cell_width: 1.5, terminal_line_height: 2 }), { width: 1512, height: 1248 });
-  assert.deepEqual(size({ terminal_padding: 10 }), { width: 726, height: 457 });
-  assert.deepEqual(size({ terminal_padding: [10, 6] }), { width: 718, height: 457 });
+  assert.deepEqual(size({}), { width: 706, height: 528 });
+  assert.deepEqual(size({ font_size: 20 }), { width: 1008, height: 754 });
+  assert.deepEqual(size({ font_size: 20, terminal_cell_width: 1.5, terminal_line_height: 2 }), { width: 1512, height: 1508 });
+  assert.deepEqual(size({ terminal_padding: 10 }), { width: 726, height: 548 });
+  assert.deepEqual(size({ terminal_padding: [10, 6] }), { width: 718, height: 548 });
   for (const zoom of [0.5, 1, 2, 3]) assert.deepEqual(size({ zoom }), size({}));
 });
