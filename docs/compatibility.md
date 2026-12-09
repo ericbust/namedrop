@@ -116,13 +116,15 @@ Tested on macOS on 2026-11-14 at commit `3c18cb9`: Herdr 0.9.5 as the program of
 
 ## Herdr app (beta)
 
+Herdr app support is beta and under active development. Namedrop 1.14.0 is the first release that includes it. Maintainers can reproduce the checks below with the isolated [testbed hc lane](../testbed/README.md#the-herdr-app-lane).
+
 | Host | Version floor | Evidence |
 |---|---|---|
-| Herdr app with local herdr-core | Core 0.1.23 or newer; app 0.1.20 or newer | Tested with herdr-core 0.1.23 and Herdr app 0.1.20 on macOS on Apple silicon, with Claude Code 2.1.337 and Codex 0.169.0, via `testbed/testbed hc test` (lane F) and `tests/hc_delivery.py`. Socket/version and app API fixtures: `src/mux/hc/fixtures/`. Installer and Doctor live evidence: `experimental/hc/lanes/c-live.md`. Remote machines are unsupported. |
+| Herdr app with local herdr-core | Core 0.1.23 or newer; app 0.1.20 or newer | Tested with herdr-core 0.1.23 and Herdr app 0.1.20 on macOS on Apple silicon, with Claude Code 2.1.337 and 2.1.340 and Codex 0.169.0, via `testbed/testbed hc test` (lane F) and `tests/hc_delivery.py`. Socket/version and app API fixtures: `src/mux/hc/fixtures/`. Installer and Doctor live evidence: `experimental/hc/lanes/c-live.md`. Remote machines are unsupported. |
 
 Namedrop 1.14.0, `testbed/testbed hc test` on 2026-12-07, PASS on every check: archive install and Doctor with no Herdr app issue, naming, a mention each way between Claude Code and Codex delivered and replied once with no retries, all five popup screens opened and removed, an empty backlog, and no writes to the person's own Herdr, Herdr app, Rex or agent files.
 
-Herdr app support is beta and under active development. The launcher update removes the persistent view and Namedrop reply notices. Its live lane has not been rerun; `testbed/testbed hc test` remains a required manual check. Maintainers can reproduce the checks with the isolated [testbed hc lane](../testbed/README.md#the-herdr-app-lane).
+Namedrop 1.14.0 with screens as centered dialogs, `testbed/testbed hc test` on 2026-12-08 at commit `9e6651f`, with Claude Code 2.1.340 and Codex 0.169.0. These steps passed: archive install and Doctor with no Herdr app issue, naming, a mention each way delivered and replied once with no retries, and a typed mention. All five screens opened one after another as dialogs of 85 columns by 28 rows (the lane accepts 80 to 100 by 24 to 40), and each was held 10 seconds and closed with Escape. Pause and Resume took effect, Activate's Doctor screen closed, and the backlog was empty. The lane reported FAIL because its safety check found that `~/.config/herdr-app/telemetry/today.json` changed during the run. The lane cannot tell who wrote a protected file. The maintainer's own Herdr app was open and writes that file, and the lane's app wrote its telemetry under its scratch home, so the change is attributed to the maintainer's app. This run therefore does not repeat the 2026-12-07 result of no writes to the person's own files. The later popup lock fix (`5f91c85`) is covered by unit tests only.
 
 Earlier cores copy the starter's environment into terminals. Update with `hc update` before using Namedrop. See [Run Namedrop on Herdr app](herdr-app.md).
 
