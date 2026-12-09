@@ -24,9 +24,9 @@ SCREENS = (
 )
 
 
-# Longer than the bridge's 5 s first-view deadline: a popup the person is
+# Longer than the bridge's 8 s first-view deadline: a popup the person is
 # looking at must outlive it.
-POPUP_HOLD = 8
+POPUP_HOLD = 10
 
 
 def assert_exhaustive(repo=REPO):
@@ -63,8 +63,24 @@ def wait_for(fetch, accepts, description, timeout=25):
 
 def assert_popup_size(terminal):
     cols, rows = terminal['cols'], terminal['rows']
-    if not (80 <= cols <= 100 and 0 < rows <= 40):
+    if not (80 <= cols <= 100 and 24 <= rows <= 40):
         raise AssertionError(f'popup dialog size outside expected range: {cols}x{rows}')
+
+
+def assert_popup_view(lane, popup):
+    return wait_for(lambda: lane.app('terminal.scroll', terminal=popup['address'], lines=0),
+                    lambda result: result.get('ok'), 'popup terminal has no app view')
+
+
+def close_popup(lane, popup, baseline):
+    result = lane.app('terminal.send_key', terminal=popup['address'], keys='Esc')
+    if not result.get('ok'):
+        raise AssertionError(f'popup Escape refused: {result}')
+    wait_for(lambda: lane.rpc.ok('terminal.list', {'all': True})['terminals'],
+             lambda rows: all(t['address'] != popup['address'] for t in rows),
+             'Escape removes exact popup record')
+    wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
+             'popup restores run overlay baseline')
 
 
 def alive(pid):
@@ -100,14 +116,17 @@ def run(lane):
 
     try:
         report['coverage'] = assert_exhaustive(lane.link)
+        baseline = lane.app_status()['overlays'].count('layout')
+        report['layout_baseline'] = baseline
         target = lane.state['terminals']['claude']
         for variant, action, needles in SCREENS:
             case = {'screen': variant, 'action': action, 'target': target, 'passed': False}
             report['cases'].append(case)
             popup = None
             before = {t['address'] for t in terminals()}
-            baseline = lane.app_status()['overlays'].count('layout')
             try:
+                wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
+                         action + ' starts at run overlay baseline')
                 lane.app('pane.focus', terminal=target)
                 result = lane.app('mod.open', name='namedrop-' + action)
                 case['command'] = {'command': 'mod.open', 'name': 'namedrop-' + action, 'response': result}
@@ -127,6 +146,7 @@ def run(lane):
                     raise AssertionError({'unexpected_popup_argv': popup})
                 case['overlay'] = wait_for(lane.app_status,
                     lambda status: status['overlays'].count('layout') > baseline, action + ' opens overlay')
+                case['view'] = assert_popup_view(lane, popup)
                 def screen():
                     text = lane.rpc.ok('terminal.read', {'terminal': popup['address']})['text']
                     (output / (action + '.txt')).write_text(text)
@@ -148,10 +168,9 @@ def run(lane):
                 size = lane.rpc.ok('terminal.get', {'terminal': popup['address']})
                 assert_popup_size(size)
                 case['size'] = {'cols': size['cols'], 'rows': size['rows']}
-                lane.app('overlay.close')
+                case['held_view'] = assert_popup_view(lane, popup)
+                close_popup(lane, popup, baseline)
                 retire(popup, case)
-                wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
-                         action + ' overlay closes')
                 case['passed'] = True
             except Exception as error:
                 case['error'] = f'{type(error).__name__}: {error}'
@@ -176,7 +195,7 @@ def run(lane):
                     case['cleanup_error'] = f'{type(error).__name__}: {error}'
                     case['passed'] = False
                 save()
-        launchers(lane, report, save)
+        launchers(lane, report, save, baseline)
     except Exception as error:
         report['error'] = f'{type(error).__name__}: {error}'
     finally:
@@ -188,10 +207,10 @@ def run(lane):
     return report
 
 
-def launchers(lane, report, save):
+def launchers(lane, report, save, baseline):
     """Pause and resume through the launcher mods, as the palette and keys do, then run activate.
 
-    Activate runs on the already active space, so it proves only that the launcher runs and closes.
+    Activate runs on the already active space and opens Doctor, which must close with Escape.
     """
     target = lane.state['terminals']['claude']
 
@@ -202,7 +221,10 @@ def launchers(lane, report, save):
     for action, paused in (('pause', True), ('resume', False), ('activate', False)):
         case = {'screen': None, 'action': action, 'target': target, 'passed': False}
         report['cases'].append(case)
+        before = {t['address'] for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']}
         try:
+            wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
+                     action + ' starts at run overlay baseline')
             lane.app('pane.focus', terminal=target)
             result = lane.app('mod.open', name='namedrop-' + action)
             case['command'] = {'command': 'mod.open', 'name': 'namedrop-' + action, 'response': result}
@@ -211,6 +233,21 @@ def launchers(lane, report, save):
             seen = wait_for(lambda: codes('doctor-' + action),
                             lambda found: ('ND-SPACE-001' in found) == paused, action + ' takes effect')
             case['doctor_codes'] = sorted(code for code in seen if code)
+            if action == 'activate':
+                opened = wait_for(lambda: [t for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']
+                    if t['address'] not in before and t.get('labels', {}).get('namedrop.popup') == 'true'],
+                    bool, 'active-space activate opens Doctor popup')
+                if len(opened) != 1 or opened[0].get('argv', [])[-3:] != ['ui', 'run', 'doctor']:
+                    raise AssertionError({'unexpected_activate_popup': opened})
+                popup = opened[0]
+                case['terminal'] = popup
+                case['view'] = assert_popup_view(lane, popup)
+                assert_popup_size(lane.rpc.ok('terminal.get', {'terminal': popup['address']}))
+                close_popup(lane, popup, baseline)
+                wait_for(lambda: alive(popup['pid']), lambda value: not value, 'activate popup process ends')
+                case['record_removed'] = True
+            wait_for(lane.app_status, lambda status: status['overlays'].count('layout') == baseline,
+                     action + ' restores run overlay baseline')
             status = wait_for(lane.app_status, lambda status: 'mod-namedrop-' + action not in status['overlays'],
                               action + ' launcher closes')
             if status.get('errors'):
@@ -219,6 +256,16 @@ def launchers(lane, report, save):
         except Exception as error:
             case['error'] = f'{type(error).__name__}: {error}'
         finally:
+            try:
+                pending = [t for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']
+                           if t['address'] not in before and t.get('labels', {}).get('namedrop.popup') == 'true']
+                if pending:
+                    lane.app('overlay.close')
+                for popup in pending:
+                    lane.rpc.ok('terminal.kill', {'terminal': popup['address']})
+            except Exception as error:
+                case['cleanup_error'] = f'{type(error).__name__}: {error}'
+                case['passed'] = False
             save()
 
 

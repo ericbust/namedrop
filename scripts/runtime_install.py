@@ -335,12 +335,18 @@ class HcInstall(Install):
                 and packages and all(p.get('installed') is True for p in packages.values()),
                 'Herdr app installation did not verify its agent packages.')
         record = json.loads((Path(os.environ['HOME']) / '.config/namedrop/hc.json').read_text())
+        popup = Path(record['module']).parent / 'namedrop-popup'
+        config = (json.dumps({'request': str(self.state / 'hc/popup-request.json')},
+                             ensure_ascii=False, separators=(',', ':')) + '\n').encode()
         require(record.get('state') == str(self.state)
+                and self.state.is_absolute()
                 and Path(record['launcher']).resolve() == (self.state / 'runtime/namedrop').resolve()
                 and record.get('module') == data.get('module')
-                and all(
-                    all((Path(module) / name).is_file() for name in ('main.js', 'mod.json'))
-                    if Path(module) == Path(record['module']).parent / 'namedrop-popup'
-                    else json.loads((Path(module) / 'config.json').read_text()).get('namedrop') == record['launcher']
-                    for module in record.get('modules', [record['module']])),
+                and str(popup) in record.get('modules', [])
+                and not popup.is_symlink() and popup.is_dir()
+                and all(not (popup / name).is_symlink() and (popup / name).is_file()
+                        for name in ('main.js', 'mod.json', 'config.json'))
+                and (popup / 'config.json').read_bytes() == config
+                and all(json.loads((Path(module) / 'config.json').read_text()).get('namedrop') == record['launcher']
+                        for module in record['modules'] if Path(module) != popup),
                 'Herdr app installation did not verify its mod and launcher.')

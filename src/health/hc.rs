@@ -60,7 +60,7 @@ fn at_floor(version: &str) -> bool {
     semver::Version::parse(version).is_ok_and(|v| v >= semver::Version::new(0, 1, 23))
 }
 
-fn launchers_current(app: &Path, launcher: &Path) -> bool {
+fn launchers_current(app: &Path, launcher: &Path, state: &Path) -> bool {
     let launchers = crate::hc_ui::install::launcher_actions()
         .iter()
         .map(|(action, _)| {
@@ -72,7 +72,7 @@ fn launchers_current(app: &Path, launcher: &Path) -> bool {
     launchers
         .chain(std::iter::once((
             app.join("mods/namedrop-popup"),
-            crate::hc_ui::install::popup_files(),
+            crate::hc_ui::install::popup_files(state),
         )))
         .all(|(target, files)| {
             fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir())
@@ -266,8 +266,10 @@ fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssu
 }
 
 fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
-    let launcher = state.join("runtime/namedrop");
-    let good = launcher.is_file() && launchers_current(app, &launcher);
+    let good = std::path::absolute(state).is_ok_and(|state| {
+        let launcher = state.join("runtime/namedrop");
+        launcher.is_file() && launchers_current(app, &launcher, &state)
+    });
     check(
         "ND-HC-003",
         good,
@@ -735,20 +737,20 @@ mod tests {
         }
         let popup = app.join("mods/namedrop-popup");
         fs::create_dir_all(&popup).unwrap();
-        for (name, contents) in crate::hc_ui::install::popup_files() {
+        for (name, contents) in crate::hc_ui::install::popup_files(&state) {
             fs::write(popup.join(name), contents).unwrap();
         }
         assert_eq!(
             installed_mod_issue(&state, &app).severity,
             HealthSeverity::Info
         );
-        for name in ["main.js", "mod.json"] {
+        for name in ["main.js", "mod.json", "config.json"] {
             fs::write(popup.join(name), "stale").unwrap();
             assert_eq!(
                 installed_mod_issue(&state, &app).severity,
                 HealthSeverity::Notice
             );
-            for (name, contents) in crate::hc_ui::install::popup_files() {
+            for (name, contents) in crate::hc_ui::install::popup_files(&state) {
                 fs::write(popup.join(name), contents).unwrap();
             }
         }
@@ -757,7 +759,7 @@ mod tests {
             installed_mod_issue(&state, &app).severity,
             HealthSeverity::Notice
         );
-        for (name, contents) in crate::hc_ui::install::popup_files() {
+        for (name, contents) in crate::hc_ui::install::popup_files(&state) {
             fs::write(popup.join(name), contents).unwrap();
         }
         let module = app.join("mods/namedrop-name");

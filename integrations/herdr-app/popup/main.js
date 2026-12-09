@@ -1,5 +1,5 @@
 import { View, div } from "gpui-kit";
-import { checking, closeOverlay, notify, openOverlay, props, settings, terminalRows, terminals } from "herdr";
+import { appHome, checking, closeOverlay, notify, openOverlay, props, readTextFile, settings, terminalRows, terminals } from "herdr";
 
 export function popupSize(settings) {
   const font = settings.font_size ?? 14;
@@ -14,7 +14,7 @@ export function popupSize(settings) {
   };
 }
 
-// The app learns a new terminal shortly after Namedrop starts it, so look again for a while.
+// The app can still list a closed popup before learning about its replacement.
 const RETRY_MS = 50;
 const WAIT_MS = 2000;
 
@@ -22,34 +22,60 @@ export default class NamedropPopup extends View {
   init(_props, cx) {
     if (checking()) return;
     this.overlay = props()?.overlay;
-    this.deadline = Date.now() + WAIT_MS;
-    this.scan(cx);
-  }
-
-  scan(cx) {
-    if (this.closed) return;
-    let done = true;
-    try {
-      const pending = terminals().filter((terminal) => terminal.state === "live" && terminal.address
-        && !terminal.address.includes("/") && terminal.labels?.["namedrop.popup"] === "true"
-        && terminalRows(terminal.address, 0, 0) === null);
-      if (!pending.length && Date.now() < this.deadline) {
-        done = false;
-        cx.timer.after(RETRY_MS, (cx) => this.scan(cx));
+    const app = appHome().replace(/\/+$/, "");
+    cx.spawn(async () => {
+      let request;
+      try {
+        const config = JSON.parse(await readTextFile(app + "/mods/namedrop-popup/config.json") ?? "{}");
+        if (this.closed) return;
+        if (typeof config.request !== "string" || !config.request.startsWith("/")) {
+          throw new Error("Namedrop popup config must contain an absolute request path. Repair the Herdr app installation.");
+        }
+        request = JSON.parse(await readTextFile(config.request) ?? "{}");
+        if (this.closed) return;
+        if (typeof request.terminal !== "string" || !request.terminal || request.terminal.includes("/")
+          || request.socket !== app + "/herdr-app.sock") {
+          throw new Error("The Namedrop popup request does not address a local terminal in this Herdr app window.");
+        }
+      } catch (error) {
+        this.fail(error);
         return;
       }
-      const size = popupSize(settings());
-      for (const { address } of pending) {
-        openOverlay({ kind: "dialog", ...size, layout: { type: "block", content: { terminal: address } } });
+      this.deadline = Date.now() + WAIT_MS;
+      this.scan(cx, request);
+    });
+  }
+
+  scan(cx, request) {
+    if (this.closed) return;
+    try {
+      const terminal = terminals().find((terminal) => terminal.address === request.terminal && terminal.state === "live");
+      if (!terminal && Date.now() < this.deadline) {
+        cx.timer.after(RETRY_MS, (cx) => this.scan(cx, request));
+        return;
+      }
+      if (!terminal) throw new Error("The Namedrop screen did not appear in the Herdr app.");
+      if (terminalRows(request.terminal, 0, 0) === null) {
+        openOverlay({ kind: "dialog", ...popupSize(settings()), layout: { type: "block", content: { terminal: request.terminal } } });
       }
     } catch (error) {
+      this.fail(error);
+      return;
+    }
+    this.finish();
+  }
+
+  fail(error) {
+    if (this.closed) return;
+    try {
       notify({ title: "Namedrop: popup failed", body: String(error.message ?? error), level: "error" });
     } finally {
-      if (done) this.finish();
+      this.finish();
     }
   }
 
   finish() {
+    if (this.closed) return;
     this.closed = true;
     if (this.overlay) closeOverlay(this.overlay);
   }

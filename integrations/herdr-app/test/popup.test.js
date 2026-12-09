@@ -6,20 +6,26 @@ const template = readFileSync(new URL("../popup/main.js", import.meta.url), "utf
 const manifest = JSON.parse(readFileSync(new URL("../popup/mod.json", import.meta.url), "utf8"));
 const pending = (address, extra = {}) => ({ address, state: "live", labels: { "namedrop.popup": "true" }, ...extra });
 
-function launch(options = {}) {
-  const opened = [], closed = [], notices = [], reads = [], events = [];
+async function launch(options = {}) {
+  const opened = [], closed = [], notices = [], reads = [], files = [], events = [];
   const api = {
-    View: class {}, div: () => ({}), checking: () => options.checking ?? false,
+    View: class {}, div: () => ({}), appHome: () => options.appHome ?? "/app", checking: () => options.checking ?? false,
     closeOverlay: (id) => { closed.push(id); events.push("close"); },
     notify: (notice) => { notices.push(notice); events.push("notify"); if (options.notifyThrows) throw new Error("notice failed"); },
     openOverlay: (spec) => { opened.push(spec); events.push("open"); if (options.openThrows) throw new Error("cannot open"); },
     props: () => ({ overlay: "tiny" }), settings: () => options.settings ?? {},
+    readTextFile: async (path) => {
+      files.push(path);
+      if (options.read) return options.read(path);
+      return path.endsWith("/config.json") ? options.config ?? '{"request":"/state/hc/popup-request.json"}'
+        : options.request ?? '{"terminal":"t2","socket":"/app/herdr-app.sock"}';
+    },
     terminalRows: (address, from, count) => { reads.push([address, from, count]); return address === "viewed" ? [] : null; },
     terminals: () => { scans++; if (options.scanThrows) throw "scan failed";
       return typeof options.terminals === "function" ? options.terminals(scans) : options.terminals ?? []; },
   };
   let scans = 0, now = 0;
-  const timers = [];
+  const timers = [], tasks = [];
   const realNow = Date.now;
   Date.now = () => now;
   const source = template.replace(/^import .*;\n/gm, "").replace("export function", "function")
@@ -27,9 +33,13 @@ function launch(options = {}) {
   const { Mod, popupSize } = new Function(...Object.keys(api), source + "\nreturn { Mod: NamedropPopup, popupSize };")(...Object.values(api));
   const view = new Mod();
   let error;
-  const cx = { timer: { after: (ms, body) => timers.push([ms, body]) } };
+  const cx = { spawn: (body) => tasks.push(body()), timer: { after: (ms, body) => timers.push([ms, body]) } };
   try {
-    try { view.init({}, cx); } catch (caught) { error = caught; }
+    try {
+      view.init({}, cx);
+      if (options.pending) await options.pending(view);
+      await Promise.all(tasks);
+    } catch (caught) { error = caught; }
     while (timers.length) {
       const [ms, body] = timers.shift();
       now += ms;
@@ -37,53 +47,84 @@ function launch(options = {}) {
       try { body(cx); } catch (caught) { error = caught; }
     }
   } finally { Date.now = realNow; }
-  return { opened, closed, notices, reads, events, popupSize, error, scans, waited: now };
+  return { opened, closed, notices, reads, files, events, popupSize, error, scans, waited: now };
 }
 
-test("hidden entry opens every pending local popup as a centered terminal dialog and closes synchronously", () => {
+test("hidden entry reads the request and opens only its exact terminal", async () => {
   assert.deepEqual(manifest, { place: "none", overlay: { width: 1, height: 1 } });
-  const h = launch({ terminals: [pending("t1"), pending("t2")] });
-  assert.deepEqual(h.opened, ["t1", "t2"].map(terminal => ({ kind: "dialog", width: 706, height: 528,
-    layout: { type: "block", content: { terminal } } })));
-  assert.deepEqual(h.reads, [["t1", 0, 0], ["t2", 0, 0]]);
-  assert.deepEqual(h.closed, ["tiny"]);
-  assert.deepEqual(h.events, ["open", "open", "close"]);
+  const h = await launch({ terminals: [pending("t1"), pending("t2")] });
+  assert.deepEqual(h.opened, [{ kind: "dialog", width: 706, height: 528,
+    layout: { type: "block", content: { terminal: "t2" } } }]);
+  assert.deepEqual(h.files, ["/app/mods/namedrop-popup/config.json", "/state/hc/popup-request.json"]);
+  assert.deepEqual(h.reads, [["t2", 0, 0]]);
+  assert.deepEqual(h.events, ["open", "close"]);
   assert.deepEqual(h.notices, []);
 });
 
-test("viewed, remote, dead and unlabelled terminals are skipped", () => {
-  const h = launch({ terminals: [pending("viewed"), pending("remote/t1"), pending("finished", { state: "finished" }),
-    pending("lost", { state: "lost" }), pending("unlabelled", { labels: {} }), pending("boolean", { labels: { "namedrop.popup": true } }),
-    pending("no-labels", { labels: undefined }), pending("t1")] });
-  assert.deepEqual(h.reads, [["viewed", 0, 0], ["t1", 0, 0]]);
-  assert.equal(h.opened.length, 1);
-  assert.equal(h.opened[0].layout.content.terminal, "t1");
-});
-
-test("checking does nothing, and no candidates closes quietly", () => {
-  const checking = launch({ checking: true, terminals: [pending("t1")] });
-  assert.deepEqual([checking.opened, checking.closed, checking.notices, checking.reads], [[], [], [], []]);
-  const empty = launch();
-  assert.deepEqual([empty.opened, empty.closed, empty.notices], [[], ["tiny"], []]);
-  assert.ok(empty.waited >= 2000 && empty.waited < 2100, String(empty.waited));
-});
-
-test("a popup the app learns about late still opens, then the mod closes", () => {
-  const h = launch({ terminals: (scan) => scan < 4 ? [] : [pending("t1")] });
+test("stale live unviewed previous popup cannot steal the new popup's dialog", async () => {
+  const stale = pending("t1");
+  const h = await launch({ terminals: (scan) => scan < 4 ? [stale] : [stale, pending("t2")] });
   assert.equal(h.scans, 4);
-  assert.deepEqual(h.opened.map((spec) => spec.layout.content.terminal), ["t1"]);
-  assert.deepEqual(h.events, ["open", "close"]);
+  assert.equal(h.waited, 150);
+  assert.deepEqual(h.reads, [["t2", 0, 0]]);
+  assert.deepEqual(h.opened.map((spec) => spec.layout.content.terminal), ["t2"]);
+  assert.deepEqual(h.closed, ["tiny"]);
 });
 
-test("a mod closed while waiting stops looking and opens nothing", () => {
-  const h = launch({ terminals: (scan) => scan < 4 ? [] : [pending("t1")], closeAt: 100 });
-  assert.deepEqual([h.opened, h.closed], [[], []]);
-  assert.ok(h.scans <= 2, String(h.scans));
+test("an app home with a trailing slash addresses the same popup socket", async () => {
+  const h = await launch({ appHome: "/app/", terminals: [pending("t2")] });
+  assert.deepEqual(h.files, ["/app/mods/namedrop-popup/config.json", "/state/hc/popup-request.json"]);
+  assert.deepEqual(h.opened.map((spec) => spec.layout.content.terminal), ["t2"]);
+  assert.deepEqual(h.notices, []);
+  assert.deepEqual(h.closed, ["tiny"]);
 });
 
-test("open or scan failures notify and always close; even a failed notification closes", () => {
+test("an already viewed exact terminal closes without opening another dialog", async () => {
+  const h = await launch({ terminals: [pending("viewed")], request: '{"terminal":"viewed","socket":"/app/herdr-app.sock"}' });
+  assert.deepEqual(h.reads, [["viewed", 0, 0]]);
+  assert.deepEqual([h.opened, h.closed, h.notices], [[], ["tiny"], []]);
+});
+
+test("missing, remote and dead addresses never open and report failure", async () => {
+  for (const terminals of [[], [pending("remote/t2")], [pending("t2", { state: "finished" })], [pending("t2", { state: "lost" })]]) {
+    const h = await launch({ terminals });
+    assert.deepEqual([h.opened, h.closed, h.reads], [[], ["tiny"], []]);
+    assert.equal(h.waited, 2000);
+    assert.deepEqual(h.notices, [{ title: "Namedrop: popup failed", body: "The Namedrop screen did not appear in the Herdr app.", level: "error" }]);
+  }
+});
+
+test("checking performs no file reads or overlay changes", async () => {
+  const h = await launch({ checking: true });
+  assert.deepEqual([h.files, h.opened, h.closed, h.notices, h.reads], [[], [], [], [], []]);
+});
+
+test("invalid config or request notifies and closes without opening", async () => {
+  for (const options of [
+    { config: "{}" }, { config: '{"request":"relative"}' }, { config: "bad-json" },
+    { request: "{}" }, { request: "bad-json" }, { request: '{"terminal":"remote/t2","socket":"/app/herdr-app.sock"}' },
+    { request: '{"terminal":"t2","socket":"/other/herdr-app.sock"}' },
+    { read: async () => { throw new Error("read failed"); } },
+  ]) {
+    const h = await launch(options);
+    assert.deepEqual([h.opened, h.closed], [[], ["tiny"]]);
+    assert.equal(h.notices.length, 1);
+  }
+});
+
+test("a mod closed while reading or retrying opens nothing and posts no error", async () => {
+  let release;
+  const config = new Promise((resolve) => { release = resolve; });
+  const reading = await launch({ read: () => config, pending: (view) => { view.close(); release('{"request":"/state/hc/popup-request.json"}'); } });
+  assert.deepEqual([reading.files, reading.opened, reading.closed, reading.notices], [["/app/mods/namedrop-popup/config.json"], [], [], []]);
+  const retrying = await launch({ terminals: (scan) => scan < 4 ? [] : [pending("t2")], closeAt: 100 });
+  assert.deepEqual([retrying.opened, retrying.closed, retrying.notices], [[], [], []]);
+  assert.equal(retrying.scans, 2);
+});
+
+test("open and scan failures notify and close even if notification throws", async () => {
   for (const options of [{ openThrows: true }, { scanThrows: true }, { openThrows: true, notifyThrows: true }]) {
-    const h = launch({ terminals: [pending("t1")], ...options });
+    const h = await launch({ terminals: [pending("t2")], ...options });
     assert.deepEqual(h.closed, ["tiny"]);
     assert.deepEqual(h.notices, [{ title: "Namedrop: popup failed", body: options.scanThrows ? "scan failed" : "cannot open", level: "error" }]);
     assert.equal(h.events.at(-1), "close");
@@ -91,8 +132,8 @@ test("open or scan failures notify and always close; even a failed notification 
   }
 });
 
-test("size follows font, cell multipliers and numeric or vertical/horizontal padding without double zoom", () => {
-  const size = launch().popupSize;
+test("size follows font, cell multipliers and padding without double zoom", async () => {
+  const size = (await launch()).popupSize;
   assert.deepEqual(size({}), { width: 706, height: 528 });
   assert.deepEqual(size({ font_size: 20 }), { width: 1008, height: 754 });
   assert.deepEqual(size({ font_size: 20, terminal_cell_width: 1.5, terminal_line_height: 2 }), { width: 1512, height: 1508 });

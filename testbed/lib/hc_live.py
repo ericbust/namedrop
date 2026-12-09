@@ -305,7 +305,14 @@ def start_agents(lane):
         send(lane, agent, livetest.WARM_UP_PROMPT)
         wait(lambda: terminal(lane, agent), lambda t: (t.get('status') or {}).get('state') in ('done', 'idle')
              and t.get('turn', 0) > before_turn, 120)
-    lane.app('overlay.close')
+    # Activation or first-agent discovery can open the automatic Tour.
+    popups = [t for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']
+              if t.get('labels', {}).get('namedrop.popup') == 'true']
+    for popup in popups:
+        closed = lane.app('terminal.send_key', terminal=popup['address'], keys='Esc')
+        require(closed.get('ok'), f'could not close startup popup {popup["address"]}: {closed}')
+        wait(lambda: lane.rpc.ok('terminal.list', {'all': True})['terminals'],
+             lambda rows: all(t['address'] != popup['address'] for t in rows), 25)
     lane.namedrop('hc', 'ensure')
 
 
@@ -667,7 +674,7 @@ def typed_mention_check(lane):
 
 def popups_check(lane):
     load_test('hc_popups', hc_lane.REPO).run(lane)
-    return f'all 5 popup screens opened as dialogs, rendered, held 8s and removed; pause and resume launchers took effect, activate launcher ran on an active space; {lane.root}/popups/evidence.json'
+    return f'all 5 popup screens opened as dialogs at 80-100 cols and 24-40 rows, exact views verified, rendered, held 10s and closed with Escape; pause and resume took effect, activate Doctor closed, run overlay baseline restored; {lane.root}/popups/evidence.json'
 
 
 def backlog_check(lane):

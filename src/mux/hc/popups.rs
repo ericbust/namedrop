@@ -11,7 +11,7 @@ use std::{
 };
 
 pub(crate) const INTERVAL: Duration = Duration::from_millis(250);
-const VIEW_GRACE: Duration = Duration::from_secs(5);
+const VIEW_GRACE: Duration = Duration::from_secs(8);
 
 pub(crate) const SOCKET_LABEL: &str = "namedrop.popup_socket";
 
@@ -145,7 +145,7 @@ impl Janitor {
     }
 }
 
-fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
+pub(super) fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
     let mut peer =
         UnixStream::connect(socket).map_err(|error| MuxError::Unavailable(error.to_string()))?;
     peer.set_read_timeout(Some(Duration::from_secs(2)))
@@ -165,8 +165,69 @@ fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
         .take(64 * 1024)
         .read_line(&mut line)
         .map_err(|e| MuxError::Unavailable(e.to_string()))?;
-    let reply: Value =
-        serde_json::from_str(&line).map_err(|e| MuxError::Protocol(e.to_string()))?;
+    view_reply(&line, terminal)
+}
+
+pub(super) fn has_view_with_timeout(
+    socket: &Path,
+    terminal: &str,
+    timeout: Duration,
+) -> Result<bool, MuxError> {
+    let deadline = Instant::now() + timeout;
+    let remaining = || {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            Err(MuxError::Timeout("Herdr app view check timed out".into()))
+        } else {
+            Ok(remaining)
+        }
+    };
+    let io_error = |error: std::io::Error| MuxError::Unavailable(error.to_string());
+    let mut peer = rpc::connect_stream(socket, remaining()?)?;
+    let request = format!(
+        "{}\n",
+        json!({"do":"terminal.scroll","args":{"terminal":terminal,"lines":0}})
+    );
+    let mut bytes = request.as_bytes();
+    while !bytes.is_empty() {
+        peer.set_write_timeout(Some(remaining()?))
+            .map_err(io_error)?;
+        let count = peer.write(bytes).map_err(io_error)?;
+        if count == 0 {
+            return Err(io_error(std::io::ErrorKind::WriteZero.into()));
+        }
+        bytes = &bytes[count..];
+    }
+    let mut reader = BufReader::new(peer).take(64 * 1024);
+    let mut line = Vec::new();
+    loop {
+        reader
+            .get_mut()
+            .get_mut()
+            .set_read_timeout(Some(remaining()?))
+            .map_err(io_error)?;
+        let bytes = reader.fill_buf().map_err(io_error)?;
+        if bytes.is_empty() {
+            break;
+        }
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map(|index| index + 1);
+        let count = end.unwrap_or(bytes.len());
+        line.extend_from_slice(&bytes[..count]);
+        reader.consume(count);
+        if end.is_some() {
+            break;
+        }
+    }
+    remaining()?;
+    let line = std::str::from_utf8(&line).map_err(|error| MuxError::Protocol(error.to_string()))?;
+    view_reply(line, terminal)
+}
+
+fn view_reply(line: &str, terminal: &str) -> Result<bool, MuxError> {
+    let reply: Value = serde_json::from_str(line).map_err(|e| MuxError::Protocol(e.to_string()))?;
     if reply["ok"] == true {
         Ok(true)
     } else if let Some(error) = reply["error"].as_str() {
@@ -223,16 +284,16 @@ mod tests {
     }
 
     #[test]
-    fn unseen_helpers_get_five_seconds_and_closed_views_are_retired() {
+    fn unseen_helpers_get_eight_seconds_and_closed_views_are_retired() {
         let mut janitor = Janitor::default();
         let now = Instant::now();
         let killed = RefCell::new(Vec::new());
         for (elapsed, visible, expected) in [
             (0, false, 0),
-            (4, false, 0),
-            (5, false, 1),
-            (6, true, 1),
-            (7, false, 2),
+            (7, false, 0),
+            (8, false, 1),
+            (9, true, 1),
+            (10, false, 2),
         ] {
             janitor.check(
                 now + Duration::from_secs(elapsed),
@@ -408,6 +469,38 @@ mod tests {
                 |_| panic!("unknown view state"),
             );
         }
+    }
+
+    #[test]
+    fn confirmation_probe_deadline_bounds_a_slow_partial_reply() {
+        let path =
+            std::env::temp_dir().join(format!("nd-hc-view-deadline-{}.sock", std::process::id()));
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(peer.try_clone().unwrap())
+                .read_line(&mut request)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&request).unwrap(),
+                json!({"do":"terminal.scroll","args":{"terminal":"t7","lines":0}})
+            );
+            for _ in 0..100 {
+                if peer.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let start = Instant::now();
+        assert!(has_view_with_timeout(&path, "t7", Duration::from_millis(80)).is_err());
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "slow replies must not renew the timeout"
+        );
+        thread.join().unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

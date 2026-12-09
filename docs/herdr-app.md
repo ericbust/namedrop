@@ -57,7 +57,7 @@ The naming screen can activate the current space before you name its pane. Name 
 
 ### Popups and notices
 
-Name, Manage, Doctor, Agent status, and Tour open as centered terminal dialogs, sized for about 84 columns and 26 rows using your terminal font and spacing. Press Esc or click outside a dialog to close it. Their action launchers close after opening the screen. Namedrop removes popup terminals when their dialog closes or when they fail to get a view within five seconds. If an action fails, its launcher shows a short error title and the full reason in the toast body.
+Name, Manage, Doctor, Agent status, and Tour open as centered terminal dialogs, sized to fit an 80-column screen with a little room using your terminal font and spacing. Press Esc or click outside a dialog to close it. Their action launchers close after opening the screen. Namedrop removes popup terminals when their dialog closes or when they fail to get a view within five seconds. If an action fails, its launcher shows a short error title and the full reason in the toast body.
 
 The Herdr app handles sounds and notices when an agent needs you or finishes unseen. Namedrop does not add its own needs-you or reply notices.
 
