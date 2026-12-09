@@ -2,7 +2,7 @@
 
 Each release is a section here, newest first. The GitHub release for a version uses its section as the release notes. See [releasing](docs/releasing.md) for how versions are chosen.
 
-## [1.14.0] - 2026-12-07
+## [1.14.0] - 2026-12-09
 
 Namedrop now runs in the Herdr app on herdr-core. Herdr app support is beta and under active development. In Herdr, and in Rex (beta), Namedrop works as in 1.13.0, apart from the changes listed below.
 
