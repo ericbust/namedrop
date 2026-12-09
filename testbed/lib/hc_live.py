@@ -309,7 +309,13 @@ def start_agents(lane):
     popups = [t for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']
               if t.get('labels', {}).get('namedrop.popup') == 'true']
     for popup in popups:
-        closed = lane.app('terminal.send_key', terminal=popup['address'], keys='escape')
+        # The app attaches a dialog terminal's input a moment after its view.
+        def escape(address=popup['address']):
+            try:
+                return lane.app('terminal.send_key', terminal=address, keys='escape')
+            except RuntimeError as error:
+                return {'error': str(error)}
+        closed = wait(escape, lambda result: result.get('ok'), 10)
         require(closed.get('ok'), f'could not close startup popup {popup["address"]}: {closed}')
         wait(lambda: lane.rpc.ok('terminal.list', {'all': True})['terminals'],
              lambda rows: all(t['address'] != popup['address'] for t in rows), 25)

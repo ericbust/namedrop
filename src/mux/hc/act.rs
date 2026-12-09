@@ -217,6 +217,8 @@ fn popup_with(
         _ => "",
     };
     let directory = actions.app_home()?;
+    // One popup at a time: the mod reads one request file, and a second mod.open toggles it closed.
+    let _turn = popup_turn(&popup.state_dir, actions)?;
     let terminal = actions.core("terminal.run", json!({
         "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
         "cwd":target.cwd, "no_parent":true, "rm":true,
@@ -231,18 +233,28 @@ fn popup_with(
     wire::local_terminal(address)?;
     let socket = directory.join("herdr-app.sock");
     let opened = (|| {
-        write_popup_request(&popup.state_dir, address, &socket)
-            .map_err(|error| MuxError::Unavailable(error.to_string()))?;
         for _ in 0..2 {
+            write_popup_request(&popup.state_dir, address, &socket)
+                .map_err(|error| MuxError::Unavailable(error.to_string()))?;
             let reply = actions.app_at(&directory, "mod.open", json!({"name":"namedrop-popup"}))?;
             let deadline = actions.now() + Duration::from_secs(3);
             while actions.now() < deadline {
                 let remaining = deadline.saturating_duration_since(actions.now());
-                if actions
-                    .has_view(&socket, address, remaining)
-                    .unwrap_or(false)
-                {
-                    return Ok(Applied::Opened(reply));
+                match actions.has_view(&socket, address, remaining) {
+                    Ok(true) => return Ok(Applied::Opened(reply)),
+                    Ok(false) => {}
+                    // A probe error may only mean "not shown yet"; stop at once if the screen ended.
+                    Err(_) => {
+                        let live = actions
+                            .core("terminal.get", json!({"terminal":address}))
+                            .is_ok_and(|t| t["state"] == "live");
+                        if !live {
+                            return Err(MuxError::Unavailable(
+                                "The Namedrop screen ended before it opened in the Herdr app."
+                                    .into(),
+                            ));
+                        }
+                    }
                 }
                 let remaining = deadline.saturating_duration_since(actions.now());
                 if !remaining.is_zero() {
@@ -258,6 +270,39 @@ fn popup_with(
         let _ = actions.core("terminal.kill", json!({"terminal":address}));
     }
     opened
+}
+
+struct PopupTurn(std::fs::File);
+
+impl Drop for PopupTurn {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+    }
+}
+
+fn popup_turn(state: &Path, actions: &(impl Actions + ?Sized)) -> Result<PopupTurn, MuxError> {
+    use std::os::fd::AsRawFd;
+    let unavailable = |error: std::io::Error| MuxError::Unavailable(error.to_string());
+    let directory = std::path::absolute(state).map_err(unavailable)?.join("hc");
+    std::fs::create_dir_all(&directory).map_err(unavailable)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join("popup.lock"))
+        .map_err(unavailable)?;
+    // A holder finishes within about 7 s: two 3 s view waits plus the app calls.
+    let deadline = actions.now() + Duration::from_secs(10);
+    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        if actions.now() >= deadline {
+            return Err(MuxError::Unavailable(
+                "Another Namedrop screen is still opening in the Herdr app.".into(),
+            ));
+        }
+        actions.sleep(Duration::from_millis(50));
+    }
+    Ok(PopupTurn(file))
 }
 
 fn write_popup_request(state: &Path, terminal: &str, socket: &Path) -> std::io::Result<()> {
@@ -356,6 +401,7 @@ mod tests {
         view_budgets: RefCell<Vec<Duration>>,
         probe_delay: Cell<Duration>,
         now: Cell<Instant>,
+        ended: Cell<bool>,
         state_dir: PathBuf,
     }
     impl Default for Fake {
@@ -370,6 +416,7 @@ mod tests {
                 view_budgets: RefCell::default(),
                 probe_delay: Cell::default(),
                 now: Cell::new(Instant::now()),
+                ended: Cell::new(false),
                 state_dir: std::env::temp_dir().join(format!(
                     "nd-popup-state with spaces-{}-{}",
                     std::process::id(),
@@ -415,6 +462,9 @@ mod tests {
             self.now.set(self.now.get() + duration);
         }
         fn core(&self, method: &str, params: Value) -> Result<Value, MuxError> {
+            if method == "terminal.get" {
+                return Ok(json!({"state": if self.ended.get() { "finished" } else { "live" }}));
+            }
             self.request(method, params)
         }
         fn app_home(&self) -> Result<PathBuf, MuxError> {
@@ -430,11 +480,14 @@ mod tests {
                     request,
                     json!({"terminal":"t2", "socket":directory.join("herdr-app.sock")})
                 );
-                assert_eq!(
+                assert!(
                     std::fs::read_dir(self.state_dir.join("hc"))
                         .unwrap()
-                        .count(),
-                    1
+                        .all(|entry| !entry
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .ends_with(".tmp"))
                 );
             }
             self.app_directories.borrow_mut().push(directory.to_owned());
@@ -699,6 +752,39 @@ mod tests {
     }
 
     #[test]
+    fn popup_whose_screen_ends_before_its_view_fails_at_once() {
+        let fake = Fake::default();
+        let start = fake.now();
+        fake.ended.set(true);
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        fake.views
+            .borrow_mut()
+            .push_back(Err(MuxError::Protocol("no such terminal".into())));
+        let error = popup_with(
+            &fake,
+            &popup(PopupScreen::Name, &fake.state_dir),
+            &Endpoint::parse("hc:core"),
+            Path::new("/bin/sh"),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("ended before it opened"),
+            "{error}"
+        );
+        assert_eq!(fake.now(), start);
+        assert_eq!(
+            fake.calls
+                .borrow()
+                .iter()
+                .map(|(m, _)| m.as_str())
+                .collect::<Vec<_>>(),
+            ["terminal.run", "mod.open", "terminal.kill"]
+        );
+    }
+
+    #[test]
     fn popup_without_a_view_after_both_attempts_is_killed_and_reports_failure() {
         let fake = Fake::default();
         let start = fake.now();
@@ -805,13 +891,17 @@ mod tests {
                 .is_err()
             );
             let calls = fake.calls.borrow();
-            assert_eq!(calls.len(), 2);
-            assert_eq!(calls[0].0, "terminal.run");
-            assert_eq!(calls[1], ("terminal.kill".into(), json!({"terminal":"t2"})));
-            assert_eq!(std::fs::read_to_string(&preserved).unwrap(), "unchanged");
             if rename_failure {
-                assert_eq!(std::fs::read_dir(&hc).unwrap().count(), 1);
+                assert_eq!(calls.len(), 2);
+                assert_eq!(calls[0].0, "terminal.run");
+                assert_eq!(calls[1], ("terminal.kill".into(), json!({"terminal":"t2"})));
+                // The kept request directory and the popup lock; no temporary file.
+                assert_eq!(std::fs::read_dir(&hc).unwrap().count(), 2);
+            } else {
+                // Without a writable state directory the popup lock fails before anything starts.
+                assert!(calls.is_empty());
             }
+            assert_eq!(std::fs::read_to_string(&preserved).unwrap(), "unchanged");
             assert!(fake.view_calls.borrow().is_empty());
             assert!(fake.app_directories.borrow().is_empty());
         }

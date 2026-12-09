@@ -71,7 +71,7 @@ test("stale live unviewed previous popup cannot steal the new popup's dialog", a
   assert.deepEqual(h.closed, ["tiny"]);
 });
 
-test("an app home with a trailing slash addresses the same popup socket", async () => {
+test("an app home with a trailing slash reads the same config", async () => {
   const h = await launch({ appHome: "/app/", terminals: [pending("t2")] });
   assert.deepEqual(h.files, ["/app/mods/namedrop-popup/config.json", "/state/hc/popup-request.json"]);
   assert.deepEqual(h.opened.map((spec) => spec.layout.content.terminal), ["t2"]);
@@ -85,12 +85,12 @@ test("an already viewed exact terminal closes without opening another dialog", a
   assert.deepEqual([h.opened, h.closed, h.notices], [[], ["tiny"], []]);
 });
 
-test("missing, remote and dead addresses never open and report failure", async () => {
+test("missing, remote and dead addresses never open and leave the failure to Namedrop", async () => {
   for (const terminals of [[], [pending("remote/t2")], [pending("t2", { state: "finished" })], [pending("t2", { state: "lost" })]]) {
     const h = await launch({ terminals });
     assert.deepEqual([h.opened, h.closed, h.reads], [[], ["tiny"], []]);
     assert.equal(h.waited, 2000);
-    assert.deepEqual(h.notices, [{ title: "Namedrop: popup failed", body: "The Namedrop screen did not appear in the Herdr app.", level: "error" }]);
+    assert.deepEqual(h.notices, []);
   }
 });
 
@@ -103,13 +103,18 @@ test("invalid config or request notifies and closes without opening", async () =
   for (const options of [
     { config: "{}" }, { config: '{"request":"relative"}' }, { config: "bad-json" },
     { request: "{}" }, { request: "bad-json" }, { request: '{"terminal":"remote/t2","socket":"/app/herdr-app.sock"}' },
-    { request: '{"terminal":"t2","socket":"/other/herdr-app.sock"}' },
     { read: async () => { throw new Error("read failed"); } },
   ]) {
     const h = await launch(options);
     assert.deepEqual([h.opened, h.closed], [[], ["tiny"]]);
     assert.equal(h.notices.length, 1);
   }
+});
+
+test("a request naming another socket spelling still opens its exact terminal", async () => {
+  const h = await launch({ terminals: [pending("t2")], request: '{"terminal":"t2","socket":"/private/app/herdr-app.sock"}' });
+  assert.deepEqual(h.opened.map((spec) => spec.layout.content.terminal), ["t2"]);
+  assert.deepEqual(h.notices, []);
 });
 
 test("a mod closed while reading or retrying opens nothing and posts no error", async () => {

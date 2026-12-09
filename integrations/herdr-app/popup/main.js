@@ -33,8 +33,7 @@ export default class NamedropPopup extends View {
         }
         request = JSON.parse(await readTextFile(config.request) ?? "{}");
         if (this.closed) return;
-        if (typeof request.terminal !== "string" || !request.terminal || request.terminal.includes("/")
-          || request.socket !== app + "/herdr-app.sock") {
+        if (typeof request.terminal !== "string" || !request.terminal || request.terminal.includes("/")) {
           throw new Error("The Namedrop popup request does not address a local terminal in this Herdr app window.");
         }
       } catch (error) {
@@ -54,8 +53,8 @@ export default class NamedropPopup extends View {
         cx.timer.after(RETRY_MS, (cx) => this.scan(cx, request));
         return;
       }
-      if (!terminal) throw new Error("The Namedrop screen did not appear in the Herdr app.");
-      if (terminalRows(request.terminal, 0, 0) === null) {
+      // Namedrop confirms the view and reports a screen that never appears.
+      if (terminal && terminalRows(request.terminal, 0, 0) === null) {
         openOverlay({ kind: "dialog", ...popupSize(settings()), layout: { type: "block", content: { terminal: request.terminal } } });
       }
     } catch (error) {
