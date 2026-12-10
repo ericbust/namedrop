@@ -4,10 +4,21 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::ErrorKind,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
 const RECORD: &str = ".antigravity-permission.json";
+
+pub(super) fn installed(home: &Path) -> bool {
+    home.join(".gemini/antigravity-cli").exists()
+        || std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths).any(|path| {
+                fs::metadata(path.join("agy"))
+                    .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            })
+        })
+}
 
 pub(super) fn paths(home: &Path) -> (PathBuf, PathBuf) {
     (
@@ -16,26 +27,104 @@ pub(super) fn paths(home: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
-fn read(home: &Path, path: &Path) -> Result<Object, String> {
-    let mut current = home.to_owned();
-    for component in path
-        .strip_prefix(home)
-        .map_err(|e| e.to_string())?
-        .components()
-    {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.is_symlink() => return Err(conflict(&current, "is a symbolic link")),
-            Ok(_) => (),
-            Err(error) if error.kind() == ErrorKind::NotFound => break,
-            Err(error) => return Err(conflict(&current, &error.to_string())),
+pub(super) fn resolved(path: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => path
+            .canonicalize()
+            .map_err(|e| conflict(path, &e.to_string())),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let parent = path.parent().ok_or("config path has no parent")?;
+            Ok(resolved(parent)?.join(path.file_name().ok_or("config path has no name")?))
         }
+        Err(e) => Err(conflict(path, &e.to_string())),
     }
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| conflict(path, &e.to_string())),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Object::default()),
-        Err(error) => Err(conflict(path, &error.to_string())),
+}
+
+struct Config {
+    original: PathBuf,
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    value: Object,
+    mode: u32,
+}
+impl Config {
+    fn read(path: &Path) -> Result<Self, String> {
+        let target = resolved(path)?;
+        if fs::metadata(&target).is_ok_and(|m| !m.is_file()) {
+            return Err(conflict(path, "is not a regular file"));
+        }
+        let before = match fs::read(&target) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(conflict(path, &e.to_string())),
+        };
+        let value = match before.as_deref() {
+            None | Some([]) => Object::default(),
+            Some(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => Object::default(),
+            Some(bytes) => {
+                serde_json::from_slice(bytes).map_err(|e| conflict(path, &e.to_string()))?
+            }
+        };
+        let mode = fs::metadata(&target)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o600);
+        Ok(Self {
+            original: path.to_owned(),
+            path: target,
+            before,
+            value,
+            mode,
+        })
     }
+    fn unchanged(&self) -> Result<(), String> {
+        let current = match fs::read(&self.path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(conflict(&self.path, &e.to_string())),
+        };
+        if resolved(&self.original)? != self.path || current != self.before {
+            return Err(conflict(
+                &self.original,
+                "changed during Namedrop configuration; activate again",
+            ));
+        }
+        Ok(())
+    }
+    fn write(&self, lease: &PackageLease) -> Result<(), String> {
+        self.unchanged()?;
+        let after = serde_json::to_value(&self.value).map_err(|e| e.to_string())?;
+        let before = self
+            .before
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .unwrap_or(json!({}));
+        if after == before {
+            return Ok(());
+        }
+        fs::create_dir_all(self.path.parent().ok_or("config path has no parent")?)
+            .map_err(|e| e.to_string())?;
+        self.unchanged()?;
+        replace_if_changed(
+            lease,
+            &self.path,
+            &format!(
+                "{}\n",
+                serde_json::to_string_pretty(&after).map_err(|e| e.to_string())?
+            ),
+            Some(self.mode),
+        )
+    }
+}
+fn read(_home: &Path, path: &Path) -> Result<Object, String> {
+    Ok(Config::read(path)?.value)
+}
+
+fn read_record(home: &Path, directory: &Path) -> Result<Object, String> {
+    let path = directory.join(RECORD);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
+        return Err(conflict(&path, "ownership record is a symbolic link"));
+    }
+    read(home, &path)
 }
 
 fn permissions(settings: &Object) -> Result<(Object, Vec<Value>), String> {
@@ -54,17 +143,44 @@ fn permissions(settings: &Object) -> Result<(Object, Vec<Value>), String> {
     Ok((permissions, allow))
 }
 
-pub(super) fn rule(executable: &Path) -> Result<String, String> {
-    let path = executable
-        .to_str()
-        .ok_or("Antigravity command path is not UTF-8")?;
-    if !executable.is_absolute() || path.contains(['(', ')', '*', '\n', '\r']) {
-        return Err(
-            "Antigravity command permission requires an absolute path without pattern characters"
-                .to_owned(),
-        );
+fn escape_regex(word: &str) -> String {
+    let mut escaped = String::new();
+    for ch in word.chars() {
+        if "\\.^$|?*+()[]{}".contains(ch) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
     }
-    Ok(format!("command({path})"))
+    escaped
+}
+
+pub(super) fn rules(executable: &Path, state: &Path) -> Result<Vec<String>, String> {
+    if executable.to_str().is_none() || state.to_str().is_none() {
+        return Err("Antigravity permission paths must be UTF-8".to_owned());
+    }
+    if !executable.is_absolute() || !state.is_absolute() {
+        return Err("Antigravity command permission requires absolute paths".to_owned());
+    }
+    super::collaboration_permission_patterns(executable, state)
+        .into_iter()
+        .map(|argv| {
+            let words = argv
+                .iter()
+                .map(|word| {
+                    if word.contains(['\n', '\r']) {
+                        return Err("Antigravity permission path contains a newline".to_owned());
+                    }
+                    let bare = escape_regex(word);
+                    let quoted = escape_regex(&super::shell_single_quote(word));
+                    Ok(format!("(?:{bare}|{quoted})"))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(format!(
+                "command(regex:^{}(?:[ \t].*)?$)",
+                words.join("[ \t]+")
+            ))
+        })
+        .collect()
 }
 
 pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
@@ -82,10 +198,8 @@ pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
 }
 
 pub(super) struct Prepared {
-    hooks_path: PathBuf,
-    settings_path: PathBuf,
-    hooks: String,
-    settings: String,
+    hooks: Config,
+    settings: Config,
     pub record: String,
 }
 
@@ -93,63 +207,75 @@ pub(super) fn prepare(
     home: &Path,
     directory: &Path,
     executable: &Path,
+    state: &Path,
 ) -> Result<Prepared, String> {
     let (hooks_path, settings_path) = paths(home);
-    let mut hook_config = read(home, &hooks_path)?;
-    hook_config.set("namedrop", &hooks(directory)?)?;
-    let mut settings = read(home, &settings_path)?;
-    let (mut permissions, mut allow) = permissions(&settings)?;
-    let rule = rule(executable)?;
-    let record = read(home, &directory.join(RECORD))?;
-    let previous = record
-        .get("rule")
-        .and_then(|value| serde_json::from_str::<String>(value.get()).ok());
-    let owned = record
-        .get("owned")
-        .is_some_and(|value| value.get() == "true");
-    if owned && let Some(previous) = previous.as_ref().filter(|previous| *previous != &rule) {
-        allow.retain(|item| item.as_str() != Some(previous));
+    let mut hooks_config = Config::read(&hooks_path)?;
+    hooks_config.value.set("namedrop", &hooks(directory)?)?;
+    let mut settings = Config::read(&settings_path)?;
+    let (mut permissions, mut allow) = permissions(&settings.value)?;
+    let record = read_record(home, directory)?;
+    let previous: Vec<String> = record
+        .get("rules")
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default();
+    let mut owned = Vec::new();
+    if record.get("owned").is_some_and(|v| v.get() == "true")
+        && let Some(old) = record
+            .get("rule")
+            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+    {
+        allow.retain(|v| v.as_str() != Some(&old));
     }
-    let inserted = !allow.iter().any(|item| item.as_str() == Some(&rule));
-    if inserted {
-        allow.push(json!(rule));
+    let rules = rules(executable, state)?;
+    allow.retain(|v| {
+        !previous
+            .iter()
+            .any(|old| v.as_str() == Some(old) && !rules.contains(old))
+    });
+    for rule in rules {
+        if !allow.contains(&json!(rule)) {
+            allow.push(json!(rule));
+            owned.push(rule);
+        } else if previous.contains(&rule) {
+            owned.push(rule);
+        }
     }
     permissions.set("allow", &allow)?;
-    settings.set("permissions", &permissions)?;
+    settings.value.set("permissions", &permissions)?;
+    let created_hooks = record
+        .get("created_hooks")
+        .is_some_and(|v| v.get() == "true")
+        || hooks_config.before.is_none();
+    let created_settings = record
+        .get("created_settings")
+        .is_some_and(|v| v.get() == "true")
+        || settings.before.is_none();
     Ok(Prepared {
-        hooks_path,
-        settings_path,
-        hooks: format!(
-            "{}\n",
-            serde_json::to_string(&hook_config).map_err(|e| e.to_string())?
-        ),
-        settings: format!(
-            "{}\n",
-            serde_json::to_string(&settings).map_err(|e| e.to_string())?
-        ),
+        hooks: hooks_config,
+        settings,
         record: format!(
             "{}\n",
-            json!({"rule":rule,"owned": inserted || (owned && previous.as_deref() == Some(&rule))})
+            json!({"rules":owned, "created_hooks":created_hooks,"created_settings":created_settings})
         ),
     })
 }
-
 impl Prepared {
     pub(super) fn install(self, lease: &PackageLease, directory: &Path) -> Result<(), String> {
+        self.hooks.unchanged()?;
+        self.settings.unchanged()?;
         replace_if_changed(lease, &directory.join(RECORD), &self.record, Some(0o600))?;
-        for (path, contents) in [
-            (&self.hooks_path, &self.hooks),
-            (&self.settings_path, &self.settings),
-        ] {
-            fs::create_dir_all(path.parent().expect("config directory"))
-                .map_err(|e| e.to_string())?;
-            replace_if_changed(lease, path, contents, Some(0o600))?;
-        }
-        Ok(())
+        self.hooks.write(lease)?;
+        self.settings.write(lease)
     }
 }
 
-pub(super) fn inspect(home: &Path, directory: &Path, executable: &Path) -> Result<(), String> {
+pub(super) fn inspect(
+    home: &Path,
+    directory: &Path,
+    executable: &Path,
+    state: &Path,
+) -> Result<(), String> {
     let (hooks_path, settings_path) = paths(home);
     let config = read(home, &hooks_path)?;
     let actual = config
@@ -161,7 +287,10 @@ pub(super) fn inspect(home: &Path, directory: &Path, executable: &Path) -> Resul
         return Err(conflict(&hooks_path, "Namedrop hooks need activation"));
     }
     let (_, allow) = permissions(&read(home, &settings_path)?)?;
-    if !allow.contains(&json!(rule(executable)?)) {
+    if !rules(executable, state)?
+        .iter()
+        .all(|rule| allow.contains(&json!(rule)))
+    {
         return Err(conflict(
             &settings_path,
             "Namedrop command permission needs activation",
@@ -175,43 +304,49 @@ pub(super) fn remove(lease: &PackageLease, home: &Path, directory: &Path) -> Res
         return Ok(());
     }
     super::verify_ownership(directory)?;
-    let record = read(home, &directory.join(RECORD))?;
+    let record = read_record(home, directory)?;
     let (hooks_path, settings_path) = paths(home);
-    let mut config = read(home, &hooks_path)?;
-    if config.remove("namedrop").is_some() {
-        replace_if_changed(
-            lease,
-            &hooks_path,
-            &format!(
-                "{}\n",
-                serde_json::to_string(&config).map_err(|e| e.to_string())?
-            ),
-            Some(0o600),
-        )?;
-    }
-    let mut settings = read(home, &settings_path)?;
-    let (mut permissions, mut allow) = permissions(&settings)?;
-    if record
-        .get("owned")
-        .is_some_and(|value| value.get() == "true")
-        && let Some(rule) = record
+    let mut hooks = Config::read(&hooks_path)?;
+    let mut settings = Config::read(&settings_path)?;
+    hooks.value.remove("namedrop");
+    let (mut permissions, mut allow) = permissions(&settings.value)?;
+    let mut owned: Vec<String> = record
+        .get("rules")
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default();
+    if record.get("owned").is_some_and(|v| v.get() == "true")
+        && let Some(old) = record
             .get("rule")
-            .and_then(|value| serde_json::from_str::<String>(value.get()).ok())
+            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
     {
-        let before = allow.len();
-        allow.retain(|item| item.as_str() != Some(&rule));
-        if allow.len() != before {
-            permissions.set("allow", &allow)?;
-            settings.set("permissions", &permissions)?;
-            replace_if_changed(
-                lease,
-                &settings_path,
-                &format!(
-                    "{}\n",
-                    serde_json::to_string(&settings).map_err(|e| e.to_string())?
-                ),
-                Some(0o600),
-            )?;
+        owned.push(old);
+    }
+    allow.retain(|v| !owned.iter().any(|rule| v.as_str() == Some(rule)));
+    let created_settings = record
+        .get("created_settings")
+        .is_some_and(|v| v.get() == "true");
+    if allow.is_empty() && created_settings {
+        permissions.remove("allow");
+    } else {
+        permissions.set("allow", &allow)?;
+    }
+    if serde_json::to_value(&permissions).map_err(|e| e.to_string())? == json!({})
+        && created_settings
+    {
+        settings.value.remove("permissions");
+    } else {
+        settings.value.set("permissions", &permissions)?;
+    }
+    for (config, key) in [(&hooks, "created_hooks"), (&settings, "created_settings")] {
+        config.unchanged()?;
+        if serde_json::to_value(&config.value).map_err(|e| e.to_string())? == json!({})
+            && record.get(key).is_some_and(|v| v.get() == "true")
+        {
+            if config.path.exists() {
+                fs::remove_file(&config.path).map_err(|e| e.to_string())?;
+            }
+        } else {
+            config.write(lease)?;
         }
     }
     Ok(())
@@ -236,7 +371,7 @@ pub(super) fn script(
     let state = super::shell_single_quote(state.to_str().ok_or("hook state path is not UTF-8")?);
     if matches!(script, super::HookScript::Stop) {
         return Ok(format!(
-            "#!/bin/sh\nNAMEDROP_HOOK_RUNTIME=antigravity {executable} hook stop --state-directory {state} >/dev/null 2>&1\nprintf '%s' '{{}}'\nexit 0\n"
+            "#!/bin/sh\nNAMEDROP_HOOK_RUNTIME=antigravity NAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} >/dev/null 2>&1\nprintf '%s' '{{}}'\nexit 0\n"
         ));
     }
     let output = crate::hook_adapter::HookAdapter::Antigravity
@@ -260,23 +395,260 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    #[test]
-    fn permission_already_allowed_by_the_user_is_not_removed() {
+    fn fixture(label: &str) -> PathBuf {
         let root =
-            std::env::temp_dir().join(format!("namedrop-agy-permission-{}", std::process::id()));
+            std::env::temp_dir().join(format!("namedrop-agy-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let (_, path) = paths(&root);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            r#"{"permissions":{"allow":["command(/test/namedrop)"]},"model":"keep"}"#,
+        fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
+        root
+    }
+
+    #[test]
+    fn empty_dotfile_configs_follow_links_and_preserve_modes() {
+        let root = fixture("dotfiles");
+        let home = root.join("home");
+        let target = root.join("dotfiles");
+        fs::create_dir_all(&home).unwrap();
+        fs::rename(root.join(".gemini"), &target).unwrap();
+        symlink(&target, home.join(".gemini")).unwrap();
+        fs::create_dir_all(target.join("config")).unwrap();
+        let hooks_file = target.join("user-hooks.json");
+        fs::write(&hooks_file, "").unwrap();
+        symlink(&hooks_file, target.join("config/hooks.json")).unwrap();
+        let settings = target.join("antigravity-cli/settings.json");
+        fs::write(&settings, "").unwrap();
+        fs::set_permissions(&settings, fs::Permissions::from_mode(0o640)).unwrap();
+        let package = super::super::install_integration_package(
+            &home,
+            crate::AgentRuntime::Antigravity,
+            Path::new("/test/namedrop"),
+            &root,
         )
         .unwrap();
+        assert!(package.join("SKILL.md").exists());
+        assert!(target.join("config/hooks.json").is_symlink());
+        assert!(
+            fs::read_to_string(&hooks_file)
+                .unwrap()
+                .contains("\n  \"namedrop\"")
+        );
+        assert_eq!(
+            fs::metadata(&settings).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+
+        inspect(&home, &package, Path::new("/test/namedrop"), &root).unwrap();
+        let prepared = prepare(&home, &package, Path::new("/test/namedrop"), &root).unwrap();
+        let original = fs::read(&hooks_file).unwrap();
+        let next = target.join("another-hooks.json");
+        fs::write(&next, "{}").unwrap();
+        fs::remove_file(target.join("config/hooks.json")).unwrap();
+        symlink(&next, target.join("config/hooks.json")).unwrap();
+        assert!(
+            prepared
+                .install(&crate::installed_runtime::test_package_lease(), &package)
+                .is_err()
+        );
+        assert_eq!(fs::read(&hooks_file).unwrap(), original);
+        assert_eq!(fs::read_to_string(&next).unwrap(), "{}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn semantic_noop_and_concurrent_save_preserve_user_bytes() {
+        let root = fixture("save");
+        let exe = Path::new("/test/namedrop");
         let directory = super::super::install_integration_package(
             &root,
             crate::AgentRuntime::Antigravity,
-            Path::new("/test/namedrop"),
-            &root.join("state"),
+            exe,
+            &root,
+        )
+        .unwrap();
+        let (hooks, settings) = paths(&root);
+        for path in [&hooks, &settings] {
+            let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let compact = value.to_string();
+            fs::write(path, &compact).unwrap();
+            let time = fs::metadata(path).unwrap().modified().unwrap();
+            prepare(&root, &directory, exe, &root)
+                .unwrap()
+                .install(&crate::installed_runtime::test_package_lease(), &directory)
+                .unwrap();
+            assert_eq!(fs::read_to_string(path).unwrap(), compact);
+            assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), time);
+        }
+        for path in [&hooks, &settings] {
+            let prepared = prepare(&root, &directory, exe, &root).unwrap();
+            fs::write(path, "{\"concurrent\":true}").unwrap();
+            assert!(
+                prepared
+                    .install(&crate::installed_runtime::test_package_lease(), &directory)
+                    .unwrap_err()
+                    .contains("changed during")
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), "{\"concurrent\":true}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstall_removes_only_owned_rules_and_created_empty_configs() {
+        let root = fixture("empty-remove");
+        let exe = Path::new("/test/namedrop");
+        let directory = super::super::install_integration_package(
+            &root,
+            crate::AgentRuntime::Antigravity,
+            exe,
+            &root,
+        )
+        .unwrap();
+        let (hooks, settings) = paths(&root);
+        assert_eq!(
+            fs::metadata(&settings).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        remove(
+            &crate::installed_runtime::test_package_lease(),
+            &root,
+            &directory,
+        )
+        .unwrap();
+        assert!(!hooks.exists());
+        assert!(!settings.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scoped_rules_match_shipped_commands_without_authorizing_other_operations() {
+        for (exe, state) in [
+            ("/test/namedrop", "/state"),
+            ("/a path/(name)*'drop", "/state path/[mine]"),
+        ] {
+            let rules = rules(Path::new(exe), Path::new(state)).unwrap();
+            let prefixes =
+                super::super::collaboration_permission_patterns(Path::new(exe), Path::new(state));
+            assert_eq!(rules.len(), prefixes.len());
+            let commands: Vec<String> = prefixes
+                .iter()
+                .map(|argv| {
+                    argv.iter()
+                        .map(|s| super::super::shell_single_quote(s))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            let bare: Vec<String> = prefixes.iter().map(|argv| argv.join(" ")).collect();
+            let input = json!({"rules":rules,"commands":commands,"bare":bare,"bad":[format!("{exe} --plugin-state {state} deactivate"),format!("{exe} --plugin-state {state} hook stop"),format!("{exe} --plugin-state {state} send-other"),format!("{exe}-other --plugin-state {state} send")]});
+            let mut child = std::process::Command::new("python3").args(["-c", "import json,re,sys; x=json.load(sys.stdin); rs=[re.compile(r[len('command(regex:'):-1]) for r in x['rules']]; assert all(any(r.fullmatch(c) for r in rs) for c in x['commands']+x['bare']); assert not any(r.fullmatch(c) for r in rs for c in x['bad'])"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+    }
+
+    #[test]
+    fn absent_runtime_is_quiet_and_configuration_errors_never_block_other_packages() {
+        let root = fixture("isolation");
+        if std::env::var_os("NAMEDROP_TEST_AGY_ISOLATION").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap()).env_clear().env("NAMEDROP_TEST_AGY_ISOLATION", "1").args(["--exact", "install::antigravity::tests::absent_runtime_is_quiet_and_configuration_errors_never_block_other_packages"]).output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        fs::remove_dir_all(root.join(".gemini")).unwrap();
+        let exe = Path::new("/test/namedrop");
+        let state = root.join("state");
+        let directory = super::super::install_integration_package(
+            &root,
+            crate::AgentRuntime::Antigravity,
+            exe,
+            &state,
+        )
+        .unwrap();
+        assert!(!directory.exists());
+        let report = super::super::IntegrationPackageInstallation {
+            outcomes: vec![(crate::AgentRuntime::Antigravity, Ok(directory.clone()))],
+            module: None,
+        }
+        .report(
+            Some(&root),
+            &state,
+            super::super::AgentConfigDirectories::default(),
+        );
+        assert!(report.get("antigravity").is_none());
+        assert!(!root.join(".gemini").exists());
+        assert!(
+            super::super::package_targets(&root, super::super::AgentConfigDirectories::default())
+                .iter()
+                .all(|(_, path)| !path.starts_with(root.join(".gemini")))
+        );
+        assert!(
+            !super::super::disclosed_user_package_targets(
+                Some(&root),
+                super::super::AgentConfigDirectories::default()
+            )
+            .contains(".gemini")
+        );
+        super::super::inspect_integration_package(
+            Some(&root),
+            crate::AgentRuntime::Antigravity,
+            &state,
+            super::super::AgentConfigDirectories::default(),
+            None,
+        )
+        .unwrap();
+        fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
+        fs::create_dir_all(root.join(".gemini/config")).unwrap();
+        let hooks = root.join(".gemini/config/hooks.json");
+        for text in ["invalid", "{\"x\":1,\"x\":2}"] {
+            fs::write(&hooks, text).unwrap();
+            for runtime in crate::AgentRuntime::PACKAGED {
+                super::super::install_integration_package(&root, *runtime, exe, &state).unwrap();
+            }
+            assert_eq!(fs::read_to_string(&hooks).unwrap(), text);
+            assert!(!directory.exists());
+            assert!(prepare(&root, &directory, exe, &state).is_err());
+        }
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("foreign"), "keep").unwrap();
+        super::super::remove_all(
+            &crate::installed_runtime::test_package_lease(),
+            &root,
+            &state,
+            super::super::AgentConfigDirectories::default(),
+        )
+        .unwrap();
+        assert!(directory.join("foreign").exists());
+        for runtime in [crate::AgentRuntime::ClaudeCode, crate::AgentRuntime::Codex] {
+            assert!(!super::super::package_directory(&root, runtime).exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn permission_already_allowed_by_the_user_is_not_removed() {
+        let root = fixture("user-rules");
+        let exe = Path::new("/test/namedrop");
+        let rule = rules(exe, &root).unwrap().remove(0);
+        let (_, path) = paths(&root);
+        let original =
+            json!({"permissions":{"allow":[rule, "command(/test/namedrop)"]},"model":"keep"});
+        fs::write(&path, original.to_string()).unwrap();
+        let directory = super::super::install_integration_package(
+            &root,
+            crate::AgentRuntime::Antigravity,
+            exe,
+            &root,
         )
         .unwrap();
         remove(
@@ -286,15 +658,78 @@ mod tests {
         )
         .unwrap();
         let settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(
-            settings["permissions"]["allow"],
-            json!(["command(/test/namedrop)"])
-        );
+        assert_eq!(settings, original);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn invalid_or_linked_configuration_is_refused_without_writes() {
+    fn ownership_record_links_do_not_authorize_permission_removal() {
+        let root = fixture("record-link");
+        let exe = Path::new("/test/namedrop");
+        let directory = super::super::install_integration_package(
+            &root,
+            crate::AgentRuntime::Antigravity,
+            exe,
+            &root,
+        )
+        .unwrap();
+        let (_, path) = paths(&root);
+        let original = json!({"permissions":{"allow":["command(user)"]}}).to_string();
+        fs::write(&path, &original).unwrap();
+        let foreign = root.join("foreign-record");
+        fs::write(&foreign, json!({"rules":["command(user)"]}).to_string()).unwrap();
+        fs::remove_file(directory.join(RECORD)).unwrap();
+        symlink(&foreign, directory.join(RECORD)).unwrap();
+        assert!(
+            remove(
+                &crate::installed_runtime::test_package_lease(),
+                &root,
+                &directory
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(prepare(&root, &directory, exe, &root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_owned_blanket_permission_is_replaced_by_operation_rules() {
+        let root = fixture("legacy-rule");
+        let exe = Path::new("/test/namedrop");
+        let directory = super::super::install_integration_package(
+            &root,
+            crate::AgentRuntime::Antigravity,
+            exe,
+            &root,
+        )
+        .unwrap();
+        let (_, path) = paths(&root);
+        fs::write(
+            &path,
+            json!({"permissions":{"allow":["command(/test/namedrop)","command(other)"]}})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            directory.join(RECORD),
+            json!({"rule":"command(/test/namedrop)","owned":true}).to_string(),
+        )
+        .unwrap();
+        prepare(&root, &directory, exe, &root)
+            .unwrap()
+            .install(&crate::installed_runtime::test_package_lease(), &directory)
+            .unwrap();
+        let settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let allow = settings["permissions"]["allow"].as_array().unwrap();
+        assert!(!allow.contains(&json!("command(/test/namedrop)")));
+        assert!(allow.contains(&json!("command(other)")));
+        assert_eq!(allow.len(), rules(exe, &root).unwrap().len() + 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_configuration_is_refused_and_linked_configuration_resolves() {
         let root = std::env::temp_dir().join(format!(
             "namedrop-agy-config-conflict-{}",
             std::process::id()
@@ -305,7 +740,7 @@ mod tests {
         let directory = root.join(".gemini/config/skills/namedrop");
         for contents in ["invalid JSON", r#"{"herdr":{},"herdr":{"enabled":true}}"#] {
             fs::write(&hooks_path, contents).unwrap();
-            assert!(prepare(&root, &directory, Path::new("/test/namedrop")).is_err());
+            assert!(prepare(&root, &directory, Path::new("/test/namedrop"), &root).is_err());
             assert_eq!(fs::read_to_string(&hooks_path).unwrap(), contents);
         }
         assert!(!settings.exists());
@@ -313,7 +748,7 @@ mod tests {
         let foreign = root.join("foreign");
         fs::write(&foreign, "{}").unwrap();
         symlink(&foreign, &hooks_path).unwrap();
-        assert!(prepare(&root, &directory, Path::new("/test/namedrop")).is_err());
+        assert!(prepare(&root, &directory, Path::new("/test/namedrop"), &root).is_ok());
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "{}");
         fs::remove_dir_all(root).unwrap();
     }
@@ -359,6 +794,11 @@ mod tests {
                     .output()
                     .unwrap();
                 assert!(result.status.success());
+                if matches!(script, super::super::HookScript::Stop) {
+                    let contents = fs::read_to_string(&wrapper).unwrap();
+                    assert!(contents.contains("NAMEDROP_HERDR_TIMEOUT_MS=250"));
+                    assert!(contents.contains("NAMEDROP_REX_TIMEOUT_MS=250"));
+                }
                 let expected =
                     if output == injected && !matches!(script, super::super::HookScript::Stop) {
                         &text

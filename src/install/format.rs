@@ -45,12 +45,20 @@ impl HookAdapter {
         }
     }
 
-    pub(super) fn metadata(self, files: &mut Files, executable: &Path) -> Result<(), String> {
+    pub(super) fn metadata(
+        self,
+        files: &mut Files,
+        executable: &Path,
+        state: &Path,
+    ) -> Result<(), String> {
         match self {
             Self::Antigravity => {
                 files.push((
                     "permissions.json",
-                    format!("{}\n", json!({"allow":[antigravity::rule(executable)?]})),
+                    format!(
+                        "{}\n",
+                        json!({"allow":antigravity::rules(executable, state)?})
+                    ),
                     None,
                 ));
                 files.push((
@@ -89,10 +97,11 @@ impl HookAdapter {
         home: &Path,
         directory: &Path,
         executable: &Path,
+        state: &Path,
     ) -> Result<Option<antigravity::Prepared>, String> {
         match self {
             Self::Native => Ok(None),
-            Self::Antigravity => antigravity::prepare(home, directory, executable).map(Some),
+            Self::Antigravity => antigravity::prepare(home, directory, executable, state).map(Some),
         }
     }
 
@@ -101,14 +110,29 @@ impl HookAdapter {
         home: &Path,
         directory: &Path,
         executable: &Path,
+        state: &Path,
     ) -> Result<(), String> {
         match self {
             Self::Native => Ok(()),
-            Self::Antigravity => antigravity::inspect(home, directory, executable),
+            Self::Antigravity => antigravity::inspect(home, directory, executable, state),
         }
     }
 
-    pub(super) fn skill_note(self) -> Option<&'static str> {
+    pub(super) fn available_on(self, home: &Path) -> bool {
+        match self {
+            Self::Native => true,
+            Self::Antigravity => antigravity::installed(home),
+        }
+    }
+
+    pub(crate) fn reports_package(self, directory: Option<&Path>) -> bool {
+        match self {
+            Self::Native => true,
+            Self::Antigravity => directory.is_some_and(super::package_present),
+        }
+    }
+
+    pub(crate) fn skill_note(self) -> Option<&'static str> {
         match self {
             Self::Native => None,
             Self::Antigravity => Some(crate::hook_adapter::SANDBOX_NOTE),

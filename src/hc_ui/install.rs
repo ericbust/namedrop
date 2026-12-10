@@ -467,7 +467,9 @@ fn install_files_inner(
             state,
             directories.agent_config(),
         )?;
-        packages[agent.as_str()] = json!({"installed":true,"path":path});
+        if crate::hook_adapter::HookAdapter::for_runtime(agent).reports_package(Some(&path)) {
+            packages[agent.as_str()] = json!({"installed":true,"path":path});
+        }
     }
     Ok(
         json!({"host":"hc","state_directory":state,"module":module,"modules":modules,"config":module.join("config.json"),"keys":keys_report,"confirmed":true,"integration_packages":packages,"shell_command":shell,"agent_integration_hook_activation":crate::user_hook_activation_guidance(Some(home),directories.agent_config(),crate::mux::MuxKind::Hc)}),

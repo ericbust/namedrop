@@ -384,8 +384,11 @@ pub(super) fn install_packages(
 fn package_report(home: &Path) -> Value {
     let mut report = json!({});
     for agent in AgentRuntime::PACKAGED.iter().copied() {
-        report[agent.as_str()] =
-            json!({"installed":true,"path":crate::package_directory(home,agent)});
+        let path = crate::package_directory(home, agent);
+        if !crate::hook_adapter::HookAdapter::for_runtime(agent).reports_package(Some(&path)) {
+            continue;
+        }
+        report[agent.as_str()] = json!({"installed":true,"path":path});
     }
     report
 }

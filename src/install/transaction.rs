@@ -6,6 +6,7 @@ use std::{
 
 #[derive(Clone, PartialEq)]
 enum Contents {
+    Uninspected,
     Missing,
     File(Vec<u8>, u32),
     Link(PathBuf),
@@ -41,6 +42,9 @@ impl Contents {
     }
 
     fn restore(&self, path: &Path) -> io::Result<()> {
+        if matches!(self, Self::Uninspected) {
+            return Ok(());
+        }
         let current = Self::read(path)?;
         if self == &current {
             return Ok(());
@@ -90,7 +94,7 @@ impl Contents {
         }
         remove(path)?;
         match self {
-            Self::Missing => Ok(()),
+            Self::Missing | Self::Uninspected => Ok(()),
             Self::Link(target) => std::os::unix::fs::symlink(target, path),
             Self::Directory(_) | Self::File(_, _) => unreachable!(),
         }
@@ -119,14 +123,16 @@ pub(crate) struct Transaction {
     started: bool,
     repair: bool,
     permission_targets: Vec<PathBuf>,
+    antigravity_targets: Vec<PathBuf>,
 }
 
 impl Transaction {
     fn snapshot(&self) -> Result<Vec<Contents>, String> {
         self.targets
             .iter()
-            .map(|path| {
-                Contents::read(path).map_err(|error| format!("{}: {error}", path.display()))
+            .map(|path| match Contents::read(path) {
+                Err(_) if self.antigravity_targets.contains(path) => Ok(Contents::Uninspected),
+                result => result.map_err(|error| format!("{}: {error}", path.display())),
             })
             .collect()
     }
@@ -154,6 +160,13 @@ impl Transaction {
                     _ => self
                         .targets
                         .retain(|path| *path != self.settings.join("settings.json")),
+                }
+                for path in self.antigravity_targets.clone() {
+                    self.targets.retain(|target| target != &path);
+                    if let Ok(resolved) = super::antigravity::resolved(&path) {
+                        self.targets.push(resolved.clone());
+                        self.antigravity_targets.push(resolved);
+                    }
                 }
                 self.targets.sort();
                 self.targets.dedup();
@@ -189,6 +202,14 @@ impl Transaction {
                 .any(|((path, after), current)| {
                     self.permission_targets.contains(path) && current != after
                 });
+        let antigravity_changed =
+            self.targets
+                .iter()
+                .zip(after)
+                .zip(&current)
+                .any(|((path, after), current)| {
+                    self.antigravity_targets.contains(path) && current != after
+                });
         let mut failures = Vec::new();
         for (((path, before), after), current) in self
             .targets
@@ -198,7 +219,10 @@ impl Transaction {
             .zip(&current)
             .rev()
         {
-            if current != after || (permissions_changed && self.permission_targets.contains(path)) {
+            if current != after
+                || (permissions_changed && self.permission_targets.contains(path))
+                || (antigravity_changed && self.antigravity_targets.contains(path))
+            {
                 continue;
             }
             if let Err(error) = before.restore(path) {
@@ -252,10 +276,12 @@ pub(crate) fn first<T>(
         after: None,
         started: false,
         repair: std::env::var_os("NAMEDROP_REPAIR_TRANSACTION").is_some_and(|value| value == "1"),
-        permission_targets: vec![
+        antigravity_targets: vec![
             antigravity_hooks,
             antigravity_settings,
             super::package_directory(home, crate::AgentRuntime::Antigravity),
+        ],
+        permission_targets: vec![
             config.claude(home).join("settings.json"),
             state.join("claude-permissions.json"),
         ],
@@ -299,6 +325,132 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn antigravity_rollback_never_follows_a_retargeted_dotfile_link() {
+        let root = root();
+        let home = root.join("home");
+        let original = root.join("original");
+        let next = root.join("next");
+        fs::create_dir_all(&home).unwrap();
+        for (directory, value) in [(&original, "original"), (&next, "another account")] {
+            fs::create_dir_all(directory.join("config")).unwrap();
+            fs::write(directory.join("config/hooks.json"), value).unwrap();
+        }
+        let link = home.join(".gemini");
+        std::os::unix::fs::symlink(&original, &link).unwrap();
+        let result: Result<(), String> = first(
+            &home,
+            &home.join("state"),
+            AgentConfigDirectories::default(),
+            &home.join("record"),
+            vec![],
+            |tx| {
+                tx.write(&crate::installed_runtime::test_package_lease(), || {
+                    fs::write(original.join("config/hooks.json"), "attempt").unwrap();
+                    fs::remove_file(&link).unwrap();
+                    std::os::unix::fs::symlink(&next, &link).unwrap();
+                    Err("activation failed".to_owned())
+                })
+            },
+        );
+        assert_eq!(result.unwrap_err(), "activation failed");
+        assert_eq!(
+            fs::read_to_string(original.join("config/hooks.json")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            fs::read_to_string(next.join("config/hooks.json")).unwrap(),
+            "another account"
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), next);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn non_regular_antigravity_config_does_not_stop_native_activation() {
+        let home = root();
+        let state = home.join("state");
+        let (hooks, _) = super::super::antigravity::paths(&home);
+        fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+        fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(&hooks).unwrap();
+        first(
+            &home,
+            &state,
+            AgentConfigDirectories::default(),
+            &home.join("membership"),
+            vec![],
+            |tx| {
+                tx.write(&crate::installed_runtime::test_package_lease(), || {
+                    for runtime in crate::AgentRuntime::PACKAGED {
+                        super::super::install_integration_package(
+                            &home,
+                            *runtime,
+                            Path::new("/test/namedrop"),
+                            &state,
+                        )?;
+                    }
+                    Ok(())
+                })
+            },
+        )
+        .unwrap();
+        for runtime in [crate::AgentRuntime::Codex, crate::AgentRuntime::ClaudeCode] {
+            assert!(
+                super::super::package_directory(&home, runtime)
+                    .join("SKILL.md")
+                    .exists()
+            );
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn antigravity_and_claude_concurrent_saves_preserve_only_their_own_group() {
+        for change_agy in [false, true] {
+            let home = root();
+            let state = home.join("state");
+            let (hooks, settings) = super::super::antigravity::paths(&home);
+            let claude = home.join(".claude/settings.json");
+            let journal = state.join("claude-permissions.json");
+            let package = super::super::package_directory(&home, crate::AgentRuntime::Antigravity);
+            for path in [&hooks, &settings, &claude, &journal] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "before").unwrap();
+            }
+            let result: Result<(), String> = first(
+                &home,
+                &state,
+                AgentConfigDirectories::default(),
+                &home.join("record"),
+                vec![],
+                |tx| {
+                    tx.write(&crate::installed_runtime::test_package_lease(), || {
+                        fs::create_dir_all(&package).unwrap();
+                        fs::write(package.join("ownership"), "attempt").unwrap();
+                        for path in [&hooks, &settings, &claude, &journal] {
+                            fs::write(path, "attempt").unwrap();
+                        }
+                        Ok(())
+                    })?;
+                    fs::write(if change_agy { &settings } else { &claude }, "concurrent").unwrap();
+                    Err("failed".to_owned())
+                },
+            );
+            assert_eq!(result.unwrap_err(), "failed");
+            assert_eq!(
+                fs::read_to_string(&hooks).unwrap(),
+                if change_agy { "attempt" } else { "before" }
+            );
+            assert_eq!(
+                fs::read_to_string(&journal).unwrap(),
+                if change_agy { "before" } else { "attempt" }
+            );
+            assert_eq!(package.exists(), change_agy);
+            fs::remove_dir_all(home).unwrap();
+        }
     }
 
     #[test]

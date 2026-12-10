@@ -20,12 +20,14 @@ WRITERS={
     'src/install/transaction.rs::write':TRANSACTION_CASES,
     'src/install.rs::remove_all':['tests/rex_installer.py --remove'],
     'src/install/antigravity.rs::install':['activate','event','hook'],
+    'src/install/antigravity.rs::write':['activate','event','hook','tests/rex_installer.py --remove'],
     'src/install/antigravity.rs::remove':['tests/rex_installer.py --remove'],
     'src/install/command.rs::remove_shell_command':['tests/rex_installer.py --remove'],
     'src/rex_ui/install.rs::apply':['tests/rex_installer.py install/remove'],
     'src/rex_ui/install.rs::install_packages':['tests/rex_installer.py install','activate handoff'],
     'src/rex_ui/install.rs::save':['tests/rex_installer.py install','activate handoff'],
     'src/install.rs::install_integration_package_with_config': ['activate','event','hook'],
+    'src/install.rs::install_package': ['activate','event','hook'],
     'src/install.rs::remove_subagent_hooks':['deactivate'],
     'src/install.rs::replace_if_changed':['activate','name','deactivate','event','hook'],
     'src/install.rs::replace_with_status':['activate','name','deactivate','event','hook'],
@@ -117,6 +119,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
     inactive=installed('inactive','standalone')
     def env(home,selected,pane='p1'):
         home.mkdir(exist_ok=True)
+        (home/'.gemini/antigravity-cli').mkdir(parents=True,exist_ok=True)
         return {'HOME':str(home),'PATH':'/usr/bin:/bin','SHELL':'/bin/bash','ROOT':str(root),'CHECKOUT':str(root/'repo'),'SHELLPID':str(os.getpid()),'SOCK':address,'PYTHONDONTWRITEBYTECODE':'1','HERDR_BIN_PATH':str(repo/'tests/differential/herdr'),'HERDR_SOCKET_PATH':address,'HERDR_WORKSPACE_ID':'w1','HERDR_PANE_ID':pane,'HERDR_PLUGIN_STATE_DIR':str(selected)}
     def run(home,selected,args,extra=None,launcher=None):
         e=env(home,selected,'p3' if args[0]=='name' else 'p1');e.update(extra or {})

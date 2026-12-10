@@ -185,12 +185,17 @@ pub fn package_directory(root: &Path, runtime: AgentRuntime) -> PathBuf {
         .fold(root.to_path_buf(), |path, component| path.join(component))
 }
 
+pub(crate) fn package_present(directory: &Path) -> bool {
+    verify_ownership(directory).is_ok() && directory.join(INSTRUCTIONS_FILE).is_file()
+}
+
 /// The shared user-level package directories, in the order the activation
 /// confirmation discloses them.
 fn user_package_directories(home_directory: &Path) -> Vec<(AgentRuntime, PathBuf)> {
     AgentRuntime::PACKAGED
         .iter()
         .copied()
+        .filter(|runtime| HookAdapter::for_runtime(*runtime).available_on(home_directory))
         .map(|runtime| (runtime, package_directory(home_directory, runtime)))
         .collect()
 }
@@ -212,13 +217,20 @@ pub fn disclosed_user_package_targets(
     let codex_home = config.codex(home_directory);
     let claude_settings = claude_permissions::settings_path(&config.claude(home_directory))
         .unwrap_or_else(|_| home_directory.join(".claude/settings.json"));
+    let antigravity = if HookAdapter::Antigravity.available_on(home_directory) {
+        format!(
+            ", Antigravity hooks and permissions under {}",
+            home_directory.join(".gemini").display()
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{packages}, Claude collaboration permissions: {}, Codex collaboration permissions: {}, Codex deferred-command writable root in {}, shell command: {}, PATH entries in zsh/bash startup files, Antigravity hooks and permissions under {}",
+        "{packages}, Claude collaboration permissions: {}, Codex collaboration permissions: {}, Codex deferred-command writable root in {}, shell command: {}, PATH entries in zsh/bash startup files{antigravity}",
         claude_settings.display(),
         codex_home.join("rules/namedrop.rules").display(),
         codex_home.join("config.toml").display(),
-        home_directory.join(".local/bin/namedrop").display(),
-        home_directory.join(".gemini").display()
+        home_directory.join(".local/bin/namedrop").display()
     )
 }
 
@@ -247,11 +259,13 @@ pub(crate) fn package_targets(
         targets.push(("Claude Code permissions", settings));
     }
     targets.push(("Codex rules, sandbox root and plugin", config.codex(home)));
-    targets.push(("Antigravity hooks", home.join(".gemini/config/hooks.json")));
-    targets.push((
-        "Antigravity permissions",
-        home.join(".gemini/antigravity-cli/settings.json"),
-    ));
+    if HookAdapter::Antigravity.available_on(home) {
+        targets.push(("Antigravity hooks", home.join(".gemini/config/hooks.json")));
+        targets.push((
+            "Antigravity permissions",
+            home.join(".gemini/antigravity-cli/settings.json"),
+        ));
+    }
     targets.push((
         "Install records",
         crate::locator::install_record(home)
@@ -512,6 +526,32 @@ pub(crate) fn install_integration_package_with_config(
     state_directory: &Path,
     config: AgentConfigDirectories<'_>,
 ) -> Result<PathBuf, String> {
+    if runtime == AgentRuntime::Antigravity {
+        let directory = package_directory(root, runtime);
+        if !antigravity::installed(root) {
+            return Ok(directory);
+        }
+        return match install_package(lease, root, runtime, executable, state_directory, config) {
+            Ok(path) => Ok(path),
+            Err(error) => {
+                eprintln!(
+                    "Namedrop skipped Antigravity integration: {error}; activate Namedrop again, then check Doctor."
+                );
+                Ok(directory)
+            }
+        };
+    }
+    install_package(lease, root, runtime, executable, state_directory, config)
+}
+
+fn install_package(
+    lease: &PackageLease,
+    root: &Path,
+    runtime: AgentRuntime,
+    executable: &Path,
+    state_directory: &Path,
+    config: AgentConfigDirectories<'_>,
+) -> Result<PathBuf, String> {
     lease.require_write()?;
     let PreparedPackage {
         directory,
@@ -639,7 +679,7 @@ fn prepare_integration_package(
         (HOOKS_FILE, hooks, None),
     ];
     files.extend(scripts);
-    adapter.metadata(&mut files, executable)?;
+    adapter.metadata(&mut files, executable, state_directory)?;
     let revision = package_revision(
         &files
             .iter()
@@ -659,7 +699,8 @@ fn prepare_integration_package(
     } else {
         None
     };
-    let antigravity_config = adapter.configuration(root, &directory, executable)?;
+    let antigravity_config =
+        adapter.configuration(root, &directory, executable, state_directory)?;
     Ok(PreparedPackage {
         directory,
         files,
@@ -681,6 +722,9 @@ pub(crate) fn inspect_integration_package(
         codex_sandbox::check_worktree(state, worktree)?;
     }
     let home = home.ok_or("no absolute user home directory is available")?;
+    if runtime == AgentRuntime::Antigravity && !antigravity::installed(home) {
+        return Ok(());
+    }
     let executable = PathBuf::from(crate::collaboration_executable()?);
     let prepared = prepare_integration_package(home, runtime, &executable, state, config)?;
     for (name, contents, mode) in prepared.files {
@@ -696,6 +740,7 @@ pub(crate) fn inspect_integration_package(
         home,
         &prepared.directory,
         &executable,
+        state,
     )?;
     if runtime == AgentRuntime::ClaudeCode {
         claude_permissions::inspect(home, &config.claude(home), &executable, state)?;
@@ -1027,6 +1072,11 @@ impl IntegrationPackageInstallation {
     ) -> Value {
         let mut report = serde_json::Map::new();
         for (runtime, outcome) in &self.outcomes {
+            if !HookAdapter::for_runtime(*runtime)
+                .reports_package(outcome.as_ref().ok().map(PathBuf::as_path))
+            {
+                continue;
+            }
             let permissions = if *runtime == AgentRuntime::ClaudeCode {
                 let inspection = home_directory
                     .ok_or_else(|| "no user home directory is available".to_owned())
@@ -1327,11 +1377,16 @@ pub(crate) fn remove_all(
     config: AgentConfigDirectories<'_>,
 ) -> Result<(), String> {
     lease.require_write()?;
-    antigravity::remove(
+    let antigravity_removal = antigravity::remove(
         lease,
         home,
         &package_directory(home, AgentRuntime::Antigravity),
-    )?;
+    );
+    if let Err(error) = &antigravity_removal {
+        eprintln!(
+            "Namedrop skipped Antigravity removal: {error}; check Doctor before retrying removal."
+        );
+    }
     remove_claude_permissions(lease, Some(home), state)?;
     codex_sandbox::remove(lease, state)?;
     let codex = config.codex(home);
@@ -1361,31 +1416,48 @@ pub(crate) fn remove_all(
         }
     }
     for agent in AgentRuntime::PACKAGED.iter().copied() {
-        let directory = package_directory(home, agent);
-        if directory.exists() {
-            if fs::read_dir(&directory)
-                .map_err(|e| e.to_string())?
-                .next()
-                .is_some()
-            {
-                verified_package_directory(home, agent)?;
-                for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    if entry.file_name() == OWNERSHIP_MARKER_FILE {
-                        continue;
+        if agent == AgentRuntime::Antigravity && antigravity_removal.is_err() {
+            continue;
+        }
+        let result: Result<(), String> = (|| {
+            let directory = if agent == AgentRuntime::Antigravity {
+                antigravity::resolved(&package_directory(home, agent))?
+            } else {
+                package_directory(home, agent)
+            };
+            if directory.exists() {
+                if fs::read_dir(&directory)
+                    .map_err(|e| e.to_string())?
+                    .next()
+                    .is_some()
+                {
+                    verified_package_directory(home, agent)?;
+                    for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+                        let entry = entry.map_err(|e| e.to_string())?;
+                        if entry.file_name() == OWNERSHIP_MARKER_FILE {
+                            continue;
+                        }
+                        let kind = entry.file_type().map_err(|e| e.to_string())?;
+                        if kind.is_dir() {
+                            fs::remove_dir_all(entry.path())
+                        } else {
+                            fs::remove_file(entry.path())
+                        }
+                        .map_err(|e| e.to_string())?;
                     }
-                    let kind = entry.file_type().map_err(|e| e.to_string())?;
-                    if kind.is_dir() {
-                        fs::remove_dir_all(entry.path())
-                    } else {
-                        fs::remove_file(entry.path())
-                    }
-                    .map_err(|e| e.to_string())?;
+                    fs::remove_file(directory.join(OWNERSHIP_MARKER_FILE))
+                        .map_err(|e| e.to_string())?;
                 }
-                fs::remove_file(directory.join(OWNERSHIP_MARKER_FILE))
-                    .map_err(|e| e.to_string())?;
+                fs::remove_dir(directory).map_err(|e| e.to_string())?;
             }
-            fs::remove_dir(directory).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if agent == AgentRuntime::Antigravity {
+            if let Err(error) = result {
+                eprintln!("Namedrop skipped Antigravity package removal: {error}");
+            }
+        } else {
+            result?;
         }
     }
     command::remove_shell_command(lease, home, state)?;
@@ -1743,6 +1815,9 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
     let components = package_components(runtime);
     for component in components {
         path.push(component);
+        if runtime == AgentRuntime::Antigravity {
+            path = antigravity::resolved(&path)?;
+        }
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_symlink() => {
                 return Err(conflict(&path, "is a symbolic link"));
@@ -1755,7 +1830,11 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
             Err(error) => return Err(conflict(&path, &format!("cannot be inspected: {error}"))),
         }
     }
-    let directory = package_directory(root, runtime);
+    let directory = if runtime == AgentRuntime::Antigravity {
+        antigravity::resolved(&package_directory(root, runtime))?
+    } else {
+        package_directory(root, runtime)
+    };
     if fs::symlink_metadata(&directory).is_ok() {
         verify_ownership(&directory)?;
     }
@@ -1930,7 +2009,10 @@ mod permission_tests {
             install_integration_package(&home, AgentRuntime::Antigravity, executable, &root)
                 .unwrap();
         let installed_hooks = fs::read_to_string(agy.join("hooks.json")).unwrap();
-        assert!(installed_hooks.contains(herdr));
+        assert_eq!(
+            serde_json::from_str::<Value>(&installed_hooks).unwrap()["herdr"],
+            serde_json::from_str::<Value>(herdr).unwrap()
+        );
         let hooks: Value = serde_json::from_str(&installed_hooks).unwrap();
         assert_eq!(
             hooks["namedrop"]
@@ -1964,9 +2046,18 @@ mod permission_tests {
         );
         assert_eq!(
             installed["permissions"]["allow"],
-            json!(["command(/other)", "command(/test/namedrop)"])
+            Value::Array(
+                std::iter::once(json!("command(/other)"))
+                    .chain(
+                        antigravity::rules(executable, &root)
+                            .unwrap()
+                            .into_iter()
+                            .map(Value::String)
+                    )
+                    .collect()
+            )
         );
-        antigravity::inspect(&home, &package, executable).unwrap();
+        antigravity::inspect(&home, &package, executable, &root).unwrap();
         let version = fs::read(package.join("version.json")).unwrap();
         let hook_modified = fs::metadata(agy.join("hooks.json"))
             .unwrap()
@@ -1998,7 +2089,7 @@ mod permission_tests {
             inspect_installed_file(&package.join(name), contents, *mode).unwrap();
         }
         fs::write(agy.join("hooks.json"), format!(r#"{{"herdr":{herdr}}}"#)).unwrap();
-        assert!(antigravity::inspect(&home, &package, executable).is_err());
+        assert!(antigravity::inspect(&home, &package, executable, &root).is_err());
         install_integration_package(
             &home,
             AgentRuntime::Antigravity,
@@ -2010,7 +2101,16 @@ mod permission_tests {
         let installed: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
         assert_eq!(
             installed["permissions"]["allow"],
-            json!(["command(/other)", "command(/new/namedrop)"])
+            Value::Array(
+                std::iter::once(json!("command(/other)"))
+                    .chain(
+                        antigravity::rules(Path::new("/new/namedrop"), &root)
+                            .unwrap()
+                            .into_iter()
+                            .map(Value::String)
+                    )
+                    .collect()
+            )
         );
         remove_all(
             &crate::installed_runtime::test_package_lease(),
@@ -2020,10 +2120,10 @@ mod permission_tests {
         )
         .unwrap();
         assert!(!package.exists());
-        assert!(
-            fs::read_to_string(agy.join("hooks.json"))
-                .unwrap()
-                .contains(herdr)
+        assert_eq!(
+            serde_json::from_str::<Value>(&fs::read_to_string(agy.join("hooks.json")).unwrap())
+                .unwrap()["herdr"],
+            serde_json::from_str::<Value>(herdr).unwrap()
         );
         let restored: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
         assert_eq!(restored, original);
