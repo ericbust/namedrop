@@ -7,7 +7,14 @@
 //! starts inherits either.
 #![allow(dead_code)]
 
-use std::{ffi::OsStr, fs, path::PathBuf, process::Command, sync::OnceLock};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::Command,
+    sync::OnceLock,
+};
 
 /// The names a Rex block gives its programs to say which block they run in.
 const HOST_CLAIMS: [&str; 9] = [
@@ -62,7 +69,35 @@ pub fn isolated(command: &mut Command) -> &mut Command {
     for name in HOST_CLAIMS.into_iter().chain(CONFIG_ROOTS) {
         command.env_remove(name);
     }
-    command.env("HOME", scratch_home())
+    command.env("PATH", test_path()).env("HOME", scratch_home())
+}
+
+fn test_path() -> &'static OsStr {
+    static PATH: OnceLock<OsString> = OnceLock::new();
+    PATH.get_or_init(|| {
+        let tools = scratch_home().parent().unwrap().join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        if let Some(python) = std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|path| path.join("python3"))
+                .find(|path| {
+                    fs::metadata(path)
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                })
+        }) {
+            std::os::unix::fs::symlink(python.canonicalize().unwrap(), tools.join("python3"))
+                .unwrap();
+        }
+        std::env::join_paths([
+            tools,
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/usr/sbin"),
+            PathBuf::from("/sbin"),
+        ])
+        .unwrap()
+    })
+    .as_os_str()
 }
 
 /// `door/<pid>/<test>` under Cargo's directory for test files. Each test runs

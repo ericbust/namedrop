@@ -153,6 +153,7 @@ fn every_door_removes_the_rex_claim_and_the_config_roots_and_replaces_home() {
         .map(|name| (name.to_owned(), true)),
     );
     isolation.insert("HOME".to_owned(), false);
+    isolation.insert("PATH".to_owned(), false);
     assert_eq!(removed(&binary::namedrop()), isolation);
     assert_eq!(removed(&binary::command("/bin/sh")), isolation);
     let mut built = Command::new("true");

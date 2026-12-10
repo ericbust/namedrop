@@ -1421,7 +1421,7 @@ pub(crate) fn remove_all(
         }
         let result: Result<(), String> = (|| {
             let directory = if agent == AgentRuntime::Antigravity {
-                antigravity::resolved(&package_directory(home, agent))?
+                antigravity::resolved(home, &package_directory(home, agent))?
             } else {
                 package_directory(home, agent)
             };
@@ -1816,7 +1816,7 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
     for component in components {
         path.push(component);
         if runtime == AgentRuntime::Antigravity {
-            path = antigravity::resolved(&path)?;
+            path = antigravity::resolved(root, &path)?;
         }
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_symlink() => {
@@ -1831,7 +1831,7 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
         }
     }
     let directory = if runtime == AgentRuntime::Antigravity {
-        antigravity::resolved(&package_directory(root, runtime))?
+        antigravity::resolved(root, &package_directory(root, runtime))?
     } else {
         package_directory(root, runtime)
     };
@@ -2009,10 +2009,8 @@ mod permission_tests {
             install_integration_package(&home, AgentRuntime::Antigravity, executable, &root)
                 .unwrap();
         let installed_hooks = fs::read_to_string(agy.join("hooks.json")).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&installed_hooks).unwrap()["herdr"],
-            serde_json::from_str::<Value>(herdr).unwrap()
-        );
+        let herdr_pretty = "\"herdr\": {\n    \"enabled\": true,\n    \"SessionStart\": [\n      {\n        \"type\": \"command\",\n        \"command\": \"herdr-hook\"\n      }\n    ]\n  }";
+        assert!(installed_hooks.contains(herdr_pretty), "{installed_hooks}");
         let hooks: Value = serde_json::from_str(&installed_hooks).unwrap();
         assert_eq!(
             hooks["namedrop"]
@@ -2121,9 +2119,8 @@ mod permission_tests {
         .unwrap();
         assert!(!package.exists());
         assert_eq!(
-            serde_json::from_str::<Value>(&fs::read_to_string(agy.join("hooks.json")).unwrap())
-                .unwrap()["herdr"],
-            serde_json::from_str::<Value>(herdr).unwrap()
+            fs::read_to_string(agy.join("hooks.json")).unwrap(),
+            format!("{{\n  {herdr_pretty}\n}}\n")
         );
         let restored: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
         assert_eq!(restored, original);

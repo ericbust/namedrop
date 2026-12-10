@@ -163,7 +163,7 @@ impl Transaction {
                 }
                 for path in self.antigravity_targets.clone() {
                     self.targets.retain(|target| target != &path);
-                    if let Ok(resolved) = super::antigravity::resolved(&path) {
+                    if let Ok(resolved) = super::antigravity::resolved(&self.home, &path) {
                         self.targets.push(resolved.clone());
                         self.antigravity_targets.push(resolved);
                     }
@@ -331,11 +331,12 @@ mod tests {
     fn antigravity_rollback_never_follows_a_retargeted_dotfile_link() {
         let root = root();
         let home = root.join("home");
-        let original = root.join("original");
-        let next = root.join("next");
+        let original = home.join("original");
+        let next = home.join("next");
         fs::create_dir_all(&home).unwrap();
         for (directory, value) in [(&original, "original"), (&next, "another account")] {
             fs::create_dir_all(directory.join("config")).unwrap();
+            fs::create_dir_all(directory.join("antigravity-cli")).unwrap();
             fs::write(directory.join("config/hooks.json"), value).unwrap();
         }
         let link = home.join(".gemini");
