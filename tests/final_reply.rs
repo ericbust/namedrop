@@ -7562,8 +7562,15 @@ fn antigravity_repeated_turn_does_not_send_or_allocate_a_request_id() {
     let route = |payload: &Value| {
         let input = adapter.normalize(&payload.to_string()).unwrap();
         let input = adapter.deduplicate_prompt(&space.directory.state, Some("socket-a"), &input);
-        adapter.record_turn(&space.directory.state, Some("socket-a"), &input);
-        let output = execute_user_prompt_submit_hook(&input, &space.runtime("pane-lead"));
+        let output = adapter
+            .execute_hook(
+                &space.directory.state,
+                "socket-a",
+                &input,
+                |input| execute_user_prompt_submit_hook(input, &space.runtime("pane-lead")),
+                |_| None,
+            )
+            .value;
         dispatch::wake(&space.runtime("pane-lead"));
         output
     };
@@ -7582,6 +7589,10 @@ fn antigravity_repeated_turn_does_not_send_or_allocate_a_request_id() {
     assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
     assert_eq!(requests(), before);
     assert_eq!(space.ids.0.load(Ordering::Relaxed), ids_before);
+    payload["lastUserInput"] = json!("@reviewer Reply with a different word.");
+    assert!(route(&payload).is_some());
+    assert!(requests() > before);
+    assert!(space.ids.0.load(Ordering::Relaxed) > ids_before);
     payload["initialNumSteps"] = json!(2);
     assert!(route(&payload).is_some());
     assert!(requests() > before);

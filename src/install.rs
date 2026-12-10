@@ -39,6 +39,7 @@ const REVISION_SLOT: &str = "<namedrop-package-revision>";
 const HOOK_SCRIPT_FILE: &str = "scripts/user-prompt-submit";
 const STOP_SCRIPT_FILE: &str = "scripts/stop";
 const SESSION_START_SCRIPT_FILE: &str = "scripts/session-start";
+const PRE_TOOL_SCRIPT_FILE: &str = "scripts/pre-tool-use";
 const SUBAGENT_SCRIPT_FILE: &str = "scripts/subagent";
 const SUBAGENT_OWNERSHIP_FILE: &str = ".namedrop-subagent-hook.json";
 
@@ -48,6 +49,7 @@ enum HookScript {
     Session,
     Subagent,
     Stop,
+    PreTool,
 }
 impl HookScript {
     fn file(self) -> &'static str {
@@ -56,6 +58,7 @@ impl HookScript {
             Self::Session => SESSION_START_SCRIPT_FILE,
             Self::Subagent => SUBAGENT_SCRIPT_FILE,
             Self::Stop => STOP_SCRIPT_FILE,
+            Self::PreTool => PRE_TOOL_SCRIPT_FILE,
         }
     }
     fn render(
@@ -679,7 +682,7 @@ fn prepare_integration_package(
         (HOOKS_FILE, hooks, None),
     ];
     files.extend(scripts);
-    adapter.metadata(&mut files, executable, state_directory)?;
+    adapter.metadata(&mut files);
     let revision = package_revision(
         &files
             .iter()
@@ -840,7 +843,10 @@ fn collaboration_permission_operations() -> impl Iterator<Item = Vec<String>> {
 }
 
 /// Complete argv prefixes are the shared data shape for host permission rules.
-fn collaboration_permission_patterns(executable: &Path, state: &Path) -> Vec<Vec<String>> {
+pub(crate) fn collaboration_permission_patterns(
+    executable: &Path,
+    state: &Path,
+) -> Vec<Vec<String>> {
     collaboration_permission_operations()
         .map(|argv| {
             let mut pattern = vec![
@@ -1991,6 +1997,63 @@ mod permission_tests {
     use crate::StateNamespace;
 
     #[test]
+    fn antigravity_gate_accepts_skill_prefix_registration_and_rendered_bound_lines() {
+        let exe = Path::new("/Users/A B/name'drop");
+        let state = Path::new("/state path");
+        let check = |command: &str| {
+            let input = json!({"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":command}}});
+            assert_eq!(
+                crate::antigravity_gate::decision(
+                    input.to_string().as_bytes(),
+                    exe.to_str().unwrap(),
+                    state.to_str().unwrap()
+                ),
+                r#"{"decision":"allow"}"#,
+                "{command}"
+            );
+        };
+        let instructions = installed_instructions(
+            integration_package(AgentRuntime::Antigravity).instructions,
+            AgentRuntime::Antigravity,
+            exe,
+            state,
+            MuxKind::Herdr,
+            Default::default(),
+        )
+        .unwrap();
+        let prefix = instructions
+            .split("Use this exact installed command prefix")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .nth(3)
+            .unwrap();
+        check(&format!("{prefix} send --input-json '{{}}'"));
+        for endpoint in ["/tmp/herdr.sock", "rex:/tmp/rex.sock", "hc:/tmp/hc.sock"] {
+            check(
+                &crate::integration::registration_command(
+                    state,
+                    endpoint,
+                    "space",
+                    "pane",
+                    exe,
+                    AgentRuntime::Antigravity,
+                    "nonce",
+                )
+                .unwrap(),
+            );
+        }
+        for environment in [
+            json!({"HERDR_PLUGIN_STATE_DIR":state,"HERDR_SOCKET_PATH":"/tmp/s","HERDR_WORKSPACE_ID":"w","HERDR_PANE_ID":"p"}),
+            json!({"NAMEDROP_STATE_DIR":state,"NAMEDROP_ENDPOINT":"rex:/tmp/s","NAMEDROP_SPACE_ID":"w","NAMEDROP_PANE_ID":"p"}),
+        ] {
+            let control = json!({"tool":{"executable":exe,"environment":environment,"input_flag":"--input-json","operations":[{"token":"send","argv":["send"],"input":{"body":"; | > $( ) ` ' \""}}]}});
+            let line = crate::integration::rendered_line(&control, "send").unwrap();
+            check(line.strip_prefix("send: ").unwrap());
+        }
+    }
+
+    #[test]
     fn antigravity_package_merges_preserves_inspects_refreshes_and_removes() {
         let root =
             std::env::temp_dir().join(format!("namedrop-agy-package-{}", std::process::id()));
@@ -2019,9 +2082,20 @@ mod permission_tests {
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["PreInvocation", "SessionStart", "Stop", "enabled"]
+            [
+                "PreInvocation",
+                "PreToolUse",
+                "SessionStart",
+                "Stop",
+                "enabled"
+            ]
         );
-        assert!(hooks["namedrop"].get("PreToolUse").is_none());
+        assert_eq!(hooks["namedrop"]["PreToolUse"][0]["matcher"], "run_command");
+        assert_eq!(
+            hooks["namedrop"]["PreToolUse"][0]["hooks"][0]["timeout"],
+            10
+        );
+        assert!(package.join(PRE_TOOL_SCRIPT_FILE).is_file());
         assert!(!package.join(SUBAGENT_SCRIPT_FILE).exists());
         assert!(!package.join(SUBAGENT_OWNERSHIP_FILE).exists());
         let instructions = fs::read_to_string(package.join(INSTRUCTIONS_FILE)).unwrap();
@@ -2042,19 +2116,7 @@ mod permission_tests {
             installed["permissions"]["deny"],
             original["permissions"]["deny"]
         );
-        assert_eq!(
-            installed["permissions"]["allow"],
-            Value::Array(
-                std::iter::once(json!("command(/other)"))
-                    .chain(
-                        antigravity::rules(executable, &root)
-                            .unwrap()
-                            .into_iter()
-                            .map(Value::String)
-                    )
-                    .collect()
-            )
-        );
+        assert_eq!(installed, original);
         antigravity::inspect(&home, &package, executable, &root).unwrap();
         let version = fs::read(package.join("version.json")).unwrap();
         let hook_modified = fs::metadata(agy.join("hooks.json"))
@@ -2086,6 +2148,13 @@ mod permission_tests {
         for (name, contents, mode) in &prepared.files {
             inspect_installed_file(&package.join(name), contents, *mode).unwrap();
         }
+        let mut missing_gate = hooks.clone();
+        missing_gate["namedrop"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PreToolUse");
+        fs::write(agy.join("hooks.json"), missing_gate.to_string()).unwrap();
+        assert!(antigravity::inspect(&home, &package, executable, &root).is_err());
         fs::write(agy.join("hooks.json"), format!(r#"{{"herdr":{herdr}}}"#)).unwrap();
         assert!(antigravity::inspect(&home, &package, executable, &root).is_err());
         install_integration_package(
@@ -2097,19 +2166,7 @@ mod permission_tests {
         .unwrap();
         assert_ne!(fs::read(package.join("version.json")).unwrap(), version);
         let installed: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
-        assert_eq!(
-            installed["permissions"]["allow"],
-            Value::Array(
-                std::iter::once(json!("command(/other)"))
-                    .chain(
-                        antigravity::rules(Path::new("/new/namedrop"), &root)
-                            .unwrap()
-                            .into_iter()
-                            .map(Value::String)
-                    )
-                    .collect()
-            )
-        );
+        assert_eq!(installed, original);
         remove_all(
             &crate::installed_runtime::test_package_lease(),
             &home,

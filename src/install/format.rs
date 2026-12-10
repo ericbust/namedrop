@@ -15,7 +15,12 @@ impl HookAdapter {
     pub(super) fn scripts(self) -> &'static [HookScript] {
         match self {
             Self::Native => &HOOK_SCRIPTS,
-            Self::Antigravity => &[HookScript::Prompt, HookScript::Session, HookScript::Stop],
+            Self::Antigravity => &[
+                HookScript::Prompt,
+                HookScript::Session,
+                HookScript::Stop,
+                HookScript::PreTool,
+            ],
         }
     }
 
@@ -34,6 +39,7 @@ impl HookAdapter {
                 HookScript::Session => session_start_script(runtime, executable, state, hosts.hc),
                 HookScript::Subagent => subagent_script(runtime, executable, state),
                 HookScript::Stop => stop_script(executable, state),
+                HookScript::PreTool => Err("tool gate requires Antigravity".to_owned()),
             },
         }
     }
@@ -45,22 +51,9 @@ impl HookAdapter {
         }
     }
 
-    pub(super) fn metadata(
-        self,
-        files: &mut Files,
-        executable: &Path,
-        state: &Path,
-    ) -> Result<(), String> {
+    pub(super) fn metadata(self, files: &mut Files) {
         match self {
             Self::Antigravity => {
-                files.push((
-                    "permissions.json",
-                    format!(
-                        "{}\n",
-                        json!({"allow":antigravity::rules(executable, state)?})
-                    ),
-                    None,
-                ));
                 files.push((
                     "version.json",
                     format!("{}\n", json!({"version":REVISION_SLOT})),
@@ -89,7 +82,6 @@ impl HookAdapter {
                 ));
             }
         }
-        Ok(())
     }
 
     pub(super) fn configuration(

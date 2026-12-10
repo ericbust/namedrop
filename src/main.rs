@@ -42,6 +42,26 @@ use std::{os::unix::fs::PermissionsExt, time::SystemTime};
 type Runtime<'a> = LifecycleRuntime<'a, Arc<dyn Mux>, SystemClock, ProcessIds>;
 
 fn main() -> ExitCode {
+    let gate_args: Vec<_> = env::args_os().skip(1).collect();
+    if gate_args
+        .first()
+        .is_some_and(|arg| arg == "--antigravity-pre-tool-use")
+    {
+        let mut input = Vec::new();
+        let decision = match gate_args.as_slice() {
+            [_, executable, state] if io::stdin().read_to_end(&mut input).is_ok() => {
+                match (executable.to_str(), state.to_str()) {
+                    (Some(executable), Some(state)) => {
+                        namedrop::antigravity_gate::decision(&input, executable, state)
+                    }
+                    _ => r#"{"decision":"ask"}"#,
+                }
+            }
+            _ => r#"{"decision":"ask"}"#,
+        };
+        println!("{decision}");
+        return ExitCode::SUCCESS;
+    }
     let attempt = env::var_os(namedrop::RUNTIME_REEXEC_ATTEMPT);
     if attempt.is_some() {
         // SAFETY: no threads have started yet.
@@ -1854,11 +1874,6 @@ fn run_context_hook(
     };
     let home::HookHome { kind, location } = home::context_hook(state_directory, &input, inherited);
     let input = adapter.deduplicate_prompt(
-        state_directory,
-        endpoint_of(location.clone()).as_deref(),
-        &input,
-    );
-    adapter.record_turn(
         state_directory,
         endpoint_of(location.clone()).as_deref(),
         &input,

@@ -22,6 +22,7 @@ WRITERS={
     'src/install/antigravity.rs::install':['activate','event','hook'],
     'src/install/antigravity.rs::write':['activate','event','hook','tests/rex_installer.py --remove'],
     'src/install/antigravity.rs::remove':['tests/rex_installer.py --remove'],
+    'src/install/antigravity.rs::save_cleanup':['tests/rex_installer.py --remove'],
     'src/install/command.rs::remove_shell_command':['tests/rex_installer.py --remove'],
     'src/rex_ui/install.rs::apply':['tests/rex_installer.py install/remove'],
     'src/rex_ui/install.rs::install_packages':['tests/rex_installer.py install','activate handoff'],

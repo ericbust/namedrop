@@ -85,8 +85,7 @@ fn test_path() -> &'static OsStr {
                         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
                 })
         }) {
-            std::os::unix::fs::symlink(python.canonicalize().unwrap(), tools.join("python3"))
-                .unwrap();
+            tool_symlink(&python.canonicalize().unwrap(), &tools.join("python3"));
         }
         std::env::join_paths([
             tools,
@@ -98,6 +97,67 @@ fn test_path() -> &'static OsStr {
         .unwrap()
     })
     .as_os_str()
+}
+
+fn tool_symlink(source: &std::path::Path, target: &std::path::Path) {
+    match std::os::unix::fs::symlink(source, target) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => panic!("{}: {error}", target.display()),
+    }
+}
+
+#[test]
+fn existing_tool_symlink_survives_pid_reuse() {
+    let target = scratch_home().join("existing-python3");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    tool_symlink(std::path::Path::new("/usr/bin/python3"), &target);
+    tool_symlink(std::path::Path::new("/usr/bin/python3"), &target);
+    assert_eq!(
+        fs::read_link(&target).unwrap(),
+        std::path::Path::new("/usr/bin/python3")
+    );
+}
+
+pub fn command_with_outer_path(program: impl AsRef<OsStr>) -> Command {
+    let mut command = self::command(program);
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+}
+
+#[test]
+fn outer_path_is_available_only_when_requested() {
+    let command = command_with_outer_path("codex");
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(Some(path), std::env::var_os("PATH").as_deref());
+    let isolated = self::command("codex");
+    assert_ne!(
+        isolated
+            .get_envs()
+            .find(|(key, _)| *key == "PATH")
+            .unwrap()
+            .1,
+        Some(path)
+    );
+}
+
+pub fn toolchain_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
+    let mut command = command_with_outer_path(program);
+    for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        command.env(
+            variable,
+            std::env::var_os(variable).unwrap_or_else(|| home.join(directory).into()),
+        );
+    }
+    command
 }
 
 /// `door/<pid>/<test>` under Cargo's directory for test files. Each test runs

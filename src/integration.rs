@@ -1164,7 +1164,7 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                     .keys()
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
-                if home.join(".gemini/antigravity-cli").exists() {
+                if home.join(".gemini/config/skills/namedrop").exists() {
                     vec!["antigravity", "claude-code", "codex"]
                 } else {
                     vec!["claude-code", "codex"]

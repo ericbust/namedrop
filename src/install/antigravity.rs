@@ -155,63 +155,6 @@ fn permissions(
     Ok((permissions, allow))
 }
 
-fn allows(allow: &[Box<serde_json::value::RawValue>], rule: &str) -> bool {
-    allow
-        .iter()
-        .any(|value| serde_json::from_str::<String>(value.get()).is_ok_and(|s| s == rule))
-}
-
-fn shell_safe(word: &str) -> bool {
-    !word.is_empty()
-        && word
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
-}
-
-fn escape_regex(word: &str) -> String {
-    let mut escaped = String::new();
-    for ch in word.chars() {
-        if ch == '(' || ch == ')' {
-            escaped.push_str(if ch == '(' { r"\x28" } else { r"\x29" });
-            continue;
-        }
-        if "\\.^$|?*+[]{}".contains(ch) {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
-}
-
-pub(super) fn rules(executable: &Path, state: &Path) -> Result<Vec<String>, String> {
-    if executable.to_str().is_none() || state.to_str().is_none() {
-        return Err("Antigravity permission paths must be UTF-8".to_owned());
-    }
-    if !executable.is_absolute() || !state.is_absolute() {
-        return Err("Antigravity command permission requires absolute paths".to_owned());
-    }
-    super::collaboration_permission_patterns(executable, state)
-        .into_iter()
-        .map(|argv| {
-            let words = argv
-                .iter()
-                .map(|word| {
-                    if word.contains(['\n', '\r']) {
-                        return Err("Antigravity permission path contains a newline".to_owned());
-                    }
-                    let bare = escape_regex(word);
-                    let quoted = escape_regex(&super::shell_single_quote(word));
-                    Ok(if shell_safe(word) { format!("(?:{bare}|{quoted})") } else { quoted })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(format!(
-                r#"command(regex:^{}(?:[ \t]+(?:[A-Za-z0-9_@%+=:,./-]|'[^'\r\n]*'|"'")+)*$(?![\s\S]))"#,
-                words.join("[ \t]+")
-            ))
-        })
-        .collect()
-}
-
 pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
     let mut hooks = json!({"enabled": true});
     for (event, script) in [
@@ -223,12 +166,70 @@ pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
         let path = path.to_str().ok_or("Antigravity hook path is not UTF-8")?;
         hooks[event] = json!([{"type":"command", "command": super::shell_single_quote(path), "timeout": if event == "Stop" { 1 } else { 10 }}]);
     }
+    hooks["PreToolUse"] = json!([{"matcher":"run_command","hooks":[{
+        "type":"command", "command":super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?), "timeout":10
+    }]}]);
     Ok(hooks)
+}
+
+fn owned_rules(record: &Object) -> Vec<String> {
+    let mut owned: Vec<String> = record
+        .get("rules")
+        .and_then(|v| serde_json::from_str(v.get()).ok())
+        .unwrap_or_default();
+    if record.get("owned").is_some_and(|v| v.get() == "true")
+        && let Some(old) = record
+            .get("rule")
+            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+    {
+        owned.push(old);
+    }
+    owned
+}
+
+fn legacy_settings(home: &Path, record: &Object) -> Result<Option<Config>, String> {
+    let owned = owned_rules(record);
+    if owned.is_empty()
+        && !["created_settings", "created_permissions", "created_allow"]
+            .iter()
+            .any(|key| record.get(key).is_some_and(|v| v.get() == "true"))
+    {
+        return Ok(None);
+    }
+    let mut settings = Config::read(home, &paths(home).1)?;
+    let (mut permissions, mut allow) = permissions(&settings.value)?;
+    allow.retain(|v| {
+        !owned
+            .iter()
+            .any(|rule| serde_json::from_str::<String>(v.get()).ok().as_deref() == Some(rule))
+    });
+    let created = |key| record.get(key).is_some_and(|v| v.get() == "true");
+    if allow.is_empty() && (created("created_allow") || created("created_settings")) {
+        permissions.remove("allow");
+    } else if permissions.get("allow").is_some() || !allow.is_empty() {
+        permissions.set("allow", &allow)?;
+    }
+    if permissions.is_empty() && (created("created_permissions") || created("created_settings")) {
+        settings.value.remove("permissions");
+    } else if settings.value.get("permissions").is_some() || !permissions.is_empty() {
+        settings.value.set("permissions", &permissions)?;
+    }
+    Ok(Some(settings))
+}
+
+fn save_cleanup(config: &Config, created: bool, lease: &PackageLease) -> Result<(), String> {
+    config.unchanged()?;
+    if config.before.is_some() && config.value.is_empty() && created {
+        fs::remove_file(&config.path).map_err(|e| e.to_string())
+    } else {
+        config.write(lease)
+    }
 }
 
 pub(super) struct Prepared {
     hooks: Config,
-    settings: Config,
+    settings: Option<Config>,
+    created_settings: bool,
     pub record: String,
     pending_record: String,
 }
@@ -236,86 +237,35 @@ pub(super) struct Prepared {
 pub(super) fn prepare(
     home: &Path,
     directory: &Path,
-    executable: &Path,
-    state: &Path,
+    _executable: &Path,
+    _state: &Path,
 ) -> Result<Prepared, String> {
-    let (hooks_path, settings_path) = paths(home);
-    let mut hooks_config = Config::read(home, &hooks_path)?;
+    let mut hooks_config = Config::read(home, &paths(home).0)?;
     hooks_config.value.set("namedrop", &hooks(directory)?)?;
-    let mut settings = Config::read(home, &settings_path)?;
-    let (mut permissions, mut allow) = permissions(&settings.value)?;
-    let record = read_record(home, directory)?;
-    let previous: Vec<String> = record
-        .get("rules")
-        .and_then(|v| serde_json::from_str(v.get()).ok())
-        .unwrap_or_default();
-    let mut owned = Vec::new();
-    if record.get("owned").is_some_and(|v| v.get() == "true")
-        && let Some(old) = record
-            .get("rule")
-            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
-    {
-        allow.retain(|v| serde_json::from_str::<String>(v.get()).ok().as_deref() != Some(&old));
-    }
-    let rules = rules(executable, state)?;
-    allow.retain(|v| {
-        !previous.iter().any(|old| {
-            serde_json::from_str::<String>(v.get()).ok().as_deref() == Some(old)
-                && !rules.contains(old)
-        })
-    });
-    for rule in rules {
-        if !allows(&allow, &rule) {
-            allow.push(serde_json::value::to_raw_value(&rule).map_err(|e| e.to_string())?);
-            owned.push(rule);
-        } else if previous.contains(&rule) {
-            owned.push(rule);
-        }
-    }
-    let created_permissions = record
-        .get("created_permissions")
-        .is_some_and(|v| v.get() == "true")
-        || settings.value.get("permissions").is_none();
-    let created_allow = record
-        .get("created_allow")
-        .is_some_and(|v| v.get() == "true")
-        || permissions.get("allow").is_none();
-    permissions.set("allow", &allow)?;
-    settings.value.set("permissions", &permissions)?;
+    let mut record = read_record(home, directory)?;
+    let settings = legacy_settings(home, &record)?;
+    let created_settings = record
+        .get("created_settings")
+        .is_some_and(|v| v.get() == "true");
     let created_hooks = record
         .get("created_hooks")
         .is_some_and(|v| v.get() == "true")
         || hooks_config.before.is_none();
-    let created_settings = record
-        .get("created_settings")
-        .is_some_and(|v| v.get() == "true")
-        || settings.before.is_none();
-    let next = json!({"rules":owned, "created_hooks":created_hooks,"created_settings":created_settings,
-        "created_permissions":created_permissions, "created_allow":created_allow});
-    let mut pending = next.clone();
-    let mut pending_rules = previous;
-    for rule in owned {
-        if !pending_rules.contains(&rule) {
-            pending_rules.push(rule);
-        }
-    }
-    pending["rules"] = json!(pending_rules);
-    for key in ["rule", "owned"] {
-        if let Some(raw) = record.get(key) {
-            pending[key] = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
-        }
-    }
+    record.set("created_hooks", &created_hooks)?;
     Ok(Prepared {
         hooks: hooks_config,
         settings,
-        record: format!("{next}\n"),
-        pending_record: format!("{pending}\n"),
+        created_settings,
+        record: format!("{}\n", json!({"created_hooks":created_hooks})),
+        pending_record: format!("{}\n", record.pretty()?),
     })
 }
 impl Prepared {
     pub(super) fn install(self, lease: &PackageLease, directory: &Path) -> Result<(), String> {
         self.hooks.unchanged()?;
-        self.settings.unchanged()?;
+        if let Some(settings) = &self.settings {
+            settings.unchanged()?;
+        }
         replace_if_changed(
             lease,
             &directory.join(RECORD),
@@ -329,7 +279,9 @@ impl Prepared {
                 fs::write(path, text).unwrap();
             }
         });
-        self.settings.write(lease)?;
+        if let Some(settings) = &self.settings {
+            save_cleanup(settings, self.created_settings, lease)?;
+        }
         replace_if_changed(lease, &directory.join(RECORD), &self.record, Some(0o600))
     }
 }
@@ -337,10 +289,10 @@ impl Prepared {
 pub(super) fn inspect(
     home: &Path,
     directory: &Path,
-    executable: &Path,
-    state: &Path,
+    _executable: &Path,
+    _state: &Path,
 ) -> Result<(), String> {
-    let (hooks_path, settings_path) = paths(home);
+    let hooks_path = paths(home).0;
     let config = read(home, &hooks_path)?;
     let actual = config
         .get("namedrop")
@@ -349,16 +301,6 @@ pub(super) fn inspect(
         .map_err(|e| e.to_string())?;
     if actual.as_ref() != Some(&hooks(directory)?) {
         return Err(conflict(&hooks_path, "Namedrop hooks need activation"));
-    }
-    let (_, allow) = permissions(&read(home, &settings_path)?)?;
-    if !rules(executable, state)?
-        .iter()
-        .all(|rule| allows(&allow, rule))
-    {
-        return Err(conflict(
-            &settings_path,
-            "Namedrop command permission needs activation",
-        ));
     }
     Ok(())
 }
@@ -369,60 +311,24 @@ pub(super) fn remove(lease: &PackageLease, home: &Path, directory: &Path) -> Res
     }
     super::verify_ownership(directory)?;
     let record = read_record(home, directory)?;
-    let (hooks_path, settings_path) = paths(home);
-    let mut hooks = Config::read(home, &hooks_path)?;
-    let mut settings = Config::read(home, &settings_path)?;
+    let mut hooks = Config::read(home, &paths(home).0)?;
     hooks.value.remove("namedrop");
-    let (mut permissions, mut allow) = permissions(&settings.value)?;
-    let mut owned: Vec<String> = record
-        .get("rules")
-        .and_then(|v| serde_json::from_str(v.get()).ok())
-        .unwrap_or_default();
-    if record.get("owned").is_some_and(|v| v.get() == "true")
-        && let Some(old) = record
-            .get("rule")
-            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
-    {
-        owned.push(old);
-    }
-    allow.retain(|v| {
-        !owned
-            .iter()
-            .any(|rule| serde_json::from_str::<String>(v.get()).ok().as_deref() == Some(rule))
-    });
-    let created_settings = record
-        .get("created_settings")
-        .is_some_and(|v| v.get() == "true");
-    let created_allow = created_settings
-        || record
-            .get("created_allow")
-            .is_some_and(|v| v.get() == "true");
-    let created_permissions = created_settings
-        || record
-            .get("created_permissions")
-            .is_some_and(|v| v.get() == "true");
-    if allow.is_empty() && created_allow {
-        permissions.remove("allow");
-    } else if permissions.get("allow").is_some() || !allow.is_empty() {
-        permissions.set("allow", &allow)?;
-    }
-    if permissions.is_empty() && created_permissions {
-        settings.value.remove("permissions");
-    } else if settings.value.get("permissions").is_some() || !permissions.is_empty() {
-        settings.value.set("permissions", &permissions)?;
-    }
-    for (config, key) in [(&hooks, "created_hooks"), (&settings, "created_settings")] {
-        config.unchanged()?;
-        if config.before.is_none() {
-            continue;
-        }
-        if config.value.is_empty() && record.get(key).is_some_and(|v| v.get() == "true") {
-            if config.path.exists() {
-                fs::remove_file(&config.path).map_err(|e| e.to_string())?;
-            }
-        } else {
-            config.write(lease)?;
-        }
+    let settings = legacy_settings(home, &record)?;
+    save_cleanup(
+        &hooks,
+        record
+            .get("created_hooks")
+            .is_some_and(|v| v.get() == "true"),
+        lease,
+    )?;
+    if let Some(settings) = &settings {
+        save_cleanup(
+            settings,
+            record
+                .get("created_settings")
+                .is_some_and(|v| v.get() == "true"),
+            lease,
+        )?;
     }
     Ok(())
 }
@@ -432,10 +338,40 @@ pub(super) fn script(
     executable: &Path,
     state: &Path,
 ) -> Result<String, String> {
+    if matches!(script, super::HookScript::PreTool) {
+        let executable = super::shell_single_quote(
+            executable
+                .to_str()
+                .ok_or("hook executable path is not UTF-8")?,
+        );
+        let state =
+            super::shell_single_quote(state.to_str().ok_or("hook state path is not UTF-8")?);
+        return Ok(format!(
+            r#"#!/bin/sh
+output=$(
+  NAMEDROP_HOOK_RUNTIME=antigravity {executable} --antigravity-pre-tool-use {executable} {state} <&0 2>/dev/null &
+  child=$!
+  (/bin/sleep 5; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+  timer=$!
+  wait "$child"
+  status=$?
+  kill "$timer" 2>/dev/null
+  wait "$timer" 2>/dev/null
+  exit "$status"
+) || output=''
+case "$output" in
+  '{{"decision":"allow"}}'|'{{"decision":"ask"}}') printf '%s' "$output" ;;
+  *) printf '%s' '{{"decision":"ask"}}' ;;
+esac
+exit 0
+"#
+        ));
+    }
     let command = match script {
         super::HookScript::Prompt => "user-prompt-submit",
         super::HookScript::Session => "session-start",
         super::HookScript::Stop => "stop",
+        super::HookScript::PreTool => unreachable!(),
         super::HookScript::Subagent => return Err("Antigravity has no subagent hooks".to_owned()),
     };
     let executable = super::shell_single_quote(
@@ -476,6 +412,118 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
         root
+    }
+
+    #[test]
+    fn tool_gate_wrapper_falls_back_to_ask_on_every_failure() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let root = fixture("gate-wrapper");
+        let executable = root.join("fake namedrop");
+        let wrapper = root.join("gate");
+        fs::write(
+            &wrapper,
+            script(super::super::HookScript::PreTool, &executable, &root).unwrap(),
+        )
+        .unwrap();
+        for (body, expected) in [
+            ("printf '%s' '{\"decision\":\"allow\"}'", "allow"),
+            ("printf '%s' '{\"decision\":\"ask\"}'", "ask"),
+            ("printf '%s' '{\"decision\":\"allow\"}'; exit 1", "ask"),
+            ("exit 0", "ask"),
+            ("printf '%s' garbage", "ask"),
+            ("printf '%s' '{\"decision\":\"deny\"}'", "ask"),
+            (
+                "printf '%s' '{\"decision\":\"allow\",\"extra\":true}'",
+                "ask",
+            ),
+            (
+                "printf '%s' '{\"decision\":\"allow\"}{\"decision\":\"ask\"}'",
+                "ask",
+            ),
+            ("kill -KILL $$", "ask"),
+            ("exec sleep 30", "ask"),
+            (
+                "[ \"$NAMEDROP_HOOK_RUNTIME\" = antigravity ] && [ \"$1\" = --antigravity-pre-tool-use ] && IFS= read -r input && [ \"$input\" = gate-input ] && printf '%s' '{\"decision\":\"allow\"}'",
+                "allow",
+            ),
+        ] {
+            crate::executable::write_executable(&executable, format!("#!/bin/sh\n{body}\n"));
+            let start = std::time::Instant::now();
+            let mut child = Command::new("/bin/sh")
+                .arg(&wrapper)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"gate-input\n")
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{body}");
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                json!({"decision":expected}),
+                "{body}"
+            );
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(9),
+                "{body}"
+            );
+        }
+        fs::remove_file(&executable).unwrap();
+        let output = Command::new("/bin/sh").arg(&wrapper).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, br#"{"decision":"ask"}"#);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn upgrade_cleans_both_owned_rule_formats_without_touching_user_rules() {
+        for created in [false, true] {
+            let root = fixture(if created {
+                "migrate-created"
+            } else {
+                "migrate-existing"
+            });
+            let exe = Path::new("/test/namedrop");
+            let directory = super::super::install_integration_package(
+                &root,
+                crate::AgentRuntime::Antigravity,
+                exe,
+                &root,
+            )
+            .unwrap();
+            let settings = paths(&root).1;
+            fs::write(&settings, json!({"permissions":{"allow":["command(/old/namedrop)","command(regex:^old$)","command(/user)"]},"model":"keep"}).to_string()).unwrap();
+            fs::write(directory.join(RECORD), json!({"owned":true,"rule":"command(/old/namedrop)","rules":["command(regex:^old$)"],"created_settings":created,"created_hooks":true,"created_allow":created,"created_permissions":created}).to_string()).unwrap();
+            prepare(&root, &directory, exe, &root)
+                .unwrap()
+                .install(&crate::installed_runtime::test_package_lease(), &directory)
+                .unwrap();
+            let expected = json!({"permissions":{"allow":["command(/user)"]},"model":"keep"});
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&settings).unwrap()).unwrap(),
+                expected
+            );
+            assert!(owned_rules(&read_record(&root, &directory).unwrap()).is_empty());
+            remove(
+                &crate::installed_runtime::test_package_lease(),
+                &root,
+                &directory,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&settings).unwrap()).unwrap(),
+                expected
+            );
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -541,6 +589,7 @@ mod tests {
         )
         .unwrap();
         let (hooks, settings) = paths(&root);
+        fs::write(&settings, "{\"model\":\"keep\"}").unwrap();
         for path in [&hooks, &settings] {
             let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             let compact = value.to_string();
@@ -553,7 +602,8 @@ mod tests {
             assert_eq!(fs::read_to_string(path).unwrap(), compact);
             assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), time);
         }
-        for path in [&hooks, &settings] {
+        {
+            let path = &hooks;
             let prepared = prepare(&root, &directory, exe, &root).unwrap();
             fs::write(path, "{\"concurrent\":true}").unwrap();
             assert!(
@@ -579,10 +629,7 @@ mod tests {
         )
         .unwrap();
         let (hooks, settings) = paths(&root);
-        assert_eq!(
-            fs::metadata(&settings).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert!(!settings.exists());
         remove(
             &crate::installed_runtime::test_package_lease(),
             &root,
@@ -606,6 +653,17 @@ mod tests {
         )
         .unwrap();
         let (_, settings) = paths(&root);
+        let legacy_rules = vec!["command(/old/namedrop)", "command(regex:^old-owned-rule$)"];
+        fs::write(
+            &settings,
+            json!({"permissions":{"allow":legacy_rules}}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            directory.join(RECORD),
+            json!({"rules":legacy_rules, "created_settings":true,"created_hooks":true}).to_string(),
+        )
+        .unwrap();
         let mut saved: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
         saved["model"] = json!("concurrent save");
         let text = saved.to_string();
@@ -621,10 +679,9 @@ mod tests {
         let record = read_record(&root, &directory).unwrap();
         let owned: Vec<String> = serde_json::from_str(record.get("rules").unwrap().get()).unwrap();
         assert!(
-            rules(old, &root)
-                .unwrap()
+            legacy_rules
                 .iter()
-                .all(|rule| owned.contains(rule))
+                .all(|rule| owned.iter().any(|r| r == rule))
         );
         remove(
             &crate::installed_runtime::test_package_lease(),
@@ -710,11 +767,7 @@ mod tests {
 
     #[test]
     fn outside_home_config_links_refuse_the_entire_package_without_writes() {
-        for relative in [
-            ".gemini",
-            ".gemini/config/hooks.json",
-            ".gemini/antigravity-cli/settings.json",
-        ] {
+        for relative in [".gemini", ".gemini/config/hooks.json"] {
             let root = fixture(&relative.replace('/', "-"));
             let home = root.join("home");
             fs::create_dir_all(home.join(".gemini/config")).unwrap();
@@ -752,86 +805,6 @@ mod tests {
                 assert!(!outside.join("antigravity-cli/settings.json").exists());
             }
             fs::remove_dir_all(root).unwrap();
-        }
-    }
-
-    #[test]
-    fn scoped_rules_match_shipped_commands_without_authorizing_other_operations() {
-        for (exe, state) in [
-            ("/test/namedrop", "/state"),
-            ("/a path/(name)*'drop", "/state path/[mine]"),
-            ("/a path/name)drop", "/state/(mine"),
-            ("/bin/echo namedrop", "/state"),
-        ] {
-            let rules = rules(Path::new(exe), Path::new(state)).unwrap();
-            let prefixes =
-                super::super::collaboration_permission_patterns(Path::new(exe), Path::new(state));
-            assert_eq!(rules.len(), prefixes.len());
-            let commands: Vec<String> = prefixes
-                .iter()
-                .map(|argv| {
-                    argv.iter()
-                        .map(|s| super::super::shell_single_quote(s))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .collect();
-            let bare: Vec<String> = prefixes
-                .iter()
-                .filter(|argv| {
-                    argv.iter().all(|s| {
-                        s.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(&b))
-                    })
-                })
-                .map(|argv| argv.join(" "))
-                .collect();
-            let mut bad = vec![
-                format!("{exe} --plugin-state {state} deactivate"),
-                format!("{exe} --plugin-state {state} hook stop"),
-                format!("{exe} --plugin-state {state} send-other"),
-                format!("{exe}-other --plugin-state {state} send"),
-            ];
-            for command in &commands {
-                for tail in [
-                    "; x",
-                    " && x",
-                    " || x",
-                    " | x",
-                    " $(x)",
-                    " `x`",
-                    " > file",
-                    "\n",
-                    " arg\n x",
-                    " '$(x)' ; x",
-                ] {
-                    bad.push(format!("{command}{tail}"));
-                }
-            }
-            if exe.contains(' ') {
-                bad.extend(prefixes.iter().map(|argv| argv.join(" ")));
-            }
-            let valid: Vec<String> = commands
-                .iter()
-                .flat_map(|c| {
-                    [
-                        c.clone(),
-                        format!("{c} --input-json '{{\"body\":\"hello; $(x) | >\"}}'"),
-                        format!("{c} --input-json-file '/tmp/a path/input.json'"),
-                        format!("{c} --input-json '{{\"body\":\"it'\"'\"'s done\"}}'"),
-                    ]
-                })
-                .collect();
-            let input = json!({"rules":rules,"commands":valid,"bare":bare,"bad":bad});
-            let mut child = std::process::Command::new("python3").args(["-c", "import json,re,sys; x=json.load(sys.stdin); rs=[re.compile(r[len('command(regex:'):-1]) for r in x['rules']]; assert all(any(r.fullmatch(c) for r in rs) for c in x['commands']+x['bare']); assert not any(r.search(c) for r in rs for c in x['bad']), [c for c in x['bad'] if any(r.search(c) for r in rs)]; assert all(r.count('(')==r.count(')') for r in x['rules'])"]).stdin(std::process::Stdio::piped()).spawn().unwrap();
-            use std::io::Write;
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.to_string().as_bytes())
-                .unwrap();
-            assert!(child.wait().unwrap().success());
         }
     }
 
@@ -922,7 +895,7 @@ mod tests {
     fn permission_already_allowed_by_the_user_is_not_removed() {
         let root = fixture("user-rules");
         let exe = Path::new("/test/namedrop");
-        let rule = rules(exe, &root).unwrap().remove(0);
+        let rule = "command(regex:^previous-namedrop-rule$)";
         let (_, path) = paths(&root);
         let original =
             json!({"permissions":{"allow":[rule, "command(/test/namedrop)"]},"model":"keep"});
@@ -977,7 +950,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_owned_blanket_permission_is_replaced_by_operation_rules() {
+    fn legacy_owned_blanket_permission_is_removed() {
         let root = fixture("legacy-rule");
         let exe = Path::new("/test/namedrop");
         let directory = super::super::install_integration_package(
@@ -1007,7 +980,7 @@ mod tests {
         let allow = settings["permissions"]["allow"].as_array().unwrap();
         assert!(!allow.contains(&json!("command(/test/namedrop)")));
         assert!(allow.contains(&json!("command(other)")));
-        assert_eq!(allow.len(), rules(exe, &root).unwrap().len() + 1);
+        assert_eq!(allow.len(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

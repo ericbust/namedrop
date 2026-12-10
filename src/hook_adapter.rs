@@ -1,6 +1,7 @@
 use crate::final_reply::HostTurn;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Write},
@@ -109,7 +110,15 @@ impl HookAdapter {
             && value["hook_event_name"] == "UserPromptSubmit"
             && let Some(session) = value["session_id"].as_str()
             && let Ok(turn) = serde_json::from_value::<HostTurn>(value["host_turn"].clone())
-            && self.stopped_turn(state, socket, session) == Some(turn)
+            && let Ok(bytes) = fs::read(crate::turn_phase::record_path(
+                state,
+                socket,
+                session,
+                "antigravity",
+            ))
+            && let Ok(record) = serde_json::from_slice::<Value>(&bytes)
+            && serde_json::from_value::<HostTurn>(record.clone()).ok() == Some(turn)
+            && record["prompt_hash"] == prompt_hash(&value)
         {
             value["hook_event_name"] = json!("PreInvocation");
             value["host_turn"] = Value::Null;
@@ -191,7 +200,7 @@ impl HookAdapter {
         })
     }
 
-    pub fn record_turn(self, state: &Path, socket: Option<&str>, input: &str) {
+    pub fn record_turn(self, state: &Path, socket: Option<&str>, input: &str, routed: bool) {
         if self != Self::Antigravity {
             return;
         }
@@ -210,10 +219,11 @@ impl HookAdapter {
         };
         let path = crate::turn_phase::record_path(state, socket, session, "antigravity");
         if fs::create_dir_all(path.parent().expect("turn directory")).is_ok() {
-            crate::turn_phase::write(
-                &path,
-                &serde_json::to_string(&turn).expect("turn serializes"),
-            );
+            let mut record = serde_json::to_value(&turn).expect("turn serializes");
+            if routed {
+                record["prompt_hash"] = json!(prompt_hash(&input));
+            }
+            crate::turn_phase::write(&path, &record.to_string());
         }
         crate::turn_phase::record(
             state,
@@ -249,7 +259,12 @@ impl HookAdapter {
         }
         let session_start = serde_json::from_str::<Value>(input)
             .is_ok_and(|input| input["hook_event_name"] == "SessionStart");
-        let mut output = HookOutput::from(if session_start { None } else { execute(input) });
+        let value = if session_start { None } else { execute(input) };
+        let routed = value.as_ref().is_some_and(|value| {
+            value["decision"] == "block" && value["reason"] == crate::MESSAGE_SENT
+        });
+        self.record_turn(state, Some(socket), input, routed);
+        let mut output = HookOutput::from(value);
         if let Some((session_input, marker)) = self.session_input(state, socket, input)
             && let Some(policy) = session(&session_input)
             && let Some(policy) = policy["hookSpecificOutput"]["additionalContext"]
@@ -288,6 +303,12 @@ impl HookAdapter {
         input["hook_event_name"] = json!("SessionStart");
         Some((input.to_string(), marker))
     }
+}
+
+fn prompt_hash(input: &Value) -> String {
+    crate::lower_hex(&Sha256::digest(
+        input["prompt"].as_str().unwrap_or_default().as_bytes(),
+    ))
 }
 
 fn user_input_at(path: &str, initial_steps: u64) -> bool {
@@ -740,6 +761,69 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_interrupted_or_failed_routing_does_not_consume_the_prompt() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-agy-interrupted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = HookAdapter::Antigravity;
+        let input = adapter.normalize(&prompt()).unwrap();
+        let interrupted = std::panic::catch_unwind(|| {
+            adapter.execute_hook(
+                &root,
+                "socket",
+                &input,
+                |_| {
+                    assert_eq!(
+                        adapter.deduplicate_prompt(&root, Some("socket"), &input),
+                        input
+                    );
+                    panic!("interrupted before routing returned")
+                },
+                |_| None,
+            )
+        });
+        assert!(interrupted.is_err());
+        assert_eq!(
+            adapter.deduplicate_prompt(&root, Some("socket"), &input),
+            input
+        );
+        adapter.execute_hook(
+            &root,
+            "socket",
+            &input,
+            |_| Some(json!({"hookSpecificOutput":{"additionalContext":"routing failed"}})),
+            |_| None,
+        );
+        assert_eq!(
+            adapter.deduplicate_prompt(&root, Some("socket"), &input),
+            input
+        );
+        adapter.execute_hook(
+            &root,
+            "socket",
+            &input,
+            |_| Some(json!({"decision":"block","reason":crate::MESSAGE_SENT})),
+            |_| None,
+        );
+        assert_ne!(
+            adapter.deduplicate_prompt(&root, Some("socket"), &input),
+            input
+        );
+        let mut retyped: Value = serde_json::from_str(&input).unwrap();
+        retyped["prompt"] = json!("@reviewer a different request");
+        let retyped = retyped.to_string();
+        assert_eq!(
+            adapter.deduplicate_prompt(&root, Some("socket"), &retyped),
+            retyped
+        );
+        assert_eq!(
+            adapter.deduplicate_prompt(&root, Some("other-socket"), &input),
+            input
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn antigravity_stop_remembers_only_its_conversation_and_endpoint() {
         let root = std::env::temp_dir().join(format!("namedrop-agy-turn-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -747,7 +831,7 @@ mod tests {
         let input = adapter.normalize(&prompt()).unwrap();
         let payload: Value = serde_json::from_str(&input).unwrap();
         let session = payload["session_id"].as_str().unwrap();
-        adapter.record_turn(&root, Some("socket"), &input);
+        adapter.record_turn(&root, Some("socket"), &input, false);
         assert_eq!(
             adapter.stopped_turn(&root, "socket", session),
             Some(HostTurn::antigravity(session, 1))
@@ -760,6 +844,7 @@ mod tests {
             &root,
             Some("socket"),
             &adapter.normalize(&next.to_string()).unwrap(),
+            false,
         );
         assert_eq!(
             adapter.stopped_turn(&root, "socket", session),
