@@ -16,6 +16,10 @@ impl OrderedObject {
             .find(|(name, _)| name == key)
             .map(|(_, value)| value.as_ref())
     }
+    pub fn remove(&mut self, key: &str) -> Option<Box<RawValue>> {
+        let at = self.0.iter().position(|(name, _)| name == key)?;
+        Some(self.0.remove(at).1)
+    }
     pub fn set(&mut self, key: &str, value: &impl Serialize) -> Result<(), String> {
         let value = serde_json::value::to_raw_value(value).map_err(|error| error.to_string())?;
         if let Some((_, entry)) = self.0.iter_mut().find(|(name, _)| name == key) {

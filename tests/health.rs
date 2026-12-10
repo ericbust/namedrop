@@ -2313,30 +2313,42 @@ fn doctor_assistance_names_the_shared_app_server_for_a_pane_without_a_session() 
 }
 
 #[test]
-fn doctor_explains_antigravity_is_detected_but_its_integration_is_unavailable() {
+fn doctor_reports_antigravity_package_and_first_prompt_state() {
     for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
-        for missing_session in [false, true] {
-            let f = Fixture::at(endpoint);
-            f.register();
-            f.host
-                .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
-            f.host.missing_session.set(missing_session);
-            let report = diagnose_collaboration(&f.runtime());
-            let issue = report
+        let f = Fixture::at(endpoint);
+        f.register();
+        f.host
+            .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+        let report = diagnose_collaboration(&f.runtime());
+        assert!(report.issues.iter().any(
+            |issue| issue.code == "ND-INTEGRATION-001" && issue.summary.contains("antigravity")
+        ));
+        install_integration_package(
+            &f.home,
+            AgentRuntime::Antigravity,
+            &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+            &f.root,
+        )
+        .unwrap();
+        let report = diagnose_collaboration(&f.runtime());
+        assert!(!report.issues.iter().any(
+            |issue| issue.code == "ND-INTEGRATION-001" && issue.summary.contains("antigravity")
+        ));
+        assert!(
+            !report
                 .issues
                 .iter()
-                .find(|issue| issue.code == "ND-SESSION-002")
-                .unwrap();
-            assert!(issue.summary.contains("Antigravity CLI was detected"));
-            assert!(
-                issue
-                    .explanation
-                    .contains("Namedrop's Antigravity integration is not installed yet")
-            );
-            assert!(issue.repair.operation.is_none());
-            assert!(issue.repair.command.is_none());
-            assert_eq!(issue.diagnostic["runtime"], "antigravity");
-            assert_eq!(report.available_agents, 0);
-        }
+                .any(|issue| issue.explanation.contains("not installed yet"))
+        );
+        f.host.missing_session.set(true);
+        let report = diagnose_collaboration(&f.runtime());
+        let issue = report
+            .issues
+            .iter()
+            .find(|issue| issue.code == "ND-SESSION-002")
+            .unwrap();
+        assert!(issue.explanation.contains("first prompt"));
+        assert_eq!(issue.diagnostic["runtime"], "antigravity");
+        assert_eq!(report.available_agents, 0);
     }
 }

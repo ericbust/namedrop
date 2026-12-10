@@ -1283,7 +1283,7 @@ fn a_refusal_says_how_many_agent_sessions_it_checked() {
     )
     .unwrap_err();
     assert!(
-        none.contains("There is no CODEX_SESSION_ID or CLAUDE_CODE_SESSION_ID in the environment"),
+        none.contains("There is no CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID in the environment"),
         "{none}"
     );
     let elsewhere = crate::verify_inherited_pane(

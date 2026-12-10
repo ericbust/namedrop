@@ -23,6 +23,8 @@ mod hc_assistance;
 pub mod hc_ui;
 mod health;
 mod hook;
+#[doc(hidden)]
+pub mod hook_adapter;
 mod hook_runs;
 mod install;
 mod installed_runtime;

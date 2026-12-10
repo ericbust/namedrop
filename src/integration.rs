@@ -459,7 +459,7 @@ pub enum AgentRuntime {
 }
 
 impl AgentRuntime {
-    pub const PACKAGED: &'static [Self] = &[Self::Codex, Self::ClaudeCode];
+    pub const PACKAGED: &'static [Self] = &[Self::Codex, Self::ClaudeCode, Self::Antigravity];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -561,9 +561,6 @@ where
     C: crate::Clock,
     I: crate::IdGenerator,
 {
-    if !AgentRuntime::PACKAGED.contains(&agent_runtime) {
-        return Err("Namedrop's Antigravity integration is not installed yet.".to_owned());
-    }
     let discovered = integration_discovery(runtime)?;
     let namespace = discovered.namespace(runtime.session_socket_id);
     let mut store = StateStore::open(runtime.state_directory).map_err(|error| error.to_string())?;
@@ -699,16 +696,18 @@ where
                 .find(|address| address.id == *address_id))
         })
         .map_err(|error| error.to_string())?;
-    let automatic = match runtime.mux.endpoint().kind {
-        crate::mux::MuxKind::Hc => true,
-        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
-            address.as_ref().is_some_and(|address| {
-                address
-                    .role_description
-                    .starts_with("Native collaborator addressed as @")
-            })
-        }
-    };
+    let automatic = crate::hook_adapter::HookAdapter::for_runtime(agent_runtime)
+        .registers_without_prompt()
+        || match runtime.mux.endpoint().kind {
+            crate::mux::MuxKind::Hc => true,
+            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
+                address.as_ref().is_some_and(|address| {
+                    address
+                        .role_description
+                        .starts_with("Native collaborator addressed as @")
+                })
+            }
+        };
     if automatic {
         return automatically_register_integration(
             address_id,
@@ -1056,11 +1055,8 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
         ("socket", false),
         ("rex:socket", false),
     ] {
-        for agent_runtime in AgentRuntime::PACKAGED
-            .iter()
-            .copied()
-            .chain([AgentRuntime::Antigravity])
-        {
+        for agent_runtime in AgentRuntime::PACKAGED.iter().copied() {
+            let automatic = automatic || agent_runtime == AgentRuntime::Antigravity;
             let world = FakeMux::world()
                 .endpoint(endpoint)
                 .space("space")
@@ -1077,7 +1073,7 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
             let host = StrictSpace::new(
                 world.session("session").idle().build(),
                 EVERY_LISTING,
-                if automatic || agent_runtime == AgentRuntime::Antigravity {
+                if automatic {
                     Takes::nothing()
                 } else {
                     Takes::nothing().input(|attempt| {
@@ -1085,7 +1081,7 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                     })
                 },
             );
-            if !automatic && agent_runtime != AgentRuntime::Antigravity {
+            if !automatic {
                 for _ in 0..4 {
                     host.script(
                         "pane",
@@ -1155,10 +1151,7 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                 crate::installed_runtime::Writer::Activation,
             )
             .unwrap();
-            assert_eq!(
-                installation.failed(agent_runtime),
-                agent_runtime == AgentRuntime::Antigravity
-            );
+            assert!(!installation.failed(agent_runtime));
             let report = installation.report(Some(&home), &state, runtime.agent_config);
             assert_eq!(
                 report
@@ -1167,7 +1160,7 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                     .keys()
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
-                ["claude-code", "codex"]
+                ["antigravity", "claude-code", "codex"]
             );
             let pane = discovered
                 .panes
@@ -1175,33 +1168,6 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                 .find(|pane| pane.pane_id == "pane")
                 .unwrap();
             onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
-            if agent_runtime == AgentRuntime::Antigravity {
-                let db = rusqlite::Connection::open(state.join("namedrop.sqlite3")).unwrap();
-                let count: i64 = db
-                    .query_row(
-                        "SELECT count(*) FROM integration_registrations",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .unwrap();
-                assert_eq!(count, 0);
-                db.execute("INSERT INTO integration_registrations VALUES (?1, 'space', 'agy-registration', 'address', 'session', 'antigravity', 'collab/v1', '[]', 1)", [endpoint]).unwrap();
-                assert_eq!(
-                    StateStore::open(&state)
-                        .unwrap()
-                        .transaction(|transaction| transaction.preferred_router_host())
-                        .unwrap(),
-                    None
-                );
-                assert!(
-                    issue_registration_challenge(&address, agent_runtime, &runtime)
-                        .unwrap_err()
-                        .contains("not installed yet")
-                );
-                drop(db);
-                std::fs::remove_dir_all(&state).unwrap();
-                continue;
-            }
             let registration = StateStore::open(&state)
                 .unwrap()
                 .transaction(|transaction| {
@@ -1283,9 +1249,6 @@ pub fn registration_prompt(
     runtime: AgentRuntime,
     nonce: &str,
 ) -> Result<String, String> {
-    if !AgentRuntime::PACKAGED.contains(&runtime) {
-        return Err("Namedrop's Antigravity integration is not installed yet.".to_owned());
-    }
     let command = registration_command(
         state_directory,
         session_socket_id,
@@ -1299,7 +1262,7 @@ pub fn registration_prompt(
         AgentRuntime::Codex => {
             "Use the installed namedrop skill. Use the shell, not MCP or tool discovery. After loading the installed skill, do not run `describe`, `--help`, or any other preliminary shell command; immediately run only the supplied registration command."
         }
-        AgentRuntime::Antigravity => unreachable!("unpackaged runtime was checked"),
+        AgentRuntime::Antigravity => crate::hook_adapter::SANDBOX_NOTE,
         AgentRuntime::ClaudeCode => {
             "Use the shell, not MCP or tool discovery. For this challenge, do not run `describe`, `--help`, or any other preliminary shell command. Immediately run only the supplied registration command."
         }
@@ -2000,9 +1963,6 @@ pub(crate) fn accepted_capability_profiles() -> Vec<Vec<String>> {
 }
 
 fn validate_registration_input(input: &RegistrationInput) -> Result<(), String> {
-    if !AgentRuntime::PACKAGED.contains(&input.runtime) {
-        return Err("Namedrop's Antigravity integration is not installed yet.".to_owned());
-    }
     if input.protocol_version != INTEGRATION_PROTOCOL_VERSION {
         return Err(format!(
             "protocol version must be {INTEGRATION_PROTOCOL_VERSION}"
@@ -3146,6 +3106,10 @@ fn antigravity_aliases_serialize_to_the_canonical_runtime() {
     assert!(AgentRuntime::parse("other").is_err());
     assert_eq!(
         AgentRuntime::PACKAGED,
-        &[AgentRuntime::Codex, AgentRuntime::ClaudeCode]
+        &[
+            AgentRuntime::Codex,
+            AgentRuntime::ClaudeCode,
+            AgentRuntime::Antigravity
+        ]
     );
 }

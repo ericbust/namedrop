@@ -1776,11 +1776,15 @@ fn with_herdr_runtime<T>(
             .map(|pane| (location.names, pane.as_str()))
         {
             Some((name, pane)) => {
-                let sessions: Vec<String> = ["CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"]
-                    .into_iter()
-                    .filter_map(|key| env::var(key).ok())
-                    .filter(|session| !session.is_empty())
-                    .collect();
+                let sessions: Vec<String> = [
+                    "CODEX_SESSION_ID",
+                    "CLAUDE_CODE_SESSION_ID",
+                    "ANTIGRAVITY_CONVERSATION_ID",
+                ]
+                .into_iter()
+                .filter_map(|key| env::var(key).ok())
+                .filter(|session| !session.is_empty())
+                .collect();
                 let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
                 namedrop::verify_inherited_pane(&herdr, name, pane, &sessions)?;
                 Some(pane.to_owned())
@@ -1797,10 +1801,14 @@ fn with_herdr_runtime<T>(
     // Codex app-server keeps the environment it started with). The agent's
     // own session ID still arrives, and Herdr knows which pane runs it.
     if workspace_id.is_none()
-        && let Some((space, pane)) = ["CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"]
-            .into_iter()
-            .find_map(|key| env::var(key).ok().filter(|session| !session.is_empty()))
-            .and_then(|session| namedrop::locate_agent_session_pane(&herdr, &session))
+        && let Some((space, pane)) = [
+            "CODEX_SESSION_ID",
+            "CLAUDE_CODE_SESSION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
+        ]
+        .into_iter()
+        .find_map(|key| env::var(key).ok().filter(|session| !session.is_empty()))
+        .and_then(|session| namedrop::locate_agent_session_pane(&herdr, &session))
     {
         workspace_id = Some(space);
         pane_id = pane_id.or(Some(pane));
@@ -1834,7 +1842,22 @@ fn run_context_hook(
     if io::stdin().read_to_string(&mut input).is_err() {
         return ExitCode::SUCCESS;
     }
+    let adapter = namedrop::hook_adapter::HookAdapter::from_name(
+        inherited
+            .var(home::HOOK_RUNTIME)
+            .as_deref()
+            .and_then(|value| value.to_str()),
+    );
+    let Some(input) = adapter.normalize(&input) else {
+        let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
+        return ExitCode::SUCCESS;
+    };
     let home::HookHome { kind, location } = home::context_hook(state_directory, &input, inherited);
+    adapter.record_turn(
+        state_directory,
+        endpoint_of(location.clone()).as_deref(),
+        &input,
+    );
     let prompted = prompt_hook::record(
         state_directory,
         endpoint_of(location.clone()).as_deref(),
@@ -1852,7 +1875,17 @@ fn run_context_hook(
                 runtime.state_directory,
                 runtime.session_socket_id,
             );
-            Ok(execute(&input, runtime))
+            let mut output = execute(&input, runtime);
+            if let Some(session_input) = adapter.session_input(&input)
+                && let Some(policy) = namedrop::execute_session_start_hook(&session_input, runtime)
+            {
+                let policy = policy["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
+                let context = output.as_ref().and_then(|output| output["hookSpecificOutput"]["additionalContext"].as_str()).unwrap_or_default();
+                if output.as_ref().is_none_or(|output| output["decision"] != "block") {
+                    output = Some(serde_json::json!({"hookSpecificOutput": {"additionalContext": format!("{policy}\n\n{context}")}}));
+                }
+            }
+            Ok(output)
         })
         .ok()
         .flatten()
@@ -1867,7 +1900,8 @@ fn run_context_hook(
             output,
         );
     }
-    if let (Some(prompted), Some(output)) = (&prompted, &output)
+    if adapter.blocks_prompt()
+        && let (Some(prompted), Some(output)) = (&prompted, &output)
         && output["decision"] == "block"
     {
         prompted.blocked(state_directory);
@@ -1878,7 +1912,7 @@ fn run_context_hook(
     {
         eprintln!("could not wake Namedrop delivery: {error}");
     }
-    if let Some(output) = output {
+    if let Some(output) = adapter.render(output) {
         let _ = serde_json::to_writer(io::stdout().lock(), &output);
     }
     ExitCode::SUCCESS

@@ -31,6 +31,7 @@ struct UserPromptSubmitInput {
     prompt_id: Option<String>,
     turn_id: Option<String>,
     transcript_path: Option<std::path::PathBuf>,
+    host_turn: Option<crate::final_reply::HostTurn>,
 }
 
 #[derive(Deserialize)]
@@ -612,10 +613,12 @@ where
 {
     let (Some(session), Some(turn)) = (
         input.session_id.as_deref(),
-        crate::final_reply::HostTurn::from_ids(
-            input.prompt_id.as_deref(),
-            input.turn_id.as_deref(),
-        ),
+        input.host_turn.clone().or_else(|| {
+            crate::final_reply::HostTurn::from_ids(
+                input.prompt_id.as_deref(),
+                input.turn_id.as_deref(),
+            )
+        }),
     ) else {
         return (None, Vec::new(), None);
     };

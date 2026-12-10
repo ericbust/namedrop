@@ -185,7 +185,7 @@ pub fn render_command_result_to_text_for(
             match host {
                 crate::mux::MuxKind::Rex => lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run Activate Namedrop again.".into()),
                 crate::mux::MuxKind::Hc => lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run namedrop hc install again, then start fresh agents in Herdr app panes.".into()),
-                crate::mux::MuxKind::Herdr => lines.push("  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude".into()),
+                crate::mux::MuxKind::Herdr => lines.push("  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude\n    herdr integration install antigravity-cli".into()),
             }
             lines.push("  Start fresh agent sessions and confirm a request and reply to verify their hooks.".into());
             field("Shell", &data["shell_command"]["next_step"], 1, &mut lines);

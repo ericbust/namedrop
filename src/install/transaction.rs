@@ -229,6 +229,8 @@ pub(crate) fn first<T>(
             .map(|(_, path)| path),
     );
     targets.extend(command::shell_startup_files(home));
+    let (antigravity_hooks, antigravity_settings) = super::antigravity::paths(home);
+    targets.extend([antigravity_hooks.clone(), antigravity_settings.clone()]);
     targets.extend([
         home.join(".local/bin/namedrop"),
         config.codex(home).join("config.toml"),
@@ -251,6 +253,9 @@ pub(crate) fn first<T>(
         started: false,
         repair: std::env::var_os("NAMEDROP_REPAIR_TRANSACTION").is_some_and(|value| value == "1"),
         permission_targets: vec![
+            antigravity_hooks,
+            antigravity_settings,
+            super::package_directory(home, crate::AgentRuntime::Antigravity),
             config.claude(home).join("settings.json"),
             state.join("claude-permissions.json"),
         ],
@@ -294,6 +299,62 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn antigravity_configuration_and_ownership_roll_back_together() {
+        for concurrent in [false, true] {
+            let home = root();
+            let state = home.join("state");
+            let (hooks, settings) = super::super::antigravity::paths(&home);
+            fs::create_dir_all(hooks.parent().unwrap()).unwrap();
+            fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            let original_hooks = "{\"herdr\": { \"enabled\": true }}\n";
+            let original_settings = "{\"model\":\"keep\"}\n";
+            fs::write(&hooks, original_hooks).unwrap();
+            fs::write(&settings, original_settings).unwrap();
+            let package = super::super::package_directory(&home, crate::AgentRuntime::Antigravity);
+            let result: Result<(), String> = first(
+                &home,
+                &state,
+                AgentConfigDirectories::default(),
+                &home.join("membership.json"),
+                Vec::new(),
+                |tx| {
+                    tx.write(&crate::installed_runtime::test_package_lease(), || {
+                        super::super::install_integration_package(
+                            &home,
+                            crate::AgentRuntime::Antigravity,
+                            Path::new("/test/namedrop"),
+                            &state,
+                        )
+                        .map(|_| ())
+                    })?;
+                    if concurrent {
+                        let mut value: serde_json::Value =
+                            serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+                        value["model"] = serde_json::json!("concurrent");
+                        fs::write(&settings, value.to_string()).unwrap();
+                    }
+                    Err("activation failed".into())
+                },
+            );
+            assert_eq!(result.unwrap_err(), "activation failed");
+            if concurrent {
+                assert!(package.join(".antigravity-permission.json").exists());
+                assert!(fs::read_to_string(&hooks).unwrap().contains("namedrop"));
+                assert!(
+                    fs::read_to_string(&settings)
+                        .unwrap()
+                        .contains("concurrent")
+                );
+            } else {
+                assert!(!package.exists());
+                assert_eq!(fs::read_to_string(&hooks).unwrap(), original_hooks);
+                assert_eq!(fs::read_to_string(&settings).unwrap(), original_settings);
+            }
+            fs::remove_dir_all(home).unwrap();
+        }
     }
 
     #[test]

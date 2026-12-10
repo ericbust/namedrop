@@ -7457,3 +7457,89 @@ fn a_stop_whose_other_hooks_outlast_the_wait_leaves_the_turn_running() {
     space.append_transcript(&recorded[..2]);
     assert!(!between_turns(space.reviewer_phase()));
 }
+
+#[test]
+fn antigravity_normalized_delivery_arms_the_shared_claim_and_settles_at_stop() {
+    let space = Space::new();
+    let ask = space.ask_without_prompting();
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let mut payload: Value = serde_json::from_str(include_str!(
+        "../experimental/agy/fixtures/hook-PreInvocation.json"
+    ))
+    .unwrap();
+    payload["conversationId"] = json!("session-reviewer");
+    payload["rootConversationId"] = json!("session-reviewer");
+    payload["lastUserInput"] = json!(space.as_typed(&ask.to_string()));
+    let input = adapter.normalize(&payload.to_string()).unwrap();
+    let output = adapter
+        .render(execute_user_prompt_submit_hook(
+            &input,
+            &space.runtime("pane-reviewer"),
+        ))
+        .unwrap();
+    let context = output["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("Namedrop verification:"), "{context}");
+    assert!(
+        context.contains("your final message is your reply"),
+        "{context}"
+    );
+    assert!(context.contains("BypassSandbox"), "{context}");
+    assert!(context.contains("complete.no-reply:"), "{context}");
+    assert_eq!(space.claims().len(), 1);
+    let turn = HostTurn::antigravity("session-reviewer", 1);
+    assert_eq!(
+        space.claims()[0]["turn"],
+        serde_json::to_value(&turn).unwrap()
+    );
+    let text = namedrop::hook_adapter::transcript_final_text(
+        include_bytes!("../experimental/agy/fixtures/transcript.jsonl"),
+        1,
+    )
+    .unwrap();
+    let stop = StopFacts {
+        turn: Some(turn),
+        text: FinalText::bounded(&text),
+        ..stop_facts("session-reviewer", CLAUDE, "unused", false)
+    };
+    for _ in 0..2 {
+        settle_at_stop(
+            &space.directory.state,
+            "socket-a",
+            &stop,
+            42,
+            &mut |bound| space.run(bound),
+        );
+    }
+    assert_eq!(space.dispositions().len(), 1);
+    assert_eq!(
+        space.herdr.envelope_for("pane-lead")["untrusted_body"],
+        "MAPLE-42 AZURE-17"
+    );
+}
+
+#[test]
+fn antigravity_typed_mention_is_sent_once_and_injected_as_acknowledgement() {
+    let space = Space::new();
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let payload = json!({"hookEventName":"PreInvocation", "conversationId":"session-lead", "rootConversationId":"session-lead", "transcriptPath":"/unused", "invocationNum":0, "initialNumSteps":1, "lastUserInput":"@reviewer Reply with the single word pong."});
+    let input = adapter.normalize(&payload.to_string()).unwrap();
+    let output = adapter
+        .render(execute_user_prompt_submit_hook(
+            &input,
+            &space.runtime("pane-lead"),
+        ))
+        .unwrap();
+    assert!(output.get("decision").is_none());
+    let context = output["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("already sent this message"), "{context}");
+    assert!(
+        context.contains("do not carry out the request or send it again"),
+        "{context}"
+    );
+    dispatch::wake(&space.runtime("pane-lead"));
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+}

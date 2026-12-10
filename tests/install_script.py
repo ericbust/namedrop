@@ -136,7 +136,7 @@ elif 'install' in args:
                 agent_integration_hook_activation=dict(codex=dict(cache_current=True, migration_ready=True,
                     steps=['Approve the Namedrop hooks in Codex.'])))
     if mode == 'antigravity':
-        data['agent_integration_hook_activation']['antigravity'] = dict(steps=['Integration is not installed yet.'])
+        data['agent_integration_hook_activation']['antigravity'] = dict(status='loads_next_session', steps=['Start a new Antigravity session, then type a first prompt so the session binds.'])
     if mode == 'manual':
         data.update(manual_config=True, reason='Namedrop could not edit init.lua: denied.',
                     instruction='Put the line in init.lua yourself.')
@@ -286,7 +286,7 @@ class Installer(unittest.TestCase):
         self.env['STUB_MODE'] = 'antigravity'
         output = self.ok(self.run_install('--yes'))
         self.assertIn('antigravity:', output)
-        self.assertIn('Integration is not installed yet.', output)
+        self.assertIn('type a first prompt so the session binds.', output)
 
     def test_python_stub_failure(self):
         self.script('python3', '#!/bin/sh\nexit 1\n')

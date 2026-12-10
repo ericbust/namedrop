@@ -35,6 +35,8 @@ struct StopInput {
     turn_id: Option<String>,
     prompt_id: Option<String>,
     #[serde(default)]
+    host_turn: Option<HostTurn>,
+    #[serde(default)]
     background_tasks: Vec<BackgroundTask>,
 }
 
@@ -72,7 +74,16 @@ fn deadline(milliseconds: u64) {
 pub fn run(state: &Path, inherited: &dyn Inherited) {
     deadline(250);
     let ended_at_ms = SystemClock.now_unix_ms();
-    let Some(input) = read_input(io::stdin().lock()) else {
+    let adapter = namedrop::hook_adapter::HookAdapter::from_name(
+        inherited
+            .var(namedrop::mux::home::HOOK_RUNTIME)
+            .as_deref()
+            .and_then(|value| value.to_str()),
+    );
+    if !adapter.blocks_prompt() {
+        let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
+    }
+    let Some(mut input) = read_input_for(io::stdin().lock(), adapter) else {
         return;
     };
     let Some(location) = crate::location(&RuntimeOptions::default(), inherited) else {
@@ -81,7 +92,22 @@ pub fn run(state: &Path, inherited: &dyn Inherited) {
     let Some(socket) = location.endpoint.map(|endpoint| endpoint.key) else {
         return;
     };
+    input.host_turn = input
+        .host_turn
+        .or_else(|| adapter.stopped_turn(state, &socket, &input.session_id));
     let space = location.space.map(|space| space.as_str().to_owned());
+    if !adapter.blocks_prompt() {
+        if input.host_turn.is_none() {
+            return;
+        }
+        namedrop::turn_phase::record(
+            state,
+            &socket,
+            &input.session_id,
+            namedrop::turn_phase::TurnEdge::Stop,
+            ended_at_ms,
+        );
+    }
     let names_notice = |tasks: &[String]| {
         let path = input
             .transcript_path
@@ -324,7 +350,15 @@ fn settle(bound: BoundOperation, inherited: &dyn Inherited) -> Result<Value, Str
     }
 }
 
+#[cfg(test)]
 fn read_input(input: impl Read) -> Option<StopInput> {
+    read_input_for(input, namedrop::hook_adapter::HookAdapter::Native)
+}
+
+fn read_input_for(
+    input: impl Read,
+    adapter: namedrop::hook_adapter::HookAdapter,
+) -> Option<StopInput> {
     let mut bytes = Vec::new();
     input
         .take(MAX_INPUT_BYTES + 1)
@@ -333,7 +367,8 @@ fn read_input(input: impl Read) -> Option<StopInput> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return stop_identity_prefix(&bytes);
     }
-    let input: StopInput = serde_json::from_slice(&bytes).ok()?;
+    let normalized = adapter.normalize(std::str::from_utf8(&bytes).ok()?)?;
+    let input: StopInput = serde_json::from_str(&normalized).ok()?;
     (input.hook_event_name == "Stop" && !input.session_id.trim().is_empty()).then_some(input)
 }
 
@@ -400,7 +435,9 @@ impl StopInput {
     }
 
     fn turn(&self) -> Option<HostTurn> {
-        HostTurn::from_ids(self.prompt_id.as_deref(), self.turn_id.as_deref())
+        self.host_turn
+            .clone()
+            .or_else(|| HostTurn::from_ids(self.prompt_id.as_deref(), self.turn_id.as_deref()))
     }
 
     fn final_text(&self, transcript_end: Option<u64>) -> FinalText {
@@ -456,6 +493,12 @@ impl StopInput {
 
     fn transcript_text(&self, transcript_end: Option<u64>) -> Option<String> {
         let (bytes, _) = self.transcript_tail(transcript_end, MAX_INPUT_BYTES)?;
+        if let Some(HostTurn::Antigravity {
+            initial_num_steps, ..
+        }) = self.host_turn.as_ref()
+        {
+            return namedrop::hook_adapter::transcript_final_text(&bytes, *initial_num_steps);
+        }
         let records = bytes
             .split(|byte| *byte == b'\n')
             .filter_map(|line| serde_json::from_slice::<Value>(line).ok());
@@ -508,6 +551,44 @@ mod tests {
 
     fn parse(value: Value) -> StopInput {
         read_input(value.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn antigravity_stop_reads_the_captured_transcript_and_turn_only() {
+        let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+        let mut input = read_input_for(
+            include_bytes!("../experimental/agy/fixtures/hook-Stop.json").as_slice(),
+            adapter,
+        )
+        .unwrap();
+        assert!(!input.is_claude());
+        assert!(input.turn().is_none());
+        input.host_turn = Some(HostTurn::antigravity(&input.session_id, 1));
+        let path =
+            std::env::temp_dir().join(format!("namedrop-agy-stop-{}.jsonl", std::process::id()));
+        let transcript = include_bytes!("../experimental/agy/fixtures/transcript.jsonl");
+        fs::write(&path, transcript).unwrap();
+        input.transcript_path = Some(path.clone());
+        assert_eq!(
+            input.final_text(Some(transcript.len() as u64)).text,
+            "MAPLE-42 AZURE-17"
+        );
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(
+                b"{\"step_index\":7,\"type\":\"PLANNER_RESPONSE\",\"content\":\"later turn\"}\n",
+            )
+            .unwrap();
+        assert_eq!(
+            input.final_text(Some(transcript.len() as u64)).text,
+            "MAPLE-42 AZURE-17"
+        );
+        input.host_turn = Some(HostTurn::antigravity(&input.session_id, 5));
+        assert_eq!(input.final_text(Some(transcript.len() as u64)).text, "");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

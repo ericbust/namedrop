@@ -307,7 +307,7 @@
         "installed ClaudeCode/SKILL.md (Herdr owns the packages)"
       ],
       "sources": [
-        {"file": "src/install.rs", "line": 968, "source": "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."}
+        {"file": "src/install.rs", "line": 972, "source": "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."}
       ],
       "reason": "The shared packages' SKILL.md when Herdr's install owns them. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -318,7 +318,7 @@
         "installed Codex/SKILL.md (Herdr owns the packages)"
       ],
       "sources": [
-        {"file": "src/install.rs", "line": 983, "source": "Herdr"}
+        {"file": "src/install.rs", "line": 987, "source": "Herdr"}
       ],
       "reason": "The shared packages' Codex SKILL.md when Herdr's install owns them. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -843,7 +843,7 @@
         [170, "herdr "],
         [264, "  For new Codex sessions, refresh the installed plugin:"],
         [276, "Herdr "],
-        [290, "    herdr integration install codex\n    herdr integration install claude"],
+        [290, "    herdr integration install codex\n    herdr integration install claude\n    herdr integration install antigravity-cli"],
         [307, "plugin"],
         [311, "plugin_action_invoked"],
         [317, "--plugin"],
@@ -1063,7 +1063,7 @@
       "file": "src/health.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [913, "The Namedrop plugin changed after this session started, and a running session doesn't pick up the change. An answer it gives as its final message won't reach anyone."]
+        [893, "The Namedrop plugin changed after this session started, and a running session doesn't pick up the change. An answer it gives as its final message won't reach anyone."]
       ]
     },
     {
@@ -1071,7 +1071,7 @@
       "file": "src/health.rs",
       "reason": "ND-SESSION-002's Herdr repair; a Rex home's repair is Activate Namedrop.",
       "literals": [
-        [749, "herdr.integration.install"]
+        [732, "herdr.integration.install"]
       ]
     },
     {
@@ -1079,8 +1079,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1765, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1767, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1745, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1747, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1088,7 +1088,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1771, "plugin_root"]
+        [1751, "plugin_root"]
       ]
     },
     {
@@ -1104,22 +1104,24 @@
       "file": "src/install.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [254, "Codex rules, sandbox root and plugin"],
+        [249, "Codex rules, sandbox root and plugin"],
         [285, "codex plugin marketplace remove namedrop --json"],
         [299, "resolve an absolute UTF-8 HOME before activating the Codex plugin"],
         [302, "resolve an absolute HOME before activating the Codex plugin"],
-        [821, "Bash({} --plugin-state {} {} *)"],
-        [1260, "if [ -n \"${{PLUGIN_ROOT:-}}\" ]; then \"${{PLUGIN_ROOT}}/{script}\"; elif [ -n \"${{CLAUDE_PLUGIN_ROOT:-}}\" ]; then \"${{CLAUDE_PLUGIN_ROOT}}/{script}\"; else {}; fi"]
+        [825, "Bash({} --plugin-state {} {} *)"],
+        [1265, "if [ -n \"${{PLUGIN_ROOT:-}}\" ]; then \"${{PLUGIN_ROOT}}/{script}\"; elif [ -n \"${{CLAUDE_PLUGIN_ROOT:-}}\" ]; then \"${{CLAUDE_PLUGIN_ROOT}}/{script}\"; else {}; fi"]
       ]
     },
     {
       "kind": "herdr-home-only",
       "file": "src/install.rs",
-      "reason": "native_session_setup's Herdr form; a Rex home returns before it.",
+      "reason": "Herdr-only activation and missing-session guidance; Rex and the Herdr app return guidance without the Herdr CLI command.",
       "literals": [
-        [345, "Herdr has not reported a native agent session identity. A fresh Codex can show its composer before running SessionStart; submit your first prompt in that pane, then check registration. Mentions stay queued until the real session is registered. If identity is still missing after a turn, install/update the Herdr native integration, restart Codex and approve its native hooks if requested."],
-        [349, "Herdr has not reported a native agent session identity. For a new setup, install the Herdr native integration, then restart the agent and approve its native hooks if requested."],
-        [354, "herdr"]
+        [346, "Herdr has not reported a native agent session identity. A fresh Codex can show its composer before running SessionStart; submit your first prompt in that pane, then check registration. Mentions stay queued until the real session is registered. If identity is still missing after a turn, install/update the Herdr native integration, restart Codex and approve its native hooks if requested."],
+        [352, "Herdr has not reported a native agent session identity. For a new setup, install the Herdr native integration, then restart the agent and approve its native hooks if requested."],
+        [357, "herdr"],
+        [319, "Install the Herdr native integration with herdr integration install antigravity-cli."],
+        [349, "Antigravity binds its session when the first prompt is typed. Install the Herdr native integration with herdr integration install antigravity-cli, start a new session, then type a first prompt so the session binds."]
       ]
     },
     {
@@ -1127,18 +1129,18 @@
       "file": "src/install.rs",
       "reason": "A file or directory name of the agent packages, read and written, never printed as text.",
       "literals": [
-        [31, ".codex-plugin/plugin.json"],
-        [32, ".claude-plugin/plugin.json"],
-        [89, ".agents/plugins/marketplace.json"],
-        [94, ".agents/plugins"],
-        [95, ".claude-plugin"],
-        [96, ".codex-plugin"],
-        [403, "plugins"],
-        [421, "plugins/cache"],
-        [1225, "namedrop-codex-plugin-v1"],
-        [1240, "https://anthropic.com/claude-code/plugin.schema.json"],
-        [1286, "plugins"],
-        [1347, "plugins"]
+        [35, ".codex-plugin/plugin.json"],
+        [36, ".claude-plugin/plugin.json"],
+        [88, ".agents/plugins/marketplace.json"],
+        [93, ".agents/plugins"],
+        [94, ".claude-plugin"],
+        [95, ".codex-plugin"],
+        [406, "plugins"],
+        [424, "plugins/cache"],
+        [1230, "namedrop-codex-plugin-v1"],
+        [1245, "https://anthropic.com/claude-code/plugin.schema.json"],
+        [1291, "plugins"],
+        [1357, "plugins"]
       ]
     },
     {
@@ -1146,7 +1148,7 @@
       "file": "src/install.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1489, "#!/bin/sh\nexec >/dev/null 2>&1\nNAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} <&0 >/dev/null 2>&1\nexit 0\n"]
+        [1504, "#!/bin/sh\nexec >/dev/null 2>&1\nNAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} <&0 >/dev/null 2>&1\nexit 0\n"]
       ]
     },
     {
@@ -1179,7 +1181,7 @@
       "file": "src/integration.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [1355, "{} --plugin-state {} register {} {} {} {} {} {} --input-json {}"]
+        [1318, "{} --plugin-state {} register {} {} {} {} {} {} --input-json {}"]
       ]
     },
     {
@@ -1210,10 +1212,10 @@
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
         [1575, "HERDR_PLUGIN_EVENT_JSON"],
-        [2006, "HERDR_PLUGIN_EVENT_JSON"],
+        [2040, "HERDR_PLUGIN_EVENT_JSON"],
         [1589, "HERDR_PLUGIN_EVENT"],
         [1590, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [2007, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [2041, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1221,7 +1223,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1847, "PLUGIN_ROOT"]
+        [1870, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1237,7 +1239,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1943, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1977, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1325,7 +1327,7 @@
       "file": "src/output.rs",
       "reason": "The activation report's Herdr hook lines; a Rex report says Namedrop's.",
       "literals": [
-        [188, "  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude"]
+        [188, "  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude\n    herdr integration install antigravity-cli"]
       ]
     },
     {
@@ -1637,13 +1639,13 @@
         [298, "Namedrop is not active in this Herdr app space."],
         [456, "Herdr app pane"],
         [518, "Namedrop is paused in this Herdr app space."],
-        [881, "No supported agents are open in this Herdr app space."],
-        [886, "Start Codex or Claude Code in a Herdr app pane, then check again."],
-        [892, "Start an agent in this Herdr app space?"],
-        [1098, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
-        [1170, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
-        [1236, "No Namedrop session identity for this Herdr app pane now."],
-        [1487, "Namedrop could not inspect this Herdr app space safely."]
+        [861, "No supported agents are open in this Herdr app space."],
+        [866, "Start Codex or Claude Code in a Herdr app pane, then check again."],
+        [872, "Start an agent in this Herdr app space?"],
+        [1078, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
+        [1150, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
+        [1216, "No Namedrop session identity for this Herdr app pane now."],
+        [1467, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -1651,7 +1653,7 @@
       "file": "src/hook.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [359, "No named agents in this Herdr app space."]
+        [360, "No named agents in this Herdr app space."]
       ]
     },
     {
@@ -1659,9 +1661,9 @@
       "file": "src/install.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [334, "Namedrop has no session identity for this Herdr app pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks."],
-        [932, "agents or panes in the Herdr app"],
-        [983, "the Herdr app"]
+        [335, "Namedrop has no session identity for this Herdr app pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks."],
+        [936, "agents or panes in the Herdr app"],
+        [987, "the Herdr app"]
       ]
     },
     {
@@ -1689,8 +1691,8 @@
         [348, "Herdr app space"],
         [349, "Herdr app"],
         [350, "Herdr app"],
-        [1480, "the current Herdr app pane is required for registration"],
-        [1906, "the current Herdr app pane is required for delivery.inbox"]
+        [1443, "the current Herdr app pane is required for registration"],
+        [1869, "the current Herdr app pane is required for delivery.inbox"]
       ]
     },
     {
@@ -2066,16 +2068,16 @@
       "file": "src/install.rs",
       "reason": "Shared agent-package wording follows runtime ownership and installed host records. The package matrix and hc_coexist.py verify that Herdr remains named when the app is recorded.",
       "literals": [
-        [902, "agents or terminals in Herdr, Rex or the Herdr app"],
-        [904, "agents or terminals in Herdr or the Herdr app"],
-        [907, "agents or terminals in Herdr"],
-        [909, "agents or terminals in Rex or the Herdr app"],
+        [906, "agents or terminals in Herdr, Rex or the Herdr app"],
+        [908, "agents or terminals in Herdr or the Herdr app"],
         [911, "agents or terminals in Herdr"],
-        [928, "agents or terminals in Herdr"],
-        [930, "agents or terminals in Herdr"],
-        [976, "Herdr, Rex or the Herdr app"],
-        [978, "Herdr or the Herdr app"],
-        [981, "Rex or the Herdr app"]
+        [913, "agents or terminals in Rex or the Herdr app"],
+        [915, "agents or terminals in Herdr"],
+        [932, "agents or terminals in Herdr"],
+        [934, "agents or terminals in Herdr"],
+        [980, "Herdr, Rex or the Herdr app"],
+        [982, "Herdr or the Herdr app"],
+        [985, "Rex or the Herdr app"]
       ]
     },
     {
@@ -2410,7 +2412,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1486,
+      "line": 1466,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2422,7 +2424,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1964,
+      "line": 1944,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },

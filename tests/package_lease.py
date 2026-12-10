@@ -19,6 +19,8 @@ TRANSACTION_CASES=['hc activation lease denied','hc activation lease held','hc a
 WRITERS={
     'src/install/transaction.rs::write':TRANSACTION_CASES,
     'src/install.rs::remove_all':['tests/rex_installer.py --remove'],
+    'src/install/antigravity.rs::install':['activate','event','hook'],
+    'src/install/antigravity.rs::remove':['tests/rex_installer.py --remove'],
     'src/install/command.rs::remove_shell_command':['tests/rex_installer.py --remove'],
     'src/rex_ui/install.rs::apply':['tests/rex_installer.py install/remove'],
     'src/rex_ui/install.rs::install_packages':['tests/rex_installer.py install','activate handoff'],
@@ -75,7 +77,7 @@ for name,text in sources.items():
 assert found==set(WRITERS),{'unmapped':sorted(found-set(WRITERS)),'stale':sorted(set(WRITERS)-found)}
 
 def snapshot(home):
-    targets=['.agents/skills/namedrop','.claude/skills/namedrop','.claude/settings.json','.codex/rules','.codex/config.toml','.local/bin/namedrop','.config/namedrop/state-directory','.config/namedrop/rex.json','.config/rex/namedrop.lua','.profile','.bashrc']
+    targets=['.gemini/config/skills/namedrop','.gemini/config/hooks.json','.gemini/antigravity-cli/settings.json','.agents/skills/namedrop','.claude/skills/namedrop','.claude/settings.json','.codex/rules','.codex/config.toml','.local/bin/namedrop','.config/namedrop/state-directory','.config/namedrop/rex.json','.config/rex/namedrop.lua','.profile','.bashrc']
     result={}
     for name in targets:
         path=home/name
@@ -173,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
             after=snapshot(own)
             assert after!=before,('admitted writer changed no shared file',name,p.stdout,p.stderr)
             if name in ['activate','name']:
-                for package in ['.agents/skills/namedrop','.claude/skills/namedrop']:
+                for package in ['.agents/skills/namedrop','.claude/skills/namedrop','.gemini/config/skills/namedrop']:
                     assert (own/package/'SKILL.md').is_file(),(name,package)
                     assert str(selected) in (own/package/'scripts/session-start').read_text(),name
                 assert 'deferred-commands' in (own/'.codex/config.toml').read_text(),name
@@ -248,7 +250,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
         two=root/'two-herdr';legacy=installed('herdr-legacy',None)
         ok(run(two,old,activate),'first herdr');ok(run(two,legacy,activate),'second herdr')
         assert (two/'.config/namedrop/state-directory').read_text()==str(legacy)+'\n'
-        for package in ['.agents/skills/namedrop','.claude/skills/namedrop']:
+        for package in ['.agents/skills/namedrop','.claude/skills/namedrop','.gemini/config/skills/namedrop']:
             assert str(legacy) in (two/package/'scripts/session-start').read_text(),package
         # A per-state lock that cannot be taken fails each removal, and the space is still deactivated.
         lock=legacy/'runtime/packages.lock';lock.unlink(missing_ok=True);lock.symlink_to('/dev/null')
