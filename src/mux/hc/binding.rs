@@ -92,10 +92,13 @@ pub(super) fn session(
         return Session::Stale;
     };
     if terminal.reported
-        && terminal
-            .status
-            .as_ref()
-            .is_none_or(|status| status.app.as_deref() != Some(runtime.as_str()))
+        && terminal.status.as_ref().is_none_or(|status| {
+            status
+                .app
+                .as_deref()
+                .and_then(|app| AgentRuntime::parse(app).ok())
+                != Some(runtime)
+        })
     {
         return Session::Stale;
     }
@@ -305,10 +308,13 @@ fn decide(
         }
     }
     if terminal.reported
-        && terminal
-            .status
-            .as_ref()
-            .is_none_or(|status| status.app.as_deref() != Some(runtime.as_str()))
+        && terminal.status.as_ref().is_none_or(|status| {
+            status
+                .app
+                .as_deref()
+                .and_then(|app| AgentRuntime::parse(app).ok())
+                != Some(runtime)
+        })
     {
         return Err(BindRefused::Runtime);
     }
@@ -390,6 +396,23 @@ mod tests {
     fn endpoint() -> Endpoint {
         Endpoint::parse("hc:core")
     }
+    #[test]
+    fn antigravity_binding_session_accepts_host_aliases() {
+        for app in ["agy", "antigravity-cli"] {
+            let mut terminal = labelled();
+            let mut bound = binding();
+            bound.runtime = "antigravity".into();
+            terminal
+                .labels
+                .insert(LABEL.into(), serde_json::to_string(&bound).unwrap());
+            terminal.status.as_mut().unwrap().app = Some(app.into());
+            assert!(matches!(
+                session(&endpoint(), &terminal, &Local::agent()),
+                Session::Live(_)
+            ));
+        }
+    }
+
     #[test]
     fn session_identity_expires_with_program_or_agent_incarnation() {
         let local = Local::agent();
@@ -568,7 +591,11 @@ mod tests {
     }
     #[test]
     fn session_start_persists_and_mirrors_binding_without_caller() {
-        for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Antigravity] {
+        for (runtime, app) in [
+            (AgentRuntime::ClaudeCode, "claude-code"),
+            (AgentRuntime::Antigravity, "agy"),
+            (AgentRuntime::Antigravity, "antigravity-cli"),
+        ] {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let base = PathBuf::from(format!(
                 "/tmp/nd-hc-bind-{}-{}",
@@ -593,7 +620,7 @@ mod tests {
                     let result = match method {
                         "server.status" => json!({"core":{"id":"core"}, "pid":std::process::id()}),
                         "terminal.get" => {
-                            json!({"address":"t7", "state":"live", "labels":{"herdr.space":"sp1"}, "cwd":"/work", "created_ms":42, "pid":10, "foreground":{"pid":11}, "reported":true, "rows":24, "status":{"app":runtime.as_str(), "state":"done"}})
+                            json!({"address":"t7", "state":"live", "labels":{"herdr.space":"sp1"}, "cwd":"/work", "created_ms":42, "pid":10, "foreground":{"pid":11}, "reported":true, "rows":24, "status":{"app":app, "state":"done"}})
                         }
                         "terminal.label" => {
                             let text = request["params"]["labels"][LABEL].as_str().unwrap();

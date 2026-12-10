@@ -2317,6 +2317,7 @@ fn doctor_reports_antigravity_package_and_first_prompt_state() {
     for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
         let f = Fixture::at(endpoint);
         f.register();
+        fs::create_dir_all(f.home.join(".gemini/antigravity-cli")).unwrap();
         f.host
             .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
         let report = diagnose_collaboration(&f.runtime());
@@ -2348,6 +2349,8 @@ fn doctor_reports_antigravity_package_and_first_prompt_state() {
             .find(|issue| issue.code == "ND-SESSION-002")
             .unwrap();
         assert!(issue.explanation.contains("first prompt"));
+        assert!(issue.repair.prompt.contains("first prompt"), "{issue:?}");
+        assert!(!issue.repair.prompt.contains("restart"));
         assert_eq!(issue.diagnostic["runtime"], "antigravity");
         assert_eq!(report.available_agents, 0);
     }

@@ -318,7 +318,7 @@ where
             if pane_type == crate::PaneType::Agent && pane.reports_kind() && agent_runtime.is_none()
             {
                 return Err(
-                    "the current pane must contain a recognized Codex or Claude session".to_owned(),
+                    "the current pane must contain a recognized Codex, Claude, or Antigravity session".to_owned(),
                 );
             }
             let registration_required = pane_type == crate::PaneType::Agent;
@@ -1999,8 +1999,17 @@ fn address_rows(
             let registered = setup.registered_address_ids.contains(&address.id);
             let mut record = serde_json::to_value(address)?;
             record["registered"] = Value::Bool(registered);
-            record["selection"] =
-                crate::persona::selection_note(address, registered, paused).into();
+            record["selection"] = crate::persona::selection_note(
+                address,
+                registered,
+                paused,
+                setup
+                    .panes
+                    .iter()
+                    .find(|pane| Some(pane.pane_id.as_str()) == address.pane_id.as_deref())
+                    .and_then(crate::integration::pane_agent_runtime),
+            )
+            .into();
             // Only a registered address is proven to hold the live pane's
             // own session, so only its transcript is read.
             if registered

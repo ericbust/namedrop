@@ -1006,6 +1006,12 @@ fn antigravity_mail_waits_even_when_idle_and_a_supported_prompt_box_is_visible()
                 assert!(typed.is_empty(), "{endpoint} {status} {report:?}");
                 assert!(f.herdr.keys.lock().unwrap().is_empty());
                 assert!(report.submitted.is_empty());
+                let issue = f.long_wait().unwrap();
+                assert_eq!(
+                    issue.explanation,
+                    "Namedrop cannot type into Antigravity CLI yet, so the message waits"
+                );
+                assert_eq!(issue.diagnostic["held_by"], "antigravity_delivery");
             }
         }
     }

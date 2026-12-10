@@ -2421,3 +2421,29 @@ fn two_panes_of_one_session_keep_separate_memories_and_one_start_resets_both() {
         shown_reviewer
     );
 }
+
+#[test]
+fn antigravity_roster_and_selection_do_not_offer_incoming_work() {
+    let directory = TestDirectory::new();
+    setup(&directory);
+    let herdr = PersonaSpace::new(&directory);
+    herdr.space.set_agent(
+        "pane-reviewer",
+        Some(namedrop::mux::AgentKind::Known(AgentRuntime::Antigravity)),
+    );
+    let ids = SequenceIds(AtomicU64::new(1));
+    let lead = runtime(&directory, &herdr, &ids, "pane-lead");
+    let reviewer = runtime(&directory, &herdr, &ids, "pane-reviewer");
+    register("address-lead", AgentRuntime::Codex, &lead);
+    register("address-reviewer", AgentRuntime::Antigravity, &reviewer);
+    let listed = execute_lifecycle_operation("address.list", json!({}), &lead).unwrap();
+    let record = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["alias"] == "reviewer")
+        .unwrap();
+    let note = record["selection"].as_str().unwrap();
+    assert!(note.contains("Antigravity CLI; not selectable"), "{record}");
+    assert!(context(&hook("Plain prompt.", &lead).unwrap()).contains(note));
+}

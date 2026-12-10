@@ -939,20 +939,22 @@ fn a_context_hook_whose_rex_claim_fails_still_speaks_rex() {
 
 #[test]
 fn antigravity_shell_chain_binds_and_conversation_switch_rebinds() {
-    let hook = Hook::of(&serde_json::json!({
-        "runtime":"antigravity", "entrypoint":null,
-        "foreground":{"pid":100,"name":"agy"},
-        "record":{"state":"idle","app":"antigravity","owner":{"pid":100,"name":"agy"}},
-        "chain":[
-            {"pid":102,"group":101,"executable":"/bin/sh"},
-            {"pid":101,"group":101,"executable":"/bin/sh"},
-            {"pid":100,"group":100,"executable":"/opt/agy"}
-        ]
-    }));
-    let state = State::new();
-    assert_eq!(hook.bind(&state, "conversation-a", 1), Ok(()));
-    assert_eq!(binding(&state).unwrap().agent, "100@100000");
-    assert_eq!(hook.bind(&state, "conversation-b", 2), Ok(()));
-    assert_eq!(binding(&state).unwrap().session, "conversation-b");
-    assert_eq!(binding(&state).unwrap().runtime, "antigravity");
+    for app in ["antigravity", "agy", "antigravity-cli"] {
+        let hook = Hook::of(&serde_json::json!({
+            "runtime":"antigravity", "entrypoint":null,
+            "foreground":{"pid":100,"name":"agy"},
+            "record":{"state":"idle","app":app,"owner":{"pid":100,"name":"agy"}},
+            "chain":[
+                {"pid":102,"group":101,"executable":"/bin/sh"},
+                {"pid":101,"group":101,"executable":"/bin/sh"},
+                {"pid":100,"group":100,"executable":"/opt/agy"}
+            ]
+        }));
+        let state = State::new();
+        assert_eq!(hook.bind(&state, "conversation-a", 1), Ok(()));
+        assert_eq!(binding(&state).unwrap().agent, "100@100000");
+        assert_eq!(hook.bind(&state, "conversation-b", 2), Ok(()));
+        assert_eq!(binding(&state).unwrap().session, "conversation-b");
+        assert_eq!(binding(&state).unwrap().runtime, "antigravity");
+    }
 }

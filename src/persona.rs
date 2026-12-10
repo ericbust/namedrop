@@ -327,7 +327,16 @@ where
             if mine { " (you)" } else { "" },
             quoted_persona(address),
         );
-        let note = selection_note(address, registered, paused);
+        let note = selection_note(
+            address,
+            registered,
+            paused,
+            setup
+                .panes
+                .iter()
+                .find(|pane| Some(pane.pane_id.as_str()) == address.pane_id.as_deref())
+                .and_then(crate::integration::pane_agent_runtime),
+        );
         rows.push_str(&format!("{row} · {note}\n"));
         compared_rows.push_str(&if mine {
             format!("{row}\n")
@@ -468,12 +477,16 @@ pub(crate) fn selection_note(
     address: &PaneAddressRecord,
     registered: bool,
     paused: bool,
+    agent: Option<crate::AgentRuntime>,
 ) -> &'static str {
     if address.retired {
         return "retired; not selectable";
     }
     if address.pane_type != PaneType::Agent {
         return "named terminal; not a persona collaborator";
+    }
+    if agent == Some(crate::AgentRuntime::Antigravity) {
+        return "incoming delivery unavailable in Antigravity CLI; not selectable";
     }
     readiness(address, registered, paused)
 }
