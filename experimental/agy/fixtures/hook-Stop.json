@@ -1,0 +1,18 @@
+{
+ "artifactDirectoryPath": "/Users/person/.gemini/antigravity-cli/brain/1f862cd4-23aa-4def-849e-b9489dc86858",
+ "continuationActive": false,
+ "conversationId": "1f862cd4-23aa-4def-849e-b9489dc86858",
+ "cwd": "/Users/person/project",
+ "error": "",
+ "executionNum": 0,
+ "fullyIdle": true,
+ "hookEventName": "Stop",
+ "lastUserInput": "What are the session word and the turn word? Reply with just the two words.",
+ "modelName": "gemini-4-neon-high",
+ "rootConversationId": "1f862cd4-23aa-4def-849e-b9489dc86858",
+ "terminationReason": "NO_TOOL_CALL",
+ "transcriptPath": "/Users/person/.gemini/antigravity-cli/brain/1f862cd4-23aa-4def-849e-b9489dc86858/.system_generated/logs/transcript_full.jsonl",
+ "workspacePaths": [
+  "/Users/person/project"
+ ]
+}
