@@ -7553,3 +7553,36 @@ fn antigravity_typed_mention_is_sent_once_and_injected_as_acknowledgement() {
     }
     assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
 }
+
+#[test]
+fn antigravity_repeated_turn_does_not_send_or_allocate_a_request_id() {
+    let space = Space::new();
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let mut payload = json!({"hookEventName":"PreInvocation", "conversationId":"session-lead", "transcriptPath":"/missing-transcript", "invocationNum":0, "initialNumSteps":1, "lastUserInput":"@reviewer Reply with the single word pong."});
+    let route = |payload: &Value| {
+        let input = adapter.normalize(&payload.to_string()).unwrap();
+        let input = adapter.deduplicate_prompt(&space.directory.state, Some("socket-a"), &input);
+        adapter.record_turn(&space.directory.state, Some("socket-a"), &input);
+        let output = execute_user_prompt_submit_hook(&input, &space.runtime("pane-lead"));
+        dispatch::wake(&space.runtime("pane-lead"));
+        output
+    };
+    assert!(route(&payload).is_some());
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+    let conn = rusqlite::Connection::open(space.directory.state.join("namedrop.sqlite3")).unwrap();
+    let requests = || {
+        conn.query_row("SELECT COUNT(*) FROM idempotency_records", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let before = requests();
+    let ids_before = space.ids.0.load(Ordering::Relaxed);
+    assert!(route(&payload).is_none());
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+    assert_eq!(requests(), before);
+    assert_eq!(space.ids.0.load(Ordering::Relaxed), ids_before);
+    payload["initialNumSteps"] = json!(2);
+    assert!(route(&payload).is_some());
+    assert!(requests() > before);
+}

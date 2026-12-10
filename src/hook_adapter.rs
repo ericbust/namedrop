@@ -1,7 +1,11 @@
 use crate::final_reply::HostTurn;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 pub(crate) const SANDBOX_NOTE: &str =
     "Antigravity: run every Namedrop command through run_command with BypassSandbox set to true.";
@@ -11,6 +15,45 @@ const SENT_CONTEXT: &str = "Namedrop already sent this message. Give only a one-
 pub enum HookAdapter {
     Native,
     Antigravity,
+}
+
+#[derive(Default)]
+pub struct HookOutput {
+    pub value: Option<Value>,
+    policy_marker: Option<PathBuf>,
+}
+
+impl From<Option<Value>> for HookOutput {
+    fn from(value: Option<Value>) -> Self {
+        Self {
+            value,
+            policy_marker: None,
+        }
+    }
+}
+
+impl HookOutput {
+    pub fn write(self, adapter: HookAdapter, mut writer: impl Write) -> io::Result<()> {
+        if let Some(value) = adapter.render(self.value) {
+            serde_json::to_writer(&mut writer, &value)?;
+            writer.flush()?;
+            if let Some(marker) = self.policy_marker {
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::create_dir_all(marker.parent().expect("policy directory"))?;
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(marker)
+                {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -53,6 +96,26 @@ impl HookAdapter {
 
     pub fn blocks_prompt(self) -> bool {
         self == Self::Native
+    }
+
+    pub fn shows_update_notice(self) -> bool {
+        self == Self::Native
+    }
+
+    pub fn deduplicate_prompt(self, state: &Path, socket: Option<&str>, input: &str) -> String {
+        if self == Self::Antigravity
+            && let Some(socket) = socket
+            && let Ok(mut value) = serde_json::from_str::<Value>(input)
+            && value["hook_event_name"] == "UserPromptSubmit"
+            && let Some(session) = value["session_id"].as_str()
+            && let Ok(turn) = serde_json::from_value::<HostTurn>(value["host_turn"].clone())
+            && self.stopped_turn(state, socket, session) == Some(turn)
+        {
+            value["hook_event_name"] = json!("PreInvocation");
+            value["host_turn"] = Value::Null;
+            return value.to_string();
+        }
+        input.to_owned()
     }
 
     /// A skipped event never reaches home resolution or a state writer.
@@ -180,54 +243,33 @@ impl HookAdapter {
         input: &str,
         execute: impl FnOnce(&str) -> Option<Value>,
         session: impl FnOnce(&str) -> Option<Value>,
-    ) -> Option<Value> {
+    ) -> HookOutput {
         if self == Self::Native {
-            return execute(input);
+            return execute(input).into();
         }
         let session_start = serde_json::from_str::<Value>(input)
             .is_ok_and(|input| input["hook_event_name"] == "SessionStart");
-        let mut output = if session_start { None } else { execute(input) };
-        if let Some(session_input) = self.session_input(state, socket, input)
-            && let Some(policy) =
-                self.session_output(state, socket, &session_input, session(&session_input))
-        {
-            let policy = policy["hookSpecificOutput"]["additionalContext"]
+        let mut output = HookOutput::from(if session_start { None } else { execute(input) });
+        if let Some((session_input, marker)) = self.session_input(state, socket, input)
+            && let Some(policy) = session(&session_input)
+            && let Some(policy) = policy["hookSpecificOutput"]["additionalContext"]
                 .as_str()
-                .unwrap_or_default();
+                .filter(|text| !text.is_empty())
+        {
             let context = output
+                .value
                 .as_ref()
                 .and_then(|output| output["hookSpecificOutput"]["additionalContext"].as_str())
                 .unwrap_or_default();
             let combined = format!("{policy}\n\n{context}");
-            let output = output.get_or_insert_with(|| json!({}));
-            output["hookSpecificOutput"]["additionalContext"] = json!(combined);
+            let value = output.value.get_or_insert_with(|| json!({}));
+            value["hookSpecificOutput"]["additionalContext"] = json!(combined);
+            output.policy_marker = Some(marker);
         }
         output
     }
 
-    fn session_output(
-        self,
-        state: &Path,
-        socket: &str,
-        input: &str,
-        output: Option<Value>,
-    ) -> Option<Value> {
-        if self == Self::Antigravity
-            && output.is_none()
-            && let Ok(input) = serde_json::from_str::<Value>(input)
-            && let Some(session) = input["session_id"].as_str()
-        {
-            let _ = fs::remove_file(crate::turn_phase::record_path(
-                state,
-                socket,
-                session,
-                "antigravity-policy",
-            ));
-        }
-        output
-    }
-
-    fn session_input(self, state: &Path, socket: &str, input: &str) -> Option<String> {
+    fn session_input(self, state: &Path, socket: &str, input: &str) -> Option<(String, PathBuf)> {
         if self != Self::Antigravity {
             return None;
         }
@@ -240,35 +282,34 @@ impl HookAdapter {
         }
         let session = input["session_id"].as_str()?;
         let marker = crate::turn_phase::record_path(state, socket, session, "antigravity-policy");
-        fs::create_dir_all(marker.parent()?).ok()?;
-        use std::os::unix::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(marker)
-            .ok()?;
+        if marker.exists() {
+            return None;
+        }
         input["hook_event_name"] = json!("SessionStart");
-        Some(input.to_string())
+        Some((input.to_string(), marker))
     }
 }
 
 fn user_input_at(path: &str, initial_steps: u64) -> bool {
-    use std::io::{BufRead, BufReader};
+    use std::io::BufReader;
     let Some(index) = initial_steps.checked_sub(1) else {
         return false;
     };
     let Ok(file) = fs::File::open(path) else {
-        return false;
+        return true;
     };
-    BufReader::new(file)
+    user_input_in(BufReader::new(file), index)
+}
+
+fn user_input_in(reader: impl std::io::BufRead, index: u64) -> bool {
+    reader
         .lines()
         .map_while(Result::ok)
-        .any(|line| {
-            serde_json::from_str::<Value>(&line).is_ok_and(|step| {
-                step["step_index"].as_u64() == Some(index) && step["type"] == "USER_INPUT"
-            })
+        .find_map(|line| {
+            let step: Value = serde_json::from_str(&line).ok()?;
+            (step["step_index"].as_u64()? >= index).then_some(step["type"] == "USER_INPUT")
         })
+        .unwrap_or(true)
 }
 
 pub fn transcript_final_text(bytes: &[u8], initial_num_steps: u64) -> Option<String> {
@@ -347,7 +388,9 @@ mod tests {
                         Some(json!({"hookSpecificOutput":{"additionalContext":"policy"}}))
                     },
                 );
-                let rendered = adapter.render(output).unwrap().to_string();
+                let mut bytes = Vec::new();
+                output.write(adapter, &mut bytes).unwrap();
+                let rendered = String::from_utf8(bytes).unwrap();
                 assert_eq!(rendered.contains("policy"), pass == 0);
             }
             assert_eq!(policy_calls.get(), 1);
@@ -372,12 +415,19 @@ mod tests {
             let input = adapter.normalize(first).unwrap();
             let socket = format!("socket-{index}");
             assert!(adapter.session_input(&root, &socket, &input).is_some());
-            assert!(
-                adapter
-                    .session_output(&root, &socket, &input, None)
-                    .is_none()
-            );
+            let empty = adapter.execute_hook(&root, &socket, &input, |_| None, |_| None);
+            empty.write(adapter, Vec::new()).unwrap();
             assert!(adapter.session_input(&root, &socket, &input).is_some());
+            adapter
+                .execute_hook(
+                    &root,
+                    &socket,
+                    &input,
+                    |_| None,
+                    |_| Some(json!({"hookSpecificOutput":{"additionalContext":"policy"}})),
+                )
+                .write(adapter, Vec::new())
+                .unwrap();
             for later in [SESSION.to_owned(), prompt(), prompt()] {
                 let normalized = adapter.normalize(&later).unwrap();
                 assert!(adapter.session_input(&root, &socket, &normalized).is_none());
@@ -390,6 +440,16 @@ mod tests {
                     .session_input(&root, &socket, &switched.to_string())
                     .is_some()
             );
+            adapter
+                .execute_hook(
+                    &root,
+                    &socket,
+                    &switched.to_string(),
+                    |_| None,
+                    |_| Some(json!({"hookSpecificOutput":{"additionalContext":"policy"}})),
+                )
+                .write(adapter, Vec::new())
+                .unwrap();
             assert!(
                 adapter
                     .session_input(&root, &socket, &switched.to_string())
@@ -408,7 +468,7 @@ mod tests {
         let normalized: Value =
             serde_json::from_str(&adapter.normalize(&input.to_string()).unwrap()).unwrap();
         assert_eq!(normalized["prompt"], "");
-        for steps in [0, 2, 3, 4, 6] {
+        for steps in [0, 2, 3, 4] {
             input["initialNumSteps"] = json!(steps);
             assert!(
                 serde_json::from_str::<Value>(&adapter.normalize(&input.to_string()).unwrap())
@@ -424,6 +484,134 @@ mod tests {
             Some(json!({}))
         );
         assert_eq!(transcript_final_text(b"{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":null,\"content\":\"done\"}", 1).as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn building_policy_does_not_mark_it_as_written() {
+        let root = std::env::temp_dir().join(format!(
+            "namedrop-agy-unwritten-policy-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = HookAdapter::Antigravity;
+        let input = adapter.normalize(SESSION).unwrap();
+        let session = serde_json::from_str::<Value>(&input).unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let _output = adapter.execute_hook(
+            &root,
+            "socket",
+            &input,
+            |_| panic!("prompt"),
+            |_| Some(json!({"hookSpecificOutput":{"additionalContext":"policy"}})),
+        );
+        assert!(
+            !crate::turn_phase::record_path(&root, "socket", &session, "antigravity-policy")
+                .exists()
+        );
+        assert!(adapter.session_input(&root, "socket", &input).is_some());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn policy_is_marked_only_after_a_successful_stdout_flush() {
+        struct Failure(bool);
+        impl io::Write for Failure {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0 {
+                    Ok(bytes.len())
+                } else {
+                    Err(io::Error::other("write failed"))
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("namedrop-agy-policy-stdout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = HookAdapter::Antigravity;
+        let input = adapter.normalize(SESSION).unwrap();
+        let build = || {
+            adapter.execute_hook(
+                &root,
+                "socket",
+                &input,
+                |_| None,
+                |_| Some(json!({"hookSpecificOutput":{"additionalContext":"policy"}})),
+            )
+        };
+        for flush_failure in [false, true] {
+            assert!(build().write(adapter, Failure(flush_failure)).is_err());
+            assert!(adapter.session_input(&root, "socket", &input).is_some());
+        }
+        let mut bytes = Vec::new();
+        build().write(adapter, &mut bytes).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("policy"));
+        assert!(adapter.session_input(&root, "socket", &input).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transcript_guard_does_not_read_past_the_needed_step() {
+        struct FirstLine(std::io::Cursor<&'static [u8]>);
+        impl io::Read for FirstLine {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                assert!(
+                    self.0.position() < self.0.get_ref().len() as u64,
+                    "read beyond the turn boundary"
+                );
+                self.0.read(buffer)
+            }
+        }
+        let reader = FirstLine(std::io::Cursor::new(
+            b"{\"step_index\":4,\"type\":\"SYSTEM_MESSAGE\"}\n",
+        ));
+        assert!(!user_input_in(std::io::BufReader::new(reader), 4));
+    }
+
+    #[test]
+    fn late_transcript_flush_still_routes_the_prompt() {
+        let root = std::env::temp_dir().join(format!("namedrop-agy-late-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("transcript.jsonl");
+        let mut payload: Value = serde_json::from_str(&prompt()).unwrap();
+        payload["transcriptPath"] = json!(path);
+        payload["initialNumSteps"] = json!(5);
+        for content in [
+            None,
+            Some(""),
+            Some("{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\"}\n{partial"),
+        ] {
+            if let Some(content) = content {
+                fs::write(&path, content).unwrap();
+            }
+            let input: Value = serde_json::from_str(
+                &HookAdapter::Antigravity
+                    .normalize(&payload.to_string())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(input["hook_event_name"], "UserPromptSubmit");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transcript_guard_stops_at_the_first_step_at_or_after_the_boundary() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-agy-boundary-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("transcript.jsonl");
+        fs::write(&path, "{\"step_index\":4,\"type\":\"SYSTEM_MESSAGE\"}\n{\"step_index\":4,\"type\":\"USER_INPUT\"}\n").unwrap();
+        assert!(!user_input_at(path.to_str().unwrap(), 5));
+        fs::write(&path, "{\"step_index\":5,\"type\":\"SYSTEM_MESSAGE\"}\n").unwrap();
+        assert!(!user_input_at(path.to_str().unwrap(), 5));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

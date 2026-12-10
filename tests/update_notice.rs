@@ -787,3 +787,49 @@ fn installed_session_start_wrappers_are_release_independent() {
         );
     }
 }
+
+#[test]
+fn antigravity_session_start_does_not_consume_the_native_notice() {
+    let f = Fixture::new();
+    if update_profile::isolate(&f.root, &f.home) {
+        return;
+    }
+    f.seed("9.10.0");
+    let run = |runtime: &str, payload: Value| {
+        let mut child = f
+            .command(&[
+                "hook",
+                "session-start",
+                "--state-directory",
+                f.state.to_str().unwrap(),
+            ])
+            .env("NAMEDROP_HOOK_RUNTIME", runtime)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{runtime}: {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let agy = run(
+        "antigravity",
+        json!({"hookEventName":"SessionStart", "conversationId":"agy", "transcriptPath":"/missing"}),
+    );
+    assert!(agy.get("systemMessage").is_none());
+    assert!(!f.state.join("update-notice.json").exists());
+    let claude = run(
+        "claude",
+        json!({"hook_event_name":"SessionStart", "session_id":"claude", "source":"startup"}),
+    );
+    assert!(claude["systemMessage"].as_str().unwrap().contains("9.10.0"));
+    assert!(f.state.join("update-notice.json").exists());
+}

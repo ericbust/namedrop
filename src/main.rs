@@ -1853,6 +1853,11 @@ fn run_context_hook(
         return ExitCode::SUCCESS;
     };
     let home::HookHome { kind, location } = home::context_hook(state_directory, &input, inherited);
+    let input = adapter.deduplicate_prompt(
+        state_directory,
+        endpoint_of(location.clone()).as_deref(),
+        &input,
+    );
     adapter.record_turn(
         state_directory,
         endpoint_of(location.clone()).as_deref(),
@@ -1869,49 +1874,50 @@ fn run_context_hook(
         state_directory,
         env::var_os("PLUGIN_ROOT").as_deref().map(Path::new),
     );
-    let mut output = namedrop::execute_codex_app_server_hook(&input, kind).or_else(|| {
-        with_runtime_at(state_directory, inherited, |runtime| {
-            let _ = namedrop::deferred_commands::ensure_worker(
-                runtime.state_directory,
-                runtime.session_socket_id,
-            );
-            let output = adapter.execute_hook(
-                runtime.state_directory,
-                runtime.session_socket_id,
-                &input,
-                |input| execute(input, runtime),
-                |input| namedrop::execute_session_start_hook(input, runtime),
-            );
-            Ok(output)
+    let mut output = namedrop::execute_codex_app_server_hook(&input, kind)
+        .map(|value| namedrop::hook_adapter::HookOutput::from(Some(value)))
+        .or_else(|| {
+            with_runtime_at(state_directory, inherited, |runtime| {
+                let _ = namedrop::deferred_commands::ensure_worker(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                );
+                let output = adapter.execute_hook(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                    &input,
+                    |input| execute(input, runtime),
+                    |input| namedrop::execute_session_start_hook(input, runtime),
+                );
+                Ok(output)
+            })
+            .ok()
         })
-        .ok()
-        .flatten()
-    });
-    if serde_json::from_str::<serde_json::Value>(&input)
-        .is_ok_and(|input| input["hook_event_name"] == "SessionStart")
+        .unwrap_or_default();
+    if adapter.shows_update_notice()
+        && serde_json::from_str::<serde_json::Value>(&input)
+            .is_ok_and(|input| input["hook_event_name"] == "SessionStart")
     {
-        output = namedrop::update_check::session_notice(
+        output.value = namedrop::update_check::session_notice(
             &input,
             state_directory,
             SystemClock.now_unix_ms(),
-            output,
+            output.value.take(),
         );
     }
     if adapter.blocks_prompt()
-        && let (Some(prompted), Some(output)) = (&prompted, &output)
+        && let (Some(prompted), Some(output)) = (&prompted, &output.value)
         && output["decision"] == "block"
     {
         prompted.blocked(state_directory);
     }
-    if output.as_ref().is_some_and(|output| {
+    if output.value.as_ref().is_some_and(|output| {
         output["decision"] == "block" && output["reason"] == namedrop::MESSAGE_SENT
     }) && let Err(error) = start_mailbox_wake(state_directory, location.as_ref())
     {
         eprintln!("could not wake Namedrop delivery: {error}");
     }
-    if let Some(output) = adapter.render(output) {
-        let _ = serde_json::to_writer(io::stdout().lock(), &output);
-    }
+    let _ = output.write(adapter, io::stdout().lock());
     ExitCode::SUCCESS
 }
 

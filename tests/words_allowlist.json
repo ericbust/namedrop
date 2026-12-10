@@ -1212,10 +1212,10 @@
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
         [1575, "HERDR_PLUGIN_EVENT_JSON"],
-        [2037, "HERDR_PLUGIN_EVENT_JSON"],
+        [2043, "HERDR_PLUGIN_EVENT_JSON"],
         [1589, "HERDR_PLUGIN_EVENT"],
         [1590, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [2038, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [2044, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1223,7 +1223,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1870, "PLUGIN_ROOT"]
+        [1875, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1239,7 +1239,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1974, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1980, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
