@@ -10,3 +10,6 @@ __pycache__/
 
 /experimental/channels/node_modules/
 /experimental/channels/dist/
+
+# Local agent worktrees
+.claude/worktrees/
