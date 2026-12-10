@@ -697,17 +697,21 @@ where
         })
         .map_err(|error| error.to_string())?;
     let automatic = crate::hook_adapter::HookAdapter::for_runtime(agent_runtime)
-        .registers_without_prompt()
-        || match runtime.mux.endpoint().kind {
-            crate::mux::MuxKind::Hc => true,
-            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
-                address.as_ref().is_some_and(|address| {
-                    address
-                        .role_description
-                        .starts_with("Native collaborator addressed as @")
-                })
-            }
-        };
+        .registers_without_prompt(runtime.state_directory, agent_session_id.as_str())
+        || (agent_runtime != AgentRuntime::Antigravity
+            && match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Hc => true,
+                crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
+                    address.as_ref().is_some_and(|address| {
+                        address
+                            .role_description
+                            .starts_with("Native collaborator addressed as @")
+                    })
+                }
+            });
+    if agent_runtime == AgentRuntime::Antigravity && !automatic {
+        return Ok(());
+    }
     if automatic {
         return automatically_register_integration(
             address_id,
@@ -1160,13 +1164,33 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                     .keys()
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
-                ["antigravity", "claude-code", "codex"]
+                if home.join(".gemini/antigravity-cli").exists() {
+                    vec!["antigravity", "claude-code", "codex"]
+                } else {
+                    vec!["claude-code", "codex"]
+                }
             );
             let pane = discovered
                 .panes
                 .iter()
                 .find(|pane| pane.pane_id == "pane")
                 .unwrap();
+            if agent_runtime == AgentRuntime::Antigravity {
+                onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
+                let registered = StateStore::open(&state)
+                    .unwrap()
+                    .transaction(|tx| {
+                        tx.active_integration_registration(&namespace, &address, &session)
+                    })
+                    .unwrap();
+                assert!(registered.is_none());
+                assert!(host.attempts().is_empty());
+                crate::hook_runs::record_hook_run(
+                    &json!({"session_id":"session", "antigravity":true}).to_string(),
+                    &state,
+                    None,
+                );
+            }
             onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
             let registration = StateStore::open(&state)
                 .unwrap()

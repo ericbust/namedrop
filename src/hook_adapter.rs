@@ -18,8 +18,10 @@ pub enum HookAdapter {
 struct AntigravityInput {
     hook_event_name: String,
     conversation_id: String,
-    root_conversation_id: String,
+    #[serde(default)]
+    root_conversation_id: Option<String>,
     transcript_path: String,
+    #[serde(default)]
     last_user_input: String,
     invocation_num: Option<u64>,
     initial_num_steps: Option<u64>,
@@ -45,8 +47,8 @@ impl HookAdapter {
         }
     }
 
-    pub(crate) fn registers_without_prompt(self) -> bool {
-        self == Self::Antigravity
+    pub(crate) fn registers_without_prompt(self, state: &Path, session: &str) -> bool {
+        self == Self::Antigravity && crate::hook_runs::ran(state, session)
     }
 
     pub fn blocks_prompt(self) -> bool {
@@ -60,19 +62,26 @@ impl HookAdapter {
         }
         let input: AntigravityInput = serde_json::from_str(input).ok()?;
         if input.conversation_id.trim().is_empty()
-            || input.conversation_id != input.root_conversation_id
+            || input
+                .root_conversation_id
+                .as_ref()
+                .is_some_and(|root| root != &input.conversation_id)
         {
             return None;
         }
         let (event, turn) = match input.hook_event_name.as_str() {
             "SessionStart" => ("SessionStart", None),
-            "PreInvocation" if input.invocation_num == Some(0) => (
-                "UserPromptSubmit",
-                Some(HostTurn::antigravity(
-                    &input.conversation_id,
-                    input.initial_num_steps?,
-                )),
-            ),
+            "PreInvocation" if input.invocation_num == Some(0) => {
+                let steps = input.initial_num_steps?;
+                if user_input_at(&input.transcript_path, steps) {
+                    (
+                        "UserPromptSubmit",
+                        Some(HostTurn::antigravity(&input.conversation_id, steps)),
+                    )
+                } else {
+                    ("PreInvocation", None)
+                }
+            }
             "Stop"
                 if input.termination_reason.as_deref() == Some("NO_TOOL_CALL")
                     && input.fully_idle == Some(true)
@@ -92,6 +101,7 @@ impl HookAdapter {
                 "cwd": input.cwd,
                 "source": "resume",
                 "host_turn": turn,
+                "antigravity": true,
             })
             .to_string(),
         )
@@ -106,9 +116,6 @@ impl HookAdapter {
         };
         let mut context = Vec::new();
         if let Some(text) = output["hookSpecificOutput"]["additionalContext"].as_str() {
-            context.push(text);
-        }
-        if let Some(text) = output["systemMessage"].as_str() {
             context.push(text);
         }
         if output["decision"] == "block" && output["reason"] == crate::MESSAGE_SENT {
@@ -166,17 +173,102 @@ impl HookAdapter {
         }
     }
 
-    pub fn session_input(self, input: &str) -> Option<String> {
+    pub fn execute_hook(
+        self,
+        state: &Path,
+        socket: &str,
+        input: &str,
+        execute: impl FnOnce(&str) -> Option<Value>,
+        session: impl FnOnce(&str) -> Option<Value>,
+    ) -> Option<Value> {
+        if self == Self::Native {
+            return execute(input);
+        }
+        let session_start = serde_json::from_str::<Value>(input)
+            .is_ok_and(|input| input["hook_event_name"] == "SessionStart");
+        let mut output = if session_start { None } else { execute(input) };
+        if let Some(session_input) = self.session_input(state, socket, input)
+            && let Some(policy) =
+                self.session_output(state, socket, &session_input, session(&session_input))
+        {
+            let policy = policy["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .unwrap_or_default();
+            let context = output
+                .as_ref()
+                .and_then(|output| output["hookSpecificOutput"]["additionalContext"].as_str())
+                .unwrap_or_default();
+            let combined = format!("{policy}\n\n{context}");
+            let output = output.get_or_insert_with(|| json!({}));
+            output["hookSpecificOutput"]["additionalContext"] = json!(combined);
+        }
+        output
+    }
+
+    fn session_output(
+        self,
+        state: &Path,
+        socket: &str,
+        input: &str,
+        output: Option<Value>,
+    ) -> Option<Value> {
+        if self == Self::Antigravity
+            && output.is_none()
+            && let Ok(input) = serde_json::from_str::<Value>(input)
+            && let Some(session) = input["session_id"].as_str()
+        {
+            let _ = fs::remove_file(crate::turn_phase::record_path(
+                state,
+                socket,
+                session,
+                "antigravity-policy",
+            ));
+        }
+        output
+    }
+
+    fn session_input(self, state: &Path, socket: &str, input: &str) -> Option<String> {
         if self != Self::Antigravity {
             return None;
         }
         let mut input: Value = serde_json::from_str(input).ok()?;
-        if input["hook_event_name"] != "UserPromptSubmit" {
+        if input["hook_event_name"] != "UserPromptSubmit"
+            && input["hook_event_name"] != "SessionStart"
+            && input["hook_event_name"] != "PreInvocation"
+        {
             return None;
         }
+        let session = input["session_id"].as_str()?;
+        let marker = crate::turn_phase::record_path(state, socket, session, "antigravity-policy");
+        fs::create_dir_all(marker.parent()?).ok()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(marker)
+            .ok()?;
         input["hook_event_name"] = json!("SessionStart");
         Some(input.to_string())
     }
+}
+
+fn user_input_at(path: &str, initial_steps: u64) -> bool {
+    use std::io::{BufRead, BufReader};
+    let Some(index) = initial_steps.checked_sub(1) else {
+        return false;
+    };
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| {
+            serde_json::from_str::<Value>(&line).is_ok_and(|step| {
+                step["step_index"].as_u64() == Some(index) && step["type"] == "USER_INPUT"
+            })
+        })
 }
 
 pub fn transcript_final_text(bytes: &[u8], initial_num_steps: u64) -> Option<String> {
@@ -194,7 +286,7 @@ pub fn transcript_final_text(bytes: &[u8], initial_num_steps: u64) -> Option<Str
         if record["type"] == "PLANNER_RESPONSE"
             && record
                 .get("tool_calls")
-                .is_none_or(|calls| calls.as_array().is_some_and(Vec::is_empty))
+                .is_none_or(|calls| calls.is_null() || calls.as_array().is_some_and(Vec::is_empty))
         {
             text = record["content"]
                 .as_str()
@@ -213,11 +305,150 @@ mod tests {
     const STOP: &str = include_str!("../experimental/agy/fixtures/hook-Stop.json");
     const TRANSCRIPT: &[u8] = include_bytes!("../experimental/agy/fixtures/transcript.jsonl");
 
+    fn prompt() -> String {
+        let mut input: Value = serde_json::from_str(PROMPT).unwrap();
+        input["transcriptPath"] = json!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/experimental/agy/fixtures/transcript.jsonl"
+        ));
+        input.to_string()
+    }
+
+    #[test]
+    fn antigravity_executes_policy_and_prompt_handlers_once_at_their_own_boundaries() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-agy-handlers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = HookAdapter::Antigravity;
+        for (index, first) in [SESSION.to_owned(), prompt()].iter().enumerate() {
+            let policy_calls = std::cell::Cell::new(0);
+            let prompt_calls = std::cell::Cell::new(0);
+            let socket = format!("socket-{index}");
+            for (pass, input) in [first.to_owned(), prompt(), prompt()].iter().enumerate() {
+                let input = adapter.normalize(input).unwrap();
+                let output = adapter.execute_hook(
+                    &root,
+                    &socket,
+                    &input,
+                    |input| {
+                        assert_eq!(
+                            serde_json::from_str::<Value>(input).unwrap()["hook_event_name"],
+                            "UserPromptSubmit"
+                        );
+                        prompt_calls.set(prompt_calls.get() + 1);
+                        Some(json!({"decision":"block","reason":crate::MESSAGE_SENT}))
+                    },
+                    |input| {
+                        assert_eq!(
+                            serde_json::from_str::<Value>(input).unwrap()["hook_event_name"],
+                            "SessionStart"
+                        );
+                        policy_calls.set(policy_calls.get() + 1);
+                        Some(json!({"hookSpecificOutput":{"additionalContext":"policy"}}))
+                    },
+                );
+                let rendered = adapter.render(output).unwrap().to_string();
+                assert_eq!(rendered.contains("policy"), pass == 0);
+            }
+            assert_eq!(policy_calls.get(), 1);
+            assert_eq!(prompt_calls.get(), if index == 0 { 2 } else { 3 });
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn antigravity_policy_runs_once_per_endpoint_and_conversation_on_either_start_path() {
+        let root = std::env::temp_dir().join(format!("namedrop-agy-policy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = HookAdapter::Antigravity;
+        for (index, first) in [SESSION.to_owned(), prompt(), {
+            let mut input: Value = serde_json::from_str(&prompt()).unwrap();
+            input["initialNumSteps"] = json!(4);
+            input.to_string()
+        }]
+        .iter()
+        .enumerate()
+        {
+            let input = adapter.normalize(first).unwrap();
+            let socket = format!("socket-{index}");
+            assert!(adapter.session_input(&root, &socket, &input).is_some());
+            assert!(
+                adapter
+                    .session_output(&root, &socket, &input, None)
+                    .is_none()
+            );
+            assert!(adapter.session_input(&root, &socket, &input).is_some());
+            for later in [SESSION.to_owned(), prompt(), prompt()] {
+                let normalized = adapter.normalize(&later).unwrap();
+                assert!(adapter.session_input(&root, &socket, &normalized).is_none());
+            }
+            let mut switched: Value =
+                serde_json::from_str(&adapter.normalize(&prompt()).unwrap()).unwrap();
+            switched["session_id"] = json!("resumed-conversation");
+            assert!(
+                adapter
+                    .session_input(&root, &socket, &switched.to_string())
+                    .is_some()
+            );
+            assert!(
+                adapter
+                    .session_input(&root, &socket, &switched.to_string())
+                    .is_none()
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn antigravity_optional_fields_and_background_invocations_do_not_replay_input() {
+        let adapter = HookAdapter::Antigravity;
+        let mut input: Value = serde_json::from_str(&prompt()).unwrap();
+        input.as_object_mut().unwrap().remove("rootConversationId");
+        input.as_object_mut().unwrap().remove("lastUserInput");
+        let normalized: Value =
+            serde_json::from_str(&adapter.normalize(&input.to_string()).unwrap()).unwrap();
+        assert_eq!(normalized["prompt"], "");
+        for steps in [0, 2, 3, 4, 6] {
+            input["initialNumSteps"] = json!(steps);
+            assert!(
+                serde_json::from_str::<Value>(&adapter.normalize(&input.to_string()).unwrap())
+                    .unwrap()["hook_event_name"]
+                    == "PreInvocation",
+                "steps {steps}"
+            );
+        }
+        input["initialNumSteps"] = json!(5);
+        assert!(adapter.normalize(&input.to_string()).is_some());
+        assert_eq!(
+            adapter.render(Some(json!({"systemMessage":"update"}))),
+            Some(json!({}))
+        );
+        assert_eq!(transcript_final_text(b"{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":null,\"content\":\"done\"}", 1).as_deref(), Some("done"));
+    }
+
+    #[test]
+    fn antigravity_registration_requires_a_namedrop_hook_run() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-agy-registration-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = HookAdapter::Antigravity;
+        assert!(!adapter.registers_without_prompt(&root, "conversation"));
+        crate::hook_runs::record_hook_run(
+            &json!({"session_id":"conversation", "antigravity":true}).to_string(),
+            &root,
+            None,
+        );
+        assert!(adapter.registers_without_prompt(&root, "conversation"));
+        assert!(!adapter.registers_without_prompt(&root, "other"));
+        assert!(!HookAdapter::Native.registers_without_prompt(&root, "conversation"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn antigravity_recorded_events_normalize_to_the_shared_handlers() {
         for (fixture, event) in [
             (SESSION, "SessionStart"),
-            (PROMPT, "UserPromptSubmit"),
+            (prompt().as_str(), "UserPromptSubmit"),
             (STOP, "Stop"),
         ] {
             let normalized: Value =
@@ -257,7 +488,7 @@ mod tests {
             json!({"initialNumSteps":null}),
             json!({"invocationNum":null}),
         ] {
-            let mut payload: Value = serde_json::from_str(PROMPT).unwrap();
+            let mut payload: Value = serde_json::from_str(&prompt()).unwrap();
             payload
                 .as_object_mut()
                 .unwrap()
@@ -290,7 +521,7 @@ mod tests {
         let adapter = HookAdapter::Antigravity;
         assert_eq!(adapter.render(None), Some(json!({})));
         assert_eq!(adapter.render(Some(json!({}))), Some(json!({})));
-        assert_eq!(adapter.render(Some(json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"policy"}, "systemMessage":"update"}))), Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":format!("{SANDBOX_NOTE}\n\npolicy\n\nupdate")}}]})));
+        assert_eq!(adapter.render(Some(json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"policy"}, "systemMessage":"update"}))), Some(json!({"injectSteps":[{"systemMessage":{"systemMessage":format!("{SANDBOX_NOTE}\n\npolicy")}}]})));
         assert_eq!(
             adapter.render(Some(
                 json!({"decision":"block", "reason":crate::MESSAGE_SENT})
@@ -325,7 +556,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("namedrop-agy-turn-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let adapter = HookAdapter::Antigravity;
-        let input = adapter.normalize(PROMPT).unwrap();
+        let input = adapter.normalize(&prompt()).unwrap();
         let payload: Value = serde_json::from_str(&input).unwrap();
         let session = payload["session_id"].as_str().unwrap();
         adapter.record_turn(&root, Some("socket"), &input);
@@ -335,7 +566,7 @@ mod tests {
         );
         assert_eq!(adapter.stopped_turn(&root, "other", session), None);
         assert_eq!(adapter.stopped_turn(&root, "socket", "other"), None);
-        let mut next: Value = serde_json::from_str(PROMPT).unwrap();
+        let mut next: Value = serde_json::from_str(&prompt()).unwrap();
         next["initialNumSteps"] = json!(5);
         adapter.record_turn(
             &root,

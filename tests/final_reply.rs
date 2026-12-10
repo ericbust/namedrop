@@ -7470,6 +7470,10 @@ fn antigravity_normalized_delivery_arms_the_shared_claim_and_settles_at_stop() {
     payload["conversationId"] = json!("session-reviewer");
     payload["rootConversationId"] = json!("session-reviewer");
     payload["lastUserInput"] = json!(space.as_typed(&ask.to_string()));
+    payload["transcriptPath"] = json!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/experimental/agy/fixtures/transcript.jsonl"
+    ));
     let input = adapter.normalize(&payload.to_string()).unwrap();
     let output = adapter
         .render(execute_user_prompt_submit_hook(
@@ -7523,7 +7527,7 @@ fn antigravity_normalized_delivery_arms_the_shared_claim_and_settles_at_stop() {
 fn antigravity_typed_mention_is_sent_once_and_injected_as_acknowledgement() {
     let space = Space::new();
     let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
-    let payload = json!({"hookEventName":"PreInvocation", "conversationId":"session-lead", "rootConversationId":"session-lead", "transcriptPath":"/unused", "invocationNum":0, "initialNumSteps":1, "lastUserInput":"@reviewer Reply with the single word pong."});
+    let mut payload = json!({"hookEventName":"PreInvocation", "conversationId":"session-lead", "rootConversationId":"session-lead", "transcriptPath":concat!(env!("CARGO_MANIFEST_DIR"), "/experimental/agy/fixtures/transcript.jsonl"), "invocationNum":0, "initialNumSteps":1, "lastUserInput":"@reviewer Reply with the single word pong."});
     let input = adapter.normalize(&payload.to_string()).unwrap();
     let output = adapter
         .render(execute_user_prompt_submit_hook(
@@ -7541,5 +7545,11 @@ fn antigravity_typed_mention_is_sent_once_and_injected_as_acknowledgement() {
         "{context}"
     );
     dispatch::wake(&space.runtime("pane-lead"));
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+    for steps in [2, 3, 4] {
+        payload["initialNumSteps"] = json!(steps);
+        let input = adapter.normalize(&payload.to_string()).unwrap();
+        assert!(execute_user_prompt_submit_hook(&input, &space.runtime("pane-lead")).is_none());
+    }
     assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
 }

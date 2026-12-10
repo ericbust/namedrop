@@ -1875,16 +1875,13 @@ fn run_context_hook(
                 runtime.state_directory,
                 runtime.session_socket_id,
             );
-            let mut output = execute(&input, runtime);
-            if let Some(session_input) = adapter.session_input(&input)
-                && let Some(policy) = namedrop::execute_session_start_hook(&session_input, runtime)
-            {
-                let policy = policy["hookSpecificOutput"]["additionalContext"].as_str().unwrap_or_default();
-                let context = output.as_ref().and_then(|output| output["hookSpecificOutput"]["additionalContext"].as_str()).unwrap_or_default();
-                if output.as_ref().is_none_or(|output| output["decision"] != "block") {
-                    output = Some(serde_json::json!({"hookSpecificOutput": {"additionalContext": format!("{policy}\n\n{context}")}}));
-                }
-            }
+            let output = adapter.execute_hook(
+                runtime.state_directory,
+                runtime.session_socket_id,
+                &input,
+                |input| execute(input, runtime),
+                |input| namedrop::execute_session_start_hook(input, runtime),
+            );
             Ok(output)
         })
         .ok()
