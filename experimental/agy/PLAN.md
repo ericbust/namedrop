@@ -31,7 +31,7 @@ Antigravity CLI 1.5.28 on macOS, run in an isolated `HOME` with a logging hook o
 
 ## Screen
 
-Idle prompt: a `>` line between two full-width `─` rules, then a footer starting `? for shortcuts` with the mode and model (`auto · Gemini 4 Neon · high`). A typed draft follows the `>`. Working shows a braille spinner with `Working…`/`Loading…`. Permission prompts read `Run this command?`, `Allow access to this URL?`, `Allow calling this tool?`. Busy-time typing is queued by default.
+Idle prompt: a `>` line between two full-width `─` rules, then a footer starting `? for shortcuts` with the mode and model (`auto · Gemini 4 Neon · high`). A typed draft follows the `>`. Working shows a braille spinner with `Working…`/`Loading…`. Permission prompts read `Run this command?`, `Allow access to this URL?`, `Allow calling this tool?`. Text typed while `agy` works is queued (`▸ <text> (alt+m to send immediately)`, footer `Press up to edit queued messages`) and runs after the turn. On Rex, `agy`'s OSC 7501 status gives `idle`, `working` (with `msg`, such as `Run Shell Command Sleep`) and `done`. The empty prompt shows a faint placeholder after `>`; a draft replaces it and hides the `? for shortcuts` footer. Rex-rendered captures of each state are in [fixtures/screens/](fixtures/screens/).
 
 ## Plan
 

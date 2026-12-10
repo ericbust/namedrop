@@ -1,0 +1,10 @@
+{
+ "records": [
+  {
+   "state": "working",
+   "app": "antigravity",
+   "effective_app": "antigravity",
+   "msg": "Run Shell Command Sleep"
+  }
+ ]
+}
