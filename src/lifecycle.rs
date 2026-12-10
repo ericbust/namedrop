@@ -62,7 +62,11 @@ impl DiscoveredPane {
     }
 
     pub fn occupant_label(&self) -> Option<&str> {
-        self.agent.as_ref()?.label.as_deref()
+        let agent = self.agent.as_ref()?;
+        if agent.kind == AgentKind::Known(crate::AgentRuntime::Antigravity) {
+            return Some("Antigravity CLI");
+        }
+        agent.label.as_deref()
     }
 
     pub fn accepts_prompt(&self) -> bool {

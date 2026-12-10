@@ -154,6 +154,7 @@ impl SubagentSighting {
             .map(AgentSessionId::new);
         let declared_kind = raw.agent_type.as_deref().and_then(SubagentText::parse);
         let (kind, name) = match (host, edge) {
+            (AgentRuntime::Antigravity, _) => return None,
             (AgentRuntime::ClaudeCode, SubagentEdge::Start) => (declared_kind, None),
             (AgentRuntime::ClaudeCode, SubagentEdge::Stop) => {
                 let (meta_kind, meta_name) = raw

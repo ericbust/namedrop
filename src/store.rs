@@ -2654,13 +2654,11 @@ impl StateTransaction<'_> {
                 |row| row.get::<_, String>(0),
             )
             .optional()?;
-        Ok(runtime.map(|runtime| {
-            if runtime == "claude-code" {
-                crate::AgentRuntime::ClaudeCode
-            } else {
-                crate::AgentRuntime::Codex
-            }
-        }))
+        Ok(match runtime.as_deref() {
+            Some("claude-code") => Some(crate::AgentRuntime::ClaudeCode),
+            Some("codex") => Some(crate::AgentRuntime::Codex),
+            _ => None,
+        })
     }
 
     pub(crate) fn thread_agent_participants(

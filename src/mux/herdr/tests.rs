@@ -1529,3 +1529,14 @@ fn a_plugin_event_must_match_its_hook_and_operation_and_schema() {
     let extra = json!({"type": "pane_closed", "pane_id": "p1", "workspace_id": "w1", "new": 1});
     assert!(decode_operation_input("event.pane-lifecycle", extra).is_err());
 }
+
+#[test]
+fn antigravity_agent_words_are_known_and_other_agents_stay_other() {
+    for word in ["agy", "antigravity", "antigravity-cli"] {
+        assert_eq!(
+            wire::agent_kind(word),
+            AgentKind::Known(AgentRuntime::Antigravity)
+        );
+    }
+    assert_eq!(wire::agent_kind("other"), AgentKind::Other("other".into()));
+}

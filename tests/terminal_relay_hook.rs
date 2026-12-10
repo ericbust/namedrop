@@ -108,6 +108,7 @@ fn both_installed_stop_hooks_return_before_the_worker_settles_a_claim() {
         let (identity, turn) = match runtime {
             AgentRuntime::ClaudeCode => ("prompt_id", HostTurn::from_ids(Some("first-turn"), None)),
             AgentRuntime::Codex => ("turn_id", HostTurn::from_ids(None, Some("first-turn"))),
+            AgentRuntime::Antigravity => unreachable!("Antigravity has no hooks"),
         };
         arm_claim(&fixture, &turn.unwrap());
         let mut payload = json!({"hook_event_name":"Stop", "session_id":"session", "last_assistant_message":"Thanks, noted."});

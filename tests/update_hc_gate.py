@@ -15,6 +15,17 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import update
 
 
+class RuntimeRecognition(unittest.TestCase):
+    def test_only_codex_records_require_codex_migration(self):
+        for agent in ('codex', 'claude', 'claude-code', 'antigravity', 'agy',
+                      'antigravity-cli', 'other', None):
+            for pane in ({'agent': agent}, {'agent_session': {'agent': agent}}):
+                with self.subTest(pane=pane):
+                    self.assertEqual(update.is_codex(pane), agent == 'codex')
+        self.assertFalse(update.is_codex({}))
+        self.assertFalse(update.is_codex({'agent_session': None}))
+
+
 class HcUpdateGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='nd-update-hc-')

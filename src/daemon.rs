@@ -172,6 +172,7 @@ pub(crate) mod tests {
                 "REX_SERVER",
                 "CLAUDE_CODE_SESSION_ID",
                 "CODEX_SESSION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID",
                 "CODEX_THREAD_ID",
                 "CLAUDE_SESSION_ID",
                 "NAMEDROP_HOOK_RUNTIME",
@@ -200,7 +201,7 @@ pub(crate) mod tests {
             }
             assert_eq!(
                 environment.len(),
-                if timeouts { 27 } else { 25 },
+                if timeouts { 28 } else { 26 },
                 "{environment:?}"
             );
         }

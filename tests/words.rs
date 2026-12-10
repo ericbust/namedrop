@@ -795,6 +795,7 @@ fn homes(words: &mut Words, root: &Path) {
         world = match agent {
             Some(AgentRuntime::Codex) => world.codex(),
             Some(AgentRuntime::ClaudeCode) => world.claude(),
+            Some(AgentRuntime::Antigravity) => world.antigravity(),
             None => world,
         };
         if agent.is_some() && identified {

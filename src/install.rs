@@ -175,25 +175,30 @@ enum CodexMarketplaceConfiguration {
 /// The path components each supported runtime already discovers skills under,
 /// relative to an installation root: the user's home directory in production and
 /// an isolated root in tests.
-fn package_components(runtime: AgentRuntime) -> [&'static str; 3] {
+fn package_components(runtime: AgentRuntime) -> Option<[&'static str; 3]> {
     match runtime {
-        AgentRuntime::Codex => [".agents", "skills", "namedrop"],
-        AgentRuntime::ClaudeCode => [".claude", "skills", "namedrop"],
+        AgentRuntime::Codex => Some([".agents", "skills", "namedrop"]),
+        AgentRuntime::ClaudeCode => Some([".claude", "skills", "namedrop"]),
+        AgentRuntime::Antigravity => None,
     }
 }
 
-/// The dedicated package directory for one runtime under an installation root.
+/// The dedicated package directory for a packaged runtime under an installation root.
 pub fn package_directory(root: &Path, runtime: AgentRuntime) -> PathBuf {
     package_components(runtime)
+        .expect("runtime has an integration package")
         .iter()
         .fold(root.to_path_buf(), |path, component| path.join(component))
 }
 
-/// The two shared user-level package directories, in the order the activation
+/// The shared user-level package directories, in the order the activation
 /// confirmation discloses them.
-fn user_package_directories(home_directory: &Path) -> [(AgentRuntime, PathBuf); 2] {
-    [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
+fn user_package_directories(home_directory: &Path) -> Vec<(AgentRuntime, PathBuf)> {
+    AgentRuntime::PACKAGED
+        .iter()
+        .copied()
         .map(|runtime| (runtime, package_directory(home_directory, runtime)))
+        .collect()
 }
 
 /// The disclosure the first Worktree activation must show before anything is
@@ -238,6 +243,7 @@ pub(crate) fn package_targets(
             match runtime {
                 AgentRuntime::Codex => "Codex package",
                 AgentRuntime::ClaudeCode => "Claude Code package",
+                AgentRuntime::Antigravity => "Antigravity CLI package",
             },
             directory,
         ));
@@ -314,6 +320,12 @@ pub(crate) fn user_hook_activation_guidance(
 }
 
 pub(crate) fn native_session_setup(runtime: AgentRuntime, kind: crate::mux::MuxKind) -> Value {
+    if !AgentRuntime::PACKAGED.contains(&runtime) {
+        return json!({
+            "status": "integration_unavailable",
+            "explanation": "Antigravity CLI was detected. Namedrop's Antigravity integration is not installed yet. Start Codex or Claude Code to use Namedrop."
+        });
+    }
     match kind {
         MuxKind::Herdr => {}
         MuxKind::Rex | MuxKind::Hc => {
@@ -326,11 +338,13 @@ pub(crate) fn native_session_setup(runtime: AgentRuntime, kind: crate::mux::MuxK
     let host_runtime = match runtime {
         AgentRuntime::Codex => "codex",
         AgentRuntime::ClaudeCode => "claude",
+        AgentRuntime::Antigravity => "agy",
     };
     let explanation = match runtime {
         AgentRuntime::Codex => {
             "Herdr has not reported a native agent session identity. A fresh Codex can show its composer before running SessionStart; submit your first prompt in that pane, then check registration. Mentions stay queued until the real session is registered. If identity is still missing after a turn, install/update the Herdr native integration, restart Codex and approve its native hooks if requested."
         }
+        AgentRuntime::Antigravity => unreachable!("unpackaged runtime was checked"),
         AgentRuntime::ClaudeCode => {
             "Herdr has not reported a native agent session identity. For a new setup, install the Herdr native integration, then restart the agent and approve its native hooks if requested."
         }
@@ -706,8 +720,9 @@ pub(crate) fn packages_bake_another_state(home: &Path, state: &Path) -> bool {
     else {
         return false;
     };
-    [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
-        .into_iter()
+    AgentRuntime::PACKAGED
+        .iter()
+        .copied()
         .filter_map(|runtime| {
             fs::read_to_string(package_directory(home, runtime).join(SESSION_START_SCRIPT_FILE))
                 .ok()
@@ -719,8 +734,9 @@ pub(crate) fn packages_bake_another_state(home: &Path, state: &Path) -> bool {
 /// `NAMEDROP_HOOK_RUNTIME`, as one installed before it existed. Its hooks
 /// never bind a session in a Rex block, so Doctor names them there.
 pub(crate) fn wrappers_without_runtime(home: &Path) -> Vec<PathBuf> {
-    [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
-        .into_iter()
+    AgentRuntime::PACKAGED
+        .iter()
+        .copied()
         .flat_map(|runtime| {
             [SESSION_START_SCRIPT_FILE, HOOK_SCRIPT_FILE]
                 .map(|file| package_directory(home, runtime).join(file))
@@ -991,9 +1007,11 @@ impl IntegrationPackageInstallation {
     }
 
     pub(crate) fn failed(&self, runtime: AgentRuntime) -> bool {
-        self.outcomes
-            .iter()
-            .any(|(candidate, outcome)| *candidate == runtime && outcome.is_err())
+        !AgentRuntime::PACKAGED.contains(&runtime)
+            || self
+                .outcomes
+                .iter()
+                .any(|(candidate, outcome)| *candidate == runtime && outcome.is_err())
     }
 
     pub(crate) fn report(
@@ -1078,30 +1096,34 @@ where
         eprintln!("{refusal}");
     }
     let executable = crate::collaboration_executable().map(PathBuf::from);
-    let outcomes = [AgentRuntime::Codex, AgentRuntime::ClaudeCode].map(|agent_runtime| {
-        let outcome = match (runtime.home_directory, &executable, &current) {
-            (_, _, Err(refusal)) => Err(refusal.clone()),
-            (Some(home_directory), _, Ok(false)) => {
-                verified_package_directory(home_directory, agent_runtime)
-            }
-            (Some(home_directory), Ok(executable), Ok(true)) => {
-                install_integration_package_with_config(
-                    &lease,
-                    home_directory,
-                    agent_runtime,
-                    executable,
-                    runtime.state_directory,
-                    runtime.agent_config,
-                )
-            }
-            (None, _, _) => Err(
-                "no user home directory is available for the shared Agent Integration package"
-                    .to_owned(),
-            ),
-            (_, Err(error), _) => Err(error.clone()),
-        };
-        (agent_runtime, outcome)
-    });
+    let outcomes = AgentRuntime::PACKAGED
+        .iter()
+        .copied()
+        .map(|agent_runtime| {
+            let outcome = match (runtime.home_directory, &executable, &current) {
+                (_, _, Err(refusal)) => Err(refusal.clone()),
+                (Some(home_directory), _, Ok(false)) => {
+                    verified_package_directory(home_directory, agent_runtime)
+                }
+                (Some(home_directory), Ok(executable), Ok(true)) => {
+                    install_integration_package_with_config(
+                        &lease,
+                        home_directory,
+                        agent_runtime,
+                        executable,
+                        runtime.state_directory,
+                        runtime.agent_config,
+                    )
+                }
+                (None, _, _) => Err(
+                    "no user home directory is available for the shared Agent Integration package"
+                        .to_owned(),
+                ),
+                (_, Err(error), _) => Err(error.clone()),
+            };
+            (agent_runtime, outcome)
+        })
+        .collect::<Vec<_>>();
     let module = match (&current, runtime.home_directory, &executable) {
         (Ok(true), Some(home), Ok(executable)) => {
             crate::rex_ui::refresh(&lease, home, executable, runtime.state_directory).err()
@@ -1149,10 +1171,7 @@ where
             Ok(())
         })
         .map_err(|error| error.to_string())?;
-    Ok(IntegrationPackageInstallation {
-        outcomes: outcomes.into_iter().collect(),
-        module,
-    })
+    Ok(IntegrationPackageInstallation { outcomes, module })
 }
 
 /// The durable per-runtime readiness record a failed refresh opens and a
@@ -1331,7 +1350,7 @@ pub(crate) fn remove_all(
             replace_if_changed(lease, &path, &doc.to_string(), None)?;
         }
     }
-    for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+    for agent in AgentRuntime::PACKAGED.iter().copied() {
         let directory = package_directory(home, agent);
         if directory.exists() {
             if fs::read_dir(&directory)
@@ -1387,7 +1406,7 @@ pub(crate) fn remove_subagent_hooks(
     }
     let Some(home) = home else { return Ok(0) };
     let mut removed = 0;
-    for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+    for runtime in AgentRuntime::PACKAGED.iter().copied() {
         let directory = verified_package_directory(home, runtime)?;
         let path = directory.join(HOOKS_FILE);
         if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
@@ -1561,7 +1580,7 @@ fn session_start_script(
                 )
             })
             .concat(),
-        AgentRuntime::ClaudeCode => String::new(),
+        AgentRuntime::ClaudeCode | AgentRuntime::Antigravity => String::new(),
     };
     let app_server_notice = if hc && runtime == AgentRuntime::Codex {
         format!(
@@ -1706,7 +1725,9 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
         ));
     }
     let mut path = root.to_path_buf();
-    for component in package_components(runtime) {
+    let components = package_components(runtime)
+        .ok_or_else(|| "Namedrop's Antigravity integration is not installed yet.".to_owned())?;
+    for component in components {
         path.push(component);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_symlink() => {
@@ -1877,6 +1898,55 @@ mod permission_tests {
     use crate::StateNamespace;
 
     #[test]
+    fn antigravity_has_no_package_and_package_removal_preserves_its_files() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-packaged-runtimes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let agy = home.join(".gemini/config");
+        fs::create_dir_all(&agy).unwrap();
+        fs::write(agy.join("hooks.json"), "keep hooks").unwrap();
+        let targets = user_package_directories(&home);
+        assert_eq!(
+            targets
+                .iter()
+                .map(|(runtime, _)| *runtime)
+                .collect::<Vec<_>>(),
+            [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
+        );
+        assert!(
+            install_integration_package(
+                &home,
+                AgentRuntime::Antigravity,
+                Path::new("/test/namedrop"),
+                &root
+            )
+            .unwrap_err()
+            .contains("not installed yet")
+        );
+        for (runtime, directory) in &targets {
+            assert_eq!(
+                &install_integration_package(&home, *runtime, Path::new("/test/namedrop"), &root)
+                    .unwrap(),
+                directory
+            );
+        }
+        remove_all(
+            &crate::installed_runtime::test_package_lease(),
+            &home,
+            &root,
+            AgentConfigDirectories::default(),
+        )
+        .unwrap();
+        assert!(targets.iter().all(|(_, directory)| !directory.exists()));
+        assert_eq!(
+            fs::read_to_string(agy.join("hooks.json")).unwrap(),
+            "keep hooks"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn installed_packages_use_recorded_hosts_independently_of_owner() {
         let root =
             std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
@@ -1885,7 +1955,7 @@ mod permission_tests {
         let home = root.join("home");
         fs::create_dir_all(state.join("runtime/host")).unwrap();
         fs::create_dir_all(home.join(".config/namedrop")).unwrap();
-        for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+        for runtime in AgentRuntime::PACKAGED.iter().copied() {
             let mut legacy = None;
             let mut herdr = None;
             for (owner, rex, hc, expected) in [
@@ -2138,7 +2208,7 @@ mod permission_tests {
     /// only a Rex block's bind reads and an older binary ignores.
     #[test]
     fn the_context_wrappers_name_their_runtime_and_start_no_wake() {
-        for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+        for runtime in AgentRuntime::PACKAGED.iter().copied() {
             let wrapper = HookScript::Prompt
                 .render(
                     runtime,
@@ -2302,7 +2372,7 @@ mod permission_tests {
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let executable = Path::new("/test/namedrop");
-        for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+        for runtime in AgentRuntime::PACKAGED.iter().copied() {
             install_integration_package(&home, runtime, executable, &root).unwrap();
         }
         let claude = package_directory(&home, AgentRuntime::ClaudeCode);

@@ -36,6 +36,7 @@ pub(crate) fn context_tokens(
         return None;
     }
     let path = match host {
+        AgentRuntime::Antigravity => return None,
         AgentRuntime::ClaudeCode => {
             let claude = config
                 .claude
@@ -186,6 +187,7 @@ fn latest_reading(
     let reading = match host {
         AgentRuntime::ClaudeCode => claude_reading,
         AgentRuntime::Codex => codex_reading,
+        AgentRuntime::Antigravity => return None,
     };
     let mut end = length;
     let mut cut = Vec::new();
@@ -364,6 +366,24 @@ mod tests {
                 "last_token_usage":{"input_tokens":input,"cached_input_tokens":359_424,"output_tokens":3673},
                 "model_context_window":475_000},
             "rate_limits":{"limit_id":"codex"}}})
+    }
+
+    #[test]
+    fn antigravity_usage_is_unknown() {
+        assert_eq!(
+            context_tokens(
+                AgentRuntime::Antigravity,
+                &AgentSessionId::new("session"),
+                Some("/repo"),
+                None,
+                AgentConfigDirectories::default()
+            ),
+            None
+        );
+        let transcript = lines(&[codex_count(42), claude_turn(10, 20, 30)]);
+        assert_eq!(latest(AgentRuntime::Codex, &transcript), Some(42));
+        assert_eq!(latest(AgentRuntime::ClaudeCode, &transcript), Some(60));
+        assert_eq!(latest(AgentRuntime::Antigravity, &transcript), None);
     }
 
     #[test]

@@ -927,6 +927,7 @@ fn persona_host(pane: &namedrop::DiscoveredPane) -> String {
     match pane.agent.as_ref().map(|agent| &agent.kind) {
         Some(namedrop::mux::AgentKind::Known(namedrop::AgentRuntime::ClaudeCode)) => "claude",
         Some(namedrop::mux::AgentKind::Known(namedrop::AgentRuntime::Codex)) => "codex",
+        Some(namedrop::mux::AgentKind::Known(namedrop::AgentRuntime::Antigravity)) => "antigravity",
         Some(namedrop::mux::AgentKind::Other(word)) => word,
         Some(namedrop::mux::AgentKind::Unreported) | None => "",
     }

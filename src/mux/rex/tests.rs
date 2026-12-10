@@ -1605,3 +1605,20 @@ fn a_session_list_that_leaves_out_a_session_closes_it_only_on_session_not_found(
         }
     }
 }
+
+#[test]
+fn antigravity_app_is_known_only_while_the_foreground_owns_its_record() {
+    for app in ["antigravity", "agy", "antigravity-cli"] {
+        let mut fixture = fixture("stale-before");
+        fixture["program_status"]["records"][0]["app"] = json!(app);
+        let local = Local::from_fixture(&fixture);
+        let agent = observe(&fixture, None, &local, Some(HOST));
+        assert_eq!(
+            agent.agent.unwrap().kind,
+            AgentKind::Known(AgentRuntime::Antigravity)
+        );
+        assert!(!agent.reports_session);
+        fixture["program_status"]["records"][0]["owner"]["name"] = json!("other");
+        assert_eq!(observe(&fixture, None, &local, Some(HOST)), free());
+    }
+}

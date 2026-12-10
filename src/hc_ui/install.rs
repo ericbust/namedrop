@@ -458,7 +458,7 @@ fn install_files_inner(
         state,
     )?;
     let mut packages = json!({});
-    for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+    for agent in AgentRuntime::PACKAGED.iter().copied() {
         let path = crate::install::install_integration_package_with_config(
             &lease,
             home,
@@ -649,7 +649,7 @@ fn uninstall(
                 .as_deref()
                 .is_none_or(|r| installed_runtime::packages::same(r, state))
         {
-            for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+            for agent in AgentRuntime::PACKAGED.iter().copied() {
                 crate::install::install_integration_package_with_config(
                     &lease,
                     home,

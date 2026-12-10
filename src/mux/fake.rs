@@ -1916,6 +1916,10 @@ impl WorldBuilder {
         self.agent(AgentKind::Known(AgentRuntime::Codex))
     }
 
+    pub fn antigravity(self) -> Self {
+        self.agent(AgentKind::Known(AgentRuntime::Antigravity))
+    }
+
     /// An agent the port does not recognize, named as the multiplexer names it.
     pub fn other_agent(self, name: &str) -> Self {
         self.agent(AgentKind::Other(name.to_owned()))
@@ -2065,6 +2069,7 @@ fn agent_word(kind: &AgentKind) -> Option<String> {
     match kind {
         AgentKind::Known(AgentRuntime::ClaudeCode) => Some("claude".to_owned()),
         AgentKind::Known(AgentRuntime::Codex) => Some("codex".to_owned()),
+        AgentKind::Known(AgentRuntime::Antigravity) => Some("antigravity".to_owned()),
         AgentKind::Other(name) => Some(name.clone()),
         AgentKind::Unreported => None,
     }

@@ -98,6 +98,7 @@ impl Recipient {
         let world = match host {
             AgentRuntime::ClaudeCode => world.claude().screen(EMPTY_BOX),
             AgentRuntime::Codex => world.codex().screen(CODEX_EMPTY),
+            AgentRuntime::Antigravity => world.antigravity(),
         };
         let mux = world
             .session(SESSION)
@@ -988,4 +989,24 @@ fn a_herdr_screen_read_that_fails_still_delivers_to_an_idle_agent() {
         typed[0].contains(" --herdr-socket 'socket-a' --herdr-workspace "),
         "{typed:?}"
     );
+}
+
+#[test]
+fn antigravity_mail_waits_even_when_idle_and_a_supported_prompt_box_is_visible() {
+    for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
+        for status in ["idle", "done", "working"] {
+            let f = Fixture::on(endpoint, AgentRuntime::Codex, status);
+            f.herdr.space.set_agent(
+                "pane-recipient",
+                Some(namedrop::mux::AgentKind::Known(AgentRuntime::Antigravity)),
+            );
+            for screen in [None, Some(CODEX_EMPTY), Some(EMPTY_BOX)] {
+                f.screen(screen);
+                let (report, typed) = f.drain_report();
+                assert!(typed.is_empty(), "{endpoint} {status} {report:?}");
+                assert!(f.herdr.keys.lock().unwrap().is_empty());
+                assert!(report.submitted.is_empty());
+            }
+        }
+    }
 }

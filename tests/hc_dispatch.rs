@@ -433,6 +433,7 @@ fn osc_embedded_escape_keeps_both_agent_drafts_held() {
                     "────────────────────\r\n❯ unsent draft\r\n────────────────────"
                 }
                 AgentRuntime::Codex => "› unsent draft\r\n\r\n  GPT-6.2-Sol",
+                AgentRuntime::Antigravity => unreachable!("Antigravity has no prompt reader"),
             };
             let paint = format!(
                 "\x18\x1b[!p\x1b[H\x1b[2J\x1b]2;t\x1b\x07{composer}\x1b]2;u\x07\x1b[?9001l"

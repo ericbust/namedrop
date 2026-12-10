@@ -1217,6 +1217,9 @@ where
         return Some(AgentWait::Status(pane.agent_status.clone()));
     }
     let agent = crate::integration::pane_agent_runtime(pane)?;
+    if agent == crate::AgentRuntime::Antigravity {
+        return Some(AgentWait::PromptBoxUnseen);
+    }
     let session = pane.agent_session_id().map(|session| session.as_str());
     match read_prompt_box(runtime, &pane.pane_id, agent, session) {
         PromptBox::Empty => None,
@@ -1385,6 +1388,7 @@ fn find_box(lines: &[Vec<Cell>], agent: crate::AgentRuntime) -> Option<Found<'_>
     match agent {
         crate::AgentRuntime::ClaudeCode => claude_code_box(lines),
         crate::AgentRuntime::Codex => codex_box(lines),
+        crate::AgentRuntime::Antigravity => None,
     }
 }
 

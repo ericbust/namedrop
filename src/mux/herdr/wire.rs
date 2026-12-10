@@ -192,6 +192,7 @@ pub(super) fn agent_kind(agent: &str) -> AgentKind {
     match agent {
         "claude" => AgentKind::Known(AgentRuntime::ClaudeCode),
         "codex" => AgentKind::Known(AgentRuntime::Codex),
+        "agy" | "antigravity" | "antigravity-cli" => AgentKind::Known(AgentRuntime::Antigravity),
         other => AgentKind::Other(other.to_owned()),
     }
 }

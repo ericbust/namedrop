@@ -2311,3 +2311,32 @@ fn doctor_assistance_names_the_shared_app_server_for_a_pane_without_a_session() 
     );
     assert!(f.host.prompts.borrow().is_empty());
 }
+
+#[test]
+fn doctor_explains_antigravity_is_detected_but_its_integration_is_unavailable() {
+    for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
+        for missing_session in [false, true] {
+            let f = Fixture::at(endpoint);
+            f.register();
+            f.host
+                .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+            f.host.missing_session.set(missing_session);
+            let report = diagnose_collaboration(&f.runtime());
+            let issue = report
+                .issues
+                .iter()
+                .find(|issue| issue.code == "ND-SESSION-002")
+                .unwrap();
+            assert!(issue.summary.contains("Antigravity CLI was detected"));
+            assert!(
+                issue
+                    .explanation
+                    .contains("Namedrop's Antigravity integration is not installed yet")
+            );
+            assert!(issue.repair.operation.is_none());
+            assert!(issue.repair.command.is_none());
+            assert_eq!(issue.diagnostic["runtime"], "antigravity");
+            assert_eq!(report.available_agents, 0);
+        }
+    }
+}

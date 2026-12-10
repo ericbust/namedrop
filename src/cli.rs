@@ -1227,6 +1227,8 @@ struct SubagentHookArgs {
 enum HookRuntime {
     ClaudeCode,
     Codex,
+    #[value(alias = "agy", alias = "antigravity-cli")]
+    Antigravity,
 }
 
 impl From<HookRuntime> for crate::AgentRuntime {
@@ -1234,12 +1236,25 @@ impl From<HookRuntime> for crate::AgentRuntime {
         match value {
             HookRuntime::ClaudeCode => Self::ClaudeCode,
             HookRuntime::Codex => Self::Codex,
+            HookRuntime::Antigravity => Self::Antigravity,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn antigravity_hook_runtime_accepts_host_aliases() {
+        use clap::ValueEnum;
+        for word in ["antigravity", "agy", "antigravity-cli"] {
+            let runtime = super::HookRuntime::from_str(word, false).unwrap();
+            assert_eq!(
+                crate::AgentRuntime::from(runtime),
+                crate::AgentRuntime::Antigravity
+            );
+        }
+    }
+
     #[test]
     fn removed_hc_panel_commands_stay_out_of_the_cli() {
         use clap::Parser;

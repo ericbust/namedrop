@@ -976,13 +976,14 @@ struct WorkerCapture {
 }
 
 /// Variables an agent's session sets for the commands it runs, observed in
-/// live Claude Code and Codex panes.
-pub const AGENT_SESSION_MARKERS: [&str; 13] = [
+/// live agent panes.
+pub const AGENT_SESSION_MARKERS: [&str; 14] = [
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_SESSION_ATTENDED",
     "CLAUDE_CODE_ENTRYPOINT",
     "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
     "CODEX_THREAD_ID",
     "AI_AGENT",
     "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -1015,7 +1016,12 @@ fn capture_worker(
     let result = (|| {
         let mut plan = match host {
             "codex" => codex_plan(prompt, payload, structured)?,
-            _ => claude_plan(state, prompt, payload, structured)?,
+            "claude" => claude_plan(state, prompt, payload, structured)?,
+            other => {
+                return Err(format!(
+                    "model workers are unavailable for this host: {other}"
+                ));
+            }
         };
         let worker_directory = plan.directory.0.clone();
         let command = &mut plan.command;
@@ -1522,6 +1528,30 @@ fn store(key: String, summary: &Value) {
 #[cfg(test)]
 mod response_tests {
     use super::*;
+
+    #[test]
+    fn antigravity_cannot_start_a_model_worker() {
+        let capture = capture_worker(
+            Path::new("/nonexistent/state"),
+            "antigravity",
+            &WorkerPrompt {
+                instructions: STATUS_INSTRUCTIONS,
+                schema: status_schema(),
+            },
+            "{}",
+            &AtomicBool::new(false),
+            None,
+            true,
+        );
+        assert!(
+            capture
+                .result
+                .unwrap_err()
+                .contains("model workers are unavailable")
+        );
+        assert!(matches!(capture.failure, WorkerFailure::PreparationFailed));
+        assert!(AGENT_SESSION_MARKERS.contains(&"ANTIGRAVITY_CONVERSATION_ID"));
+    }
 
     /// A unit test's Claude Code worker never reads this machine's settings,
     /// so it cannot run, or bill, the account they name.

@@ -339,7 +339,7 @@ where
     }
     let mut failed_packages = Vec::new();
     let mut inspected_packages = Vec::new();
-    for agent_runtime in [crate::AgentRuntime::Codex, crate::AgentRuntime::ClaudeCode] {
+    for agent_runtime in crate::AgentRuntime::PACKAGED.iter().copied() {
         if !setup
             .panes
             .iter()
@@ -697,11 +697,28 @@ where
         .iter()
         .filter(|pane| pane_agent_runtime(pane).is_some())
     {
+        let agent_runtime = pane_agent_runtime(pane).expect("supported panes were filtered");
+        if !crate::AgentRuntime::PACKAGED.contains(&agent_runtime) {
+            let setup =
+                crate::install::native_session_setup(agent_runtime, runtime.mux.endpoint().kind);
+            let mut unavailable = issue(
+                "ND-SESSION-002",
+                HealthSeverity::Blocked,
+                &format!("Antigravity CLI was detected in pane {}.", pane.pane_id),
+                setup["explanation"]
+                    .as_str()
+                    .expect("static setup explanation"),
+                HealthRepairKind::HumanDecision,
+                "Start Codex or Claude Code to use Namedrop.",
+            );
+            unavailable.diagnostic = serde_json::json!({"pane_id":pane.pane_id,"runtime":agent_runtime,"workspace_id":space_id});
+            issues.push(unavailable);
+            continue;
+        }
         if pane.agent_session_id().is_none()
             && !served_pane(Some(&pane.pane_id))
             && !refused.contains(&pane.pane_id.as_str())
         {
-            let agent_runtime = pane_agent_runtime(pane).expect("supported panes were filtered");
             let setup =
                 crate::install::native_session_setup(agent_runtime, runtime.mux.endpoint().kind);
             let mut native = issue(
@@ -841,7 +858,10 @@ where
                 .iter()
                 .find(|pane| address.pane_id.as_deref() == Some(pane.pane_id.as_str()))
                 .and_then(pane_agent_runtime)
-                .is_some_and(|agent_runtime| failed_packages.contains(&agent_runtime))
+                .is_some_and(|agent_runtime| {
+                    !crate::AgentRuntime::PACKAGED.contains(&agent_runtime)
+                        || failed_packages.contains(&agent_runtime)
+                })
         {
             available_agents += 1;
         }
