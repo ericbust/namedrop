@@ -976,6 +976,8 @@ Rolling back means restoring the executable *and* the state that executable can 
 
 Within one schema, steps 2 and 4 are enough and the state carries over untouched. A snapshot's recorded checkout needs no schema change, so an earlier executable reads such a snapshot as it read every snapshot: against the workspace's current worktree. Across schemas they are not enough, and there is no code-only path. An executable refuses state that a newer release already migrated rather than downgrading it. Namedrop rejects a writable operation with `database schema <found> is not supported; expected <supported>`, and `doctor` reports `unavailable` with `state has schema <found>; expected <supported>` under `ND-INSPECT-001`. It fails closed and changes nothing. That is why the matching backup is the only way back. If you have no backup at that schema, you cannot roll back past a migration. Stay on the newer executable and report the problem instead.
 
+Experimental Antigravity support writes `antigravity` registration rows and object-valued turn claims that released 1.14.x cannot read, even at the same schema version. Before returning from an `exp/agy-*` build to 1.14.x, stop collaboration and restore a backup from before the experiment.
+
 ## Deactivate or remove
 
 Deactivation stops collaboration in a workspace. Uninstalling removes Herdr's registration and managed checkout. The shared agent integrations and shell command need separate cleanup. These steps preserve your saved names, groups, messages, and queued deliveries. Take a [state backup](#back-up-and-restore-state) first.

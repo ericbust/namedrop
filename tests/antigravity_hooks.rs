@@ -57,3 +57,23 @@ fn antigravity_later_invocations_and_subagents_exit_before_any_state_write() {
         assert!(!state.exists(), "{command} wrote state on a skipped event");
     }
 }
+
+#[test]
+fn antigravity_rollback_note_names_the_incompatible_persisted_values() {
+    let operations = include_str!("../docs/operations.md");
+    let note = operations
+        .split("Experimental Antigravity support")
+        .nth(1)
+        .unwrap()
+        .split("## Deactivate")
+        .next()
+        .unwrap();
+    for required in [
+        "`antigravity` registration rows",
+        "object-valued turn claims",
+        "1.14.x",
+        "restore a backup from before the experiment",
+    ] {
+        assert!(note.contains(required), "{required}");
+    }
+}
