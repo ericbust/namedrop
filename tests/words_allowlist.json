@@ -1079,8 +1079,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1800, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1802, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1799, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1801, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1088,7 +1088,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1806, "plugin_root"]
+        [1805, "plugin_root"]
       ]
     },
     {
@@ -1645,7 +1645,7 @@
         [1089, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
         [1167, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
         [1233, "No Namedrop session identity for this Herdr app pane now."],
-        [1522, "Namedrop could not inspect this Herdr app space safely."]
+        [1521, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -2431,7 +2431,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1521,
+      "line": 1520,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2443,7 +2443,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1999,
+      "line": 1998,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },

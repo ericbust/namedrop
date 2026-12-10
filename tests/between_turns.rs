@@ -1051,9 +1051,9 @@ fn antigravity_delivers_only_to_an_empty_between_turns_prompt_on_every_host() {
         for (screen, held_by) in [
             (cases[3].0, "screen_busy"),
             (cases[4].0, "draft"),
-            ("Run this command?", "screen_busy"),
-            ("Allow access to this URL?", "screen_busy"),
-            ("Allow calling this tool?", "screen_busy"),
+            ("Run this command?", "prompt_box_unseen"),
+            ("Allow access to this URL?", "prompt_box_unseen"),
+            ("Allow calling this tool?", "prompt_box_unseen"),
             ("unrecognized screen", "prompt_box_unseen"),
         ] {
             let f = Fixture::on(endpoint, AgentRuntime::Antigravity, "idle");
@@ -1067,14 +1067,7 @@ fn antigravity_delivers_only_to_an_empty_between_turns_prompt_on_every_host() {
         f.screen(None);
         assert!(f.drain().is_empty());
         let issue = f.long_wait().unwrap();
-        assert_eq!(
-            issue.diagnostic["held_by"],
-            if endpoint == "socket-a" {
-                "prompt_box_unseen"
-            } else {
-                "screen_unread"
-            }
-        );
+        assert_eq!(issue.diagnostic["held_by"], "screen_unread");
         for screen in [cases[2].0, cases[4].0] {
             let f = Fixture::on(endpoint, AgentRuntime::Antigravity, "idle");
             f.screen(Some(screen));
@@ -1087,6 +1080,66 @@ fn antigravity_delivers_only_to_an_empty_between_turns_prompt_on_every_host() {
             assert!(ready.draft_held.is_empty());
         }
     }
+}
+
+fn agy_screen_recheck(screen: Option<&str>, held_by: &str) {
+    let clean = include_str!("fixtures/between-turns/antigravity-1.5.28-done-idle.vt");
+    for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
+        for status in ["idle", "done"] {
+            let f = Fixture::on(endpoint, AgentRuntime::Antigravity, status);
+            f.edge(TurnEdge::Stop, 2_000);
+            f.screen(screen);
+            let (mut held, typed) = f.drain_report();
+            assert!(typed.is_empty());
+            assert_eq!(held.draft_held.len(), 1, "{endpoint} {status}: {held:?}");
+            let issue = f.long_wait().unwrap();
+            assert_eq!(issue.diagnostic["held_by"], held_by);
+            for _ in 0..3 {
+                let (reads, lists) = (f.herdr.screen_reads(), f.herdr.pane_lists());
+                let typed;
+                (held, typed) = f.recheck(&held);
+                assert!(typed.is_empty());
+                assert_eq!(held.draft_held.len(), 1);
+                assert_eq!(f.herdr.screen_reads(), reads + 1);
+                assert_eq!(f.herdr.pane_lists(), lists);
+            }
+            f.screen(Some(clean));
+            let (ready, typed) = f.recheck(&held);
+            assert_eq!(typed.len(), 1, "{endpoint} {status}: {ready:?}");
+            assert!(ready.draft_held.is_empty());
+            assert!(f.herdr.keys.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn antigravity_stale_working_frame_rechecks_without_another_host_event() {
+    agy_screen_recheck(
+        Some(include_str!(
+            "fixtures/between-turns/antigravity-1.5.28-working.vt"
+        )),
+        "screen_busy",
+    );
+}
+
+#[test]
+fn antigravity_unseen_box_rechecks_without_draining_each_tick() {
+    agy_screen_recheck(Some("unknown dialog"), "prompt_box_unseen");
+}
+
+#[test]
+fn antigravity_failed_screen_read_rechecks_on_every_host() {
+    agy_screen_recheck(None, "screen_unread");
+}
+
+#[test]
+fn antigravity_unseen_box_doctor_names_the_screen_action() {
+    let f = Fixture::new(AgentRuntime::Antigravity, "idle");
+    f.screen(Some("unknown dialog"));
+    let issue = f.long_wait().unwrap();
+    assert!(!issue.explanation.contains("report it ready"), "{issue:?}");
+    assert!(issue.explanation.contains("empty prompt"), "{issue:?}");
+    assert!(issue.repair.prompt.contains("empty prompt"), "{issue:?}");
 }
 
 #[test]

@@ -1345,7 +1345,7 @@ where
                 HealthRepairKind::ProductAction,
                 format!("Wait for @{alias} to be ready."),
             ),
-            AgentWait::ScreenBusy(status) => (
+            AgentWait::ScreenBusy(_, status) => (
                 HealthSeverity::Notice,
                 format!(
                     "@{alias}'s screen shows {}. The message waits until the pane shows an empty prompt between turns.",
@@ -1397,14 +1397,13 @@ where
                     "Leave @{alias}'s screen on its prompt, or report the escape sequence Namedrop does not read."
                 ),
             ),
-            AgentWait::PromptBoxUnseen => (
+            AgentWait::PromptBoxUnseen(_) => (
                 HealthSeverity::Info,
                 format!(
-                    "Namedrop could not find @{alias}'s prompt box to check that it is empty. Leave the pane on its empty prompt, then wait for {} to report it ready.",
-                    runtime.mux.endpoint().kind.title()
+                    "Namedrop could not find @{alias}'s prompt box to check that it is empty. Leave the pane on its empty prompt so Namedrop can read it again."
                 ),
                 HealthRepairKind::ProductAction,
-                format!("Wait for @{alias} to be ready."),
+                format!("Leave @{alias} on its empty prompt."),
             ),
         };
         let minutes = waited_ms / 60_000;
@@ -1426,16 +1425,16 @@ where
             "agent_status": pane.agent_status,
             "held_by": match wait {
                 AgentWait::Status(_) => "status",
-                AgentWait::ScreenBusy(_) => "screen_busy",
+                AgentWait::ScreenBusy(..) => "screen_busy",
                 AgentWait::Draft(_) => "draft",
-                AgentWait::PromptBoxUnseen => "prompt_box_unseen",
+                AgentWait::PromptBoxUnseen(_) => "prompt_box_unseen",
                 AgentWait::ScreenUnread(..) => "screen_unread",
                 AgentWait::SentPrompt => "sent_prompt",
             },
             "queued_at_ms": queued_at_ms,
             "waited_ms": waited_ms,
         });
-        if let AgentWait::ScreenBusy(status) = &wait {
+        if let AgentWait::ScreenBusy(_, status) = &wait {
             waiting.diagnostic["screen_status"] = serde_json::json!(status);
         }
         if let AgentWait::ScreenUnread(_, why) = wait {

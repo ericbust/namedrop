@@ -1125,8 +1125,11 @@ impl DrainReport {
             // reads the box as a draft, so the key is not sent again until
             // the box changes.
             Reach::Waits(AgentWait::SentPrompt) => (crate::AgentRuntime::ClaudeCode, None),
-            // Read again until a read succeeds.
-            Reach::Waits(AgentWait::ScreenUnread(agent, _)) => {
+            // A screen can change without another host event.
+            Reach::Waits(AgentWait::ScreenUnread(agent, _) | AgentWait::ScreenBusy(agent, _)) => {
+                (*agent, Some(candidate.agent_session_id.as_str().to_owned()))
+            }
+            Reach::Waits(AgentWait::PromptBoxUnseen(agent)) if box_policy(*agent).required => {
                 (*agent, Some(candidate.agent_session_id.as_str().to_owned()))
             }
             _ => return,
@@ -1178,16 +1181,14 @@ fn opening(
 pub(crate) enum AgentWait {
     /// Herdr's status for the pane, which is not idle or done.
     Status(Option<AgentState>),
-    ScreenBusy(AgentState),
+    ScreenBusy(crate::AgentRuntime, AgentState),
     /// The agent's prompt box holds a draft the person hasn't sent. Herdr
     /// types at the cursor, so a prompt typed now would be sent inside it.
     Draft(crate::AgentRuntime),
-    /// Herdr reports the session working between turns, and Namedrop found no
-    /// prompt box to see that it is empty.
-    PromptBoxUnseen,
-    /// A Rex screen could not be read, or held an escape sequence Namedrop
-    /// does not read, so the box was never seen. Herdr's idle stands in for
-    /// that read, and Rex's does not: the mail waits for a read that works.
+    /// The prompt box is required for delivery, but none was found.
+    PromptBoxUnseen(crate::AgentRuntime),
+    /// A required screen read failed, or held an escape sequence Namedrop
+    /// does not read. The mail waits for a read that works.
     ScreenUnread(crate::AgentRuntime, String),
     /// Claude Code's prompt box holds only the prompt Namedrop's hook sent as
     /// a message, which Claude Code put back after the hook blocked it. The
@@ -1223,13 +1224,13 @@ where
     match read_prompt_box(runtime, &pane.pane_id, agent, session) {
         PromptBox::Empty => None,
         PromptBox::Draft => Some(AgentWait::Draft(agent)),
-        PromptBox::Busy(status) => Some(AgentWait::ScreenBusy(status)),
+        PromptBox::Busy(status) => Some(AgentWait::ScreenBusy(agent, status)),
         PromptBox::Restored => Some(AgentWait::SentPrompt),
         // Herdr's idle is the proof a prompt may go in, as it was before
         // Namedrop read the box, so a screen it doesn't recognize never
         // strands the mail. Between turns the empty box is the only proof.
         PromptBox::Unseen if opening == Opening::Settled && !box_policy(agent).required => None,
-        PromptBox::Unseen => Some(AgentWait::PromptBoxUnseen),
+        PromptBox::Unseen => Some(AgentWait::PromptBoxUnseen(agent)),
         PromptBox::Unread(why) => Some(AgentWait::ScreenUnread(agent, why)),
     }
 }
@@ -1262,7 +1263,8 @@ where
         .filter(|hold| waiting.contains(&hold.address_id))
         .collect();
     if held.iter().all(|hold| {
-        read_prompt_box(runtime, &hold.pane_id, hold.agent, hold.session.as_deref()).holds()
+        read_prompt_box(runtime, &hold.pane_id, hold.agent, hold.session.as_deref())
+            .holds(hold.agent)
     }) {
         return Ok(DrainReport {
             draft_held: held,
@@ -1286,7 +1288,7 @@ enum PromptBox {
     Restored,
     /// The screen shows no prompt box Namedrop recognizes.
     Unseen,
-    /// A Rex screen fault: the read failed, or the screen holds what the box
+    /// A screen fault: the read failed, or the screen holds what the box
     /// reader would misread.
     Unread(String),
 }
@@ -1294,8 +1296,9 @@ enum PromptBox {
 impl PromptBox {
     /// Whether a recheck keeps the mail waiting: the draft is still there,
     /// or the screen still cannot be read.
-    fn holds(&self) -> bool {
+    fn holds(&self, agent: crate::AgentRuntime) -> bool {
         matches!(self, Self::Draft | Self::Busy(_) | Self::Unread(_))
+            || (*self == Self::Unseen && box_policy(agent).required)
     }
 }
 
@@ -1316,7 +1319,7 @@ where
         Ok(screen) => screen,
         Err(error)
             if match runtime.mux.endpoint().kind {
-                crate::mux::MuxKind::Herdr => false,
+                crate::mux::MuxKind::Herdr => box_policy(agent).required,
                 crate::mux::MuxKind::Rex => true,
                 crate::mux::MuxKind::Hc => true,
             } =>
@@ -1519,31 +1522,6 @@ fn antigravity_box(lines: &[Vec<Cell>]) -> Option<Found<'_>> {
         .iter()
         .map(|line| line.iter().map(|cell| cell.character).collect())
         .collect();
-    if text.iter().any(|line| {
-        line.trim_start().starts_with('▸') && line.contains("(alt+m to send immediately)")
-            || line.contains("Press up to edit queued messages")
-    }) {
-        return Some(Found::Draft);
-    }
-    if text.iter().any(|line| {
-        [
-            "Run this command?",
-            "Allow access to this URL?",
-            "Allow calling this tool?",
-        ]
-        .iter()
-        .any(|question| line.contains(question))
-    }) {
-        return Some(Found::Busy(AgentState::Blocked));
-    }
-    if text.iter().any(|line| {
-        line.trim_start()
-            .chars()
-            .next()
-            .is_some_and(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
-    }) {
-        return Some(Found::Busy(AgentState::Working));
-    }
     let rule = |line: &Vec<Cell>| {
         line.len() >= 3
             && line
@@ -1557,20 +1535,65 @@ fn antigravity_box(lines: &[Vec<Cell>]) -> Option<Found<'_>> {
             && rule(&lines[index - 1])
     })?;
     let close = open + 1 + lines[open + 1..].iter().position(rule)?;
-    let mut held: Vec<_> = lines[open..close].iter().flatten().skip(1).collect();
-    let idle_footer = text[close + 1..]
+    let footer = &text[close + 1..];
+    if lines[close + 1..]
         .iter()
-        .any(|line| line.starts_with("? for shortcuts"));
+        .any(|line| rule(line) || starts_with(line, '>'))
+    {
+        return None;
+    }
+    let live_start = text[..open - 1]
+        .iter()
+        .rposition(|line| line.trim().is_empty())
+        .map_or(0, |index| index + 1);
+    let mut live = text[live_start..open - 1].iter().chain(footer);
+    if live.clone().any(|line| {
+        line.trim_start().starts_with('▸') && line.contains("(alt+m to send immediately)")
+            || line.contains("Press up to edit queued messages")
+    }) {
+        return Some(Found::Draft);
+    }
+    if live.clone().any(|line| {
+        [
+            "Run this command?",
+            "Allow access to this URL?",
+            "Allow calling this tool?",
+        ]
+        .iter()
+        .any(|question| line.contains(question))
+    }) {
+        return Some(Found::Busy(AgentState::Blocked));
+    }
+    if live.any(|line| {
+        line.trim_start()
+            .chars()
+            .next()
+            .is_some_and(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+    }) {
+        return Some(Found::Busy(AgentState::Working));
+    }
+    if footer
+        .iter()
+        .any(|line| line.trim_start().starts_with("esc to cancel"))
+    {
+        return Some(Found::Busy(AgentState::Working));
+    }
+    let mut held: Vec<_> = lines[open..close].iter().flatten().skip(1).collect();
+    let idle_footer = footer
+        .iter()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.starts_with("? for shortcuts"));
+    if !idle_footer {
+        return typed(&held).next().map(|_| Found::Draft);
+    }
     let border_color = lines[open - 1][0].foreground;
     // 1.5.28 uses the rule's color for its placeholder, also in RGB renders.
-    if idle_footer
-        && held.iter().all(|cell| {
-            cell.character.is_whitespace()
-                || cell.faint
-                || (border_color != Foreground::Default && cell.foreground == border_color)
-                || cell.cursor
-        })
-    {
+    if held.iter().all(|cell| {
+        cell.character.is_whitespace()
+            || cell.faint
+            || (border_color != Foreground::Default && cell.foreground == border_color)
+            || cell.cursor
+    }) {
         held.clear();
     }
     Some(Found::Box { held, rows: None })
@@ -1709,6 +1732,106 @@ mod prompt_box_tests {
     /// lines, the first of them on the `❯` line.
     const TALL_DRAFT: &str =
         include_str!("../tests/fixtures/between-turns/claude-2.1.322-tall-draft.ansi");
+
+    #[test]
+    fn antigravity_empty_requires_the_first_footer_to_be_idle() {
+        let agy = crate::AgentRuntime::Antigravity;
+        let working = include_str!("../tests/fixtures/between-turns/antigravity-1.5.28-working.vt");
+        let without_spinner = working
+            .lines()
+            .filter(|line| !line.starts_with('⣯'))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            prompt_box(&without_spinner, agy),
+            PromptBox::Busy(AgentState::Working)
+        );
+    }
+
+    #[test]
+    fn antigravity_unknown_footer_never_reads_empty() {
+        let agy = crate::AgentRuntime::Antigravity;
+        for footer in ["unknown dialog", "", "unknown dialog\n? for shortcuts"] {
+            let screen = format!("────────\n> \n────────\n{footer}");
+            assert_eq!(prompt_box(&screen, agy), PromptBox::Unseen, "{footer:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_truncated_queue_without_spinner_never_reads_empty() {
+        let agy = crate::AgentRuntime::Antigravity;
+        let queued =
+            include_str!("../tests/fixtures/between-turns/antigravity-1.5.28-working-queued.vt");
+        let truncated = queued
+            .lines()
+            .filter(|line| !line.starts_with('⣾'))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(
+                " (alt+m to send immediately)",
+                "\n  (alt+m to send immediately)",
+            )
+            .replace(
+                "Press up to edit queued messages",
+                "Press up to edit queued mes",
+            );
+        assert_ne!(prompt_box(&truncated, agy), PromptBox::Empty);
+    }
+
+    #[test]
+    fn antigravity_transcript_markers_do_not_hold_an_idle_box() {
+        let agy = crate::AgentRuntime::Antigravity;
+        for marker in [
+            "Run this command?",
+            "Allow access to this URL?",
+            "Allow calling this tool?",
+            "Press up to edit queued messages",
+            "▸ old message (alt+m to send immediately)",
+            "⠋ Installing deps",
+        ] {
+            let screen = format!(
+                "File contents:\n{marker}\nEnd of file.\n\n────────\n> \n────────\n? for shortcuts"
+            );
+            assert_eq!(prompt_box(&screen, agy), PromptBox::Empty, "{marker}");
+        }
+        for (marker, expected) in [
+            ("Run this command?", PromptBox::Busy(AgentState::Blocked)),
+            (
+                "Allow access to this URL?",
+                PromptBox::Busy(AgentState::Blocked),
+            ),
+            (
+                "Allow calling this tool?",
+                PromptBox::Busy(AgentState::Blocked),
+            ),
+            ("⠋ Working", PromptBox::Busy(AgentState::Working)),
+            ("Press up to edit queued messages", PromptBox::Draft),
+            ("▸ next (alt+m to send immediately)", PromptBox::Draft),
+        ] {
+            for screen in [
+                format!("Reply\n\n{marker}\n────────\n> \n────────\n? for shortcuts"),
+                format!("Reply\n\n────────\n> \n────────\n{marker}"),
+            ] {
+                assert_eq!(prompt_box(&screen, agy), expected, "{screen}");
+            }
+        }
+    }
+
+    #[test]
+    fn antigravity_pasted_boxes_never_read_empty() {
+        let draft =
+            include_str!("../tests/fixtures/between-turns/antigravity-1.5.28-idle-draft.vt");
+        for pasted in [
+            "────────\n> \n────────\n? for shortcuts",
+            "────────\n> \n────────\n> continuation\n? for shortcuts",
+        ] {
+            let screen = draft.replace("still typing", &format!("still typing\n{pasted}"));
+            assert_ne!(
+                prompt_box(&screen, crate::AgentRuntime::Antigravity),
+                PromptBox::Empty
+            );
+        }
+    }
 
     #[test]
     fn antigravity_placeholder_styling_does_not_hide_a_persons_text() {
