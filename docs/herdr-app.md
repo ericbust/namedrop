@@ -4,17 +4,43 @@
 
 ## Install Namedrop
 
-1. Download and unpack the Namedrop release archive, or build this checkout with `sh scripts/build.sh`.
+You need:
+
+- macOS on Apple silicon. Herdr app support has not been tested on other platforms.
+- herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. To update an older core, run `hc update`.
+- Python 3.9 or newer. On macOS, `xcode-select --install` installs Python 3 with the Command Line Tools.
+- Claude Code, Codex, or both.
+
+If Namedrop is already installed in Herdr, follow [Use Namedrop already installed in Herdr](#use-namedrop-already-installed-in-herdr) after step 1.
+
+1. Get Namedrop 1.14.0 or later. From the [releases page](https://github.com/ericbust/namedrop/releases), download `namedrop-<version>-aarch64-apple-darwin.tar.gz` and its `.sha256` file. Then check and extract the archive:
+
+	```sh
+	shasum -a 256 -c namedrop-<version>-aarch64-apple-darwin.tar.gz.sha256
+	tar -xzf namedrop-<version>-aarch64-apple-darwin.tar.gz
+	cd namedrop-<version>-aarch64-apple-darwin
+	```
+
+	To build from source instead, you need Git, Rust 1.97 or newer, and a C compiler:
+
+	```sh
+	git clone https://github.com/ericbust/namedrop.git
+	cd namedrop
+	sh scripts/build.sh
+	```
+
 2. Run the installer from that directory:
 
 	```sh
 	sh scripts/install.sh --host hc
 	```
 
+	The installer prints `Namedrop Herdr app install (beta)`, then the state directory, the launcher, where it writes the action launchers and keys, a line that says Herdr app support is beta, and a line that says it installs shared Claude Code and Codex hooks. It changes nothing until you answer `y` to `Install Namedrop for Herdr app? [y/N]`.
+
 	Use `--yes --host hc` for an unattended install. `--herdr-app` is an alias for `--host hc`. Use `--host rex` to select Rex explicitly. Without a host flag, the installer uses integrations recorded for the selected state directory. With only `hc.json` recorded, it repairs app support and does not add Rex. With no recorded integration, it tries `rex` on `PATH`, then `$REX_BIN_DIR/rex`, then `herdr-app` on `PATH`. If neither host is found, it stops with `No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.` With `--yes`, an automatically detected host is printed before the installer writes. [Host selection](rex-reference.md#host-selection) gives the full rules.
-3. Read the report and follow the Claude Code and Codex hook setup steps. Start fresh agent sessions after installing or updating hooks.
+3. Read the report. It lists the agent hook steps as JSON, under `codex` and `claude-code`. Do the `codex` steps in order: run any `codex plugin` commands, then start a new Codex session and approve Namedrop in `/hooks` if Codex asks. Codex's shared app-server stops Namedrop from telling which pane a Codex session is in, so start that session in the app as `codex --no-daemon`, or turn the app-server off as [Compatibility](compatibility.md#codex-0162-and-later-the-shared-app-server) describes. For Claude Code, start a new session, or run `/reload-plugins` in a running one.
 4. In the Herdr app, open the command palette and run **Namedrop: Activate**, then **Namedrop: Name this pane**. Give peers names such as `@build` and `@review`.
-5. Run `namedrop doctor` in a Herdr app terminal. Doctor never starts a core or opens an app window. The [Doctor checks](#doctor-checks) explain its ND-HC codes.
+5. Open a new Herdr app terminal, so that `~/.local/bin/namedrop` is on your `PATH`, and run `namedrop doctor`. The installer adds `~/.local/bin` to `PATH` in your zsh or bash startup files only. For another shell, add it yourself. Doctor never starts a core or opens an app window. The [Doctor checks](#doctor-checks) explain its ND-HC codes.
 
 The installer writes action launchers such as `mods/namedrop-name/`, the hidden `mods/namedrop-popup/` module, and merges `keys.json` under `HERDR_APP_HOME`, or `$XDG_CONFIG_HOME/herdr-app` when set, otherwise `~/.config/herdr-app`. Each launcher's `config.json` records the absolute Namedrop executable path. A new installation owns a standalone runtime. If Namedrop is already installed in Herdr, the installer adopts Herdr's runtime as described below. Separate installation records select the active integrations; installing either preserves the other's configuration and module.
 
