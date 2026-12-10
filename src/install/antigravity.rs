@@ -167,7 +167,7 @@ pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
         hooks[event] = json!([{"type":"command", "command": super::shell_single_quote(path), "timeout": if event == "Stop" { 1 } else { 10 }}]);
     }
     hooks["PreToolUse"] = json!([{"matcher":"run_command","hooks":[{
-        "type":"command", "command":super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?), "timeout":10
+        "type":"command", "command":format!("{} || printf '%s' '{{\"decision\":\"ask\"}}'", super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?)), "timeout":10
     }]}]);
     Ok(hooks)
 }
@@ -302,15 +302,29 @@ pub(super) fn inspect(
     if actual.as_ref() != Some(&hooks(directory)?) {
         return Err(conflict(&hooks_path, "Namedrop hooks need activation"));
     }
+    let owned = owned_rules(&read_record(home, directory)?);
+    if !owned.is_empty() {
+        let settings_path = paths(home).1;
+        let (_, allow) = permissions(&read(home, &settings_path)?)?;
+        if allow.iter().any(|value| {
+            serde_json::from_str::<String>(value.get()).is_ok_and(|rule| owned.contains(&rule))
+        }) {
+            return Err(conflict(
+                &settings_path,
+                "Namedrop permissions need activation",
+            ));
+        }
+    }
     Ok(())
 }
 
 pub(super) fn remove(lease: &PackageLease, home: &Path, directory: &Path) -> Result<(), String> {
-    if !directory.exists() {
-        return Ok(());
-    }
-    super::verify_ownership(directory)?;
-    let record = read_record(home, directory)?;
+    let record = if directory.exists() {
+        super::verify_ownership(directory)?;
+        read_record(home, directory)?
+    } else {
+        Object::default()
+    };
     let mut hooks = Config::read(home, &paths(home).0)?;
     hooks.value.remove("namedrop");
     let settings = legacy_settings(home, &record)?;
@@ -348,8 +362,9 @@ pub(super) fn script(
             super::shell_single_quote(state.to_str().ok_or("hook state path is not UTF-8")?);
         return Ok(format!(
             r#"#!/bin/sh
+exec 3<&0
 output=$(
-  NAMEDROP_HOOK_RUNTIME=antigravity {executable} --antigravity-pre-tool-use {executable} {state} <&0 2>/dev/null &
+  NAMEDROP_HOOK_RUNTIME=antigravity {executable} --antigravity-pre-tool-use {executable} {state} <&3 3<&- 2>/dev/null &
   child=$!
   (/bin/sleep 5; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
   timer=$!
@@ -428,58 +443,103 @@ mod tests {
             script(super::super::HookScript::PreTool, &executable, &root).unwrap(),
         )
         .unwrap();
-        for (body, expected) in [
-            ("printf '%s' '{\"decision\":\"allow\"}'", "allow"),
-            ("printf '%s' '{\"decision\":\"ask\"}'", "ask"),
-            ("printf '%s' '{\"decision\":\"allow\"}'; exit 1", "ask"),
-            ("exit 0", "ask"),
-            ("printf '%s' garbage", "ask"),
-            ("printf '%s' '{\"decision\":\"deny\"}'", "ask"),
-            (
-                "printf '%s' '{\"decision\":\"allow\",\"extra\":true}'",
-                "ask",
-            ),
-            (
-                "printf '%s' '{\"decision\":\"allow\"}{\"decision\":\"ask\"}'",
-                "ask",
-            ),
-            ("kill -KILL $$", "ask"),
-            ("exec sleep 30", "ask"),
-            (
-                "[ \"$NAMEDROP_HOOK_RUNTIME\" = antigravity ] && [ \"$1\" = --antigravity-pre-tool-use ] && IFS= read -r input && [ \"$input\" = gate-input ] && printf '%s' '{\"decision\":\"allow\"}'",
-                "allow",
-            ),
-        ] {
-            crate::executable::write_executable(&executable, format!("#!/bin/sh\n{body}\n"));
-            let start = std::time::Instant::now();
-            let mut child = Command::new("/bin/sh")
-                .arg(&wrapper)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"gate-input\n")
-                .unwrap();
-            let output = child.wait_with_output().unwrap();
-            assert!(output.status.success(), "{body}");
-            assert_eq!(
-                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-                json!({"decision":expected}),
-                "{body}"
-            );
-            assert!(
-                start.elapsed() < std::time::Duration::from_secs(9),
-                "{body}"
-            );
+        for shell in ["/bin/sh", "dash", "bash", "ksh"] {
+            match Command::new(shell).args(["-c", "exit 0"]).status() {
+                Ok(status) => assert!(status.success(), "{shell}"),
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => panic!("{shell}: {error}"),
+            }
+            for (body, expected) in [
+                ("printf '%s' '{\"decision\":\"allow\"}'", "allow"),
+                ("printf '%s' '{\"decision\":\"ask\"}'", "ask"),
+                ("printf '%s' '{\"decision\":\"allow\"}'; exit 1", "ask"),
+                ("exit 0", "ask"),
+                ("printf '%s' garbage", "ask"),
+                ("printf '%s' '{\"decision\":\"deny\"}'", "ask"),
+                (
+                    "printf '%s' '{\"decision\":\"allow\",\"extra\":true}'",
+                    "ask",
+                ),
+                (
+                    "printf '%s' '{\"decision\":\"allow\"}{\"decision\":\"ask\"}'",
+                    "ask",
+                ),
+                ("kill -KILL $$", "ask"),
+                ("exec sleep 30", "ask"),
+                (
+                    "[ \"$NAMEDROP_HOOK_RUNTIME\" = antigravity ] && [ \"$1\" = --antigravity-pre-tool-use ] && IFS= read -r input && [ \"$input\" = gate-input ] && printf '%s' '{\"decision\":\"allow\"}'",
+                    "allow",
+                ),
+            ] {
+                crate::executable::write_executable(&executable, format!("#!/bin/sh\n{body}\n"));
+                let start = std::time::Instant::now();
+                let mut child = Command::new(shell)
+                    .arg(&wrapper)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(b"gate-input\n")
+                    .unwrap();
+                let output = child.wait_with_output().unwrap();
+                assert!(output.status.success(), "{shell}: {body}");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                    json!({"decision":expected}),
+                    "{shell}: {body}"
+                );
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(9),
+                    "{shell}: {body}"
+                );
+            }
+            fs::remove_file(&executable).unwrap();
+            let output = Command::new(shell).arg(&wrapper).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, br#"{"decision":"ask"}"#);
         }
-        fs::remove_file(&executable).unwrap();
-        let output = Command::new("/bin/sh").arg(&wrapper).output().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_package_still_asks_and_can_be_unregistered() {
+        let root = fixture("missing-gate");
+        let directory = super::super::install_integration_package(
+            &root,
+            crate::AgentRuntime::Antigravity,
+            Path::new("/test/namedrop"),
+            &root,
+        )
+        .unwrap();
+        let path = paths(&root).0;
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["other"] = json!({"enabled":true});
+        fs::write(&path, config.to_string()).unwrap();
+        let command = config["namedrop"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        fs::remove_dir_all(&directory).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", command])
+            .output()
+            .unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, br#"{"decision":"ask"}"#);
+        remove(
+            &crate::installed_runtime::test_package_lease(),
+            &root,
+            &directory,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
+            json!({"other":{"enabled":true}})
+        );
+        assert!(!directory.exists());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -683,6 +743,11 @@ mod tests {
                 .iter()
                 .all(|rule| owned.iter().any(|r| r == rule))
         );
+        assert!(
+            inspect(&root, &directory, old, &root)
+                .unwrap_err()
+                .contains("permissions need activation")
+        );
         remove(
             &crate::installed_runtime::test_package_lease(),
             &root,
@@ -691,6 +756,11 @@ mod tests {
         .unwrap();
         let after: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
         assert_eq!(after, json!({"model":"concurrent save"}));
+        prepare(&root, &directory, old, &root)
+            .unwrap()
+            .install(&crate::installed_runtime::test_package_lease(), &directory)
+            .unwrap();
+        inspect(&root, &directory, old, &root).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

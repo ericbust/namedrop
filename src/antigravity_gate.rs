@@ -1,23 +1,50 @@
-use serde_json::Value;
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 use std::path::Path;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolInput {
+    hook_event_name: String,
+    tool_call: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+struct ToolCall {
+    name: String,
+    args: Box<RawValue>,
+}
+
+#[derive(Deserialize)]
+struct ToolArgs {
+    #[serde(rename = "CommandLine")]
+    command_line: String,
+}
+
+fn object<T: DeserializeOwned>(input: &[u8]) -> Option<T> {
+    if input.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    serde_json::from_slice(input).ok()
+}
+
 pub fn decision(input: &[u8], executable: &str, state: &str) -> &'static str {
-    let allowed = serde_json::from_slice::<Value>(input)
-        .ok()
-        .filter(|input| {
-            input["hookEventName"] == "PreToolUse" && input["toolCall"]["name"] == "run_command"
-        })
-        .and_then(|input| {
-            let command = input["toolCall"]["args"]["CommandLine"].as_str()?;
-            tokenize(command)
-        })
+    let allowed = object::<ToolInput>(input)
+        .filter(|input| input.hook_event_name == "PreToolUse")
+        .and_then(|input| object::<ToolCall>(input.tool_call.get().as_bytes()))
+        .filter(|call| call.name == "run_command")
+        .and_then(|call| object::<ToolArgs>(call.args.get().as_bytes()))
+        .and_then(|args| tokenize(&args.command_line))
         .is_some_and(|argv| {
             crate::install::collaboration_permission_patterns(
                 Path::new(executable),
                 Path::new(state),
             )
             .iter()
-            .any(|prefix| argv.starts_with(prefix) && valid_arguments(&argv[prefix.len()..]))
+            .any(|prefix| {
+                argv.starts_with(prefix)
+                    && valid_arguments(&argv[prefix.len()..], prefix[3] == "describe")
+            }) || argv == [executable, "--plugin-state", state, "doctor"]
         });
     if allowed {
         r#"{"decision":"allow"}"#
@@ -26,8 +53,17 @@ pub fn decision(input: &[u8], executable: &str, state: &str) -> &'static str {
     }
 }
 
-fn valid_arguments(mut args: &[String]) -> bool {
-    while args.len() > 2 {
+fn valid_arguments(mut args: &[String], describe: bool) -> bool {
+    if describe && args.first().is_some_and(|arg| !arg.starts_with("--")) {
+        if crate::operation_catalog().operation(&args[0]).is_none() {
+            return false;
+        }
+        args = &args[1..];
+    }
+    while args.len() >= 2 {
+        if matches!(args[0].as_str(), "--input-json" | "--input-json-file") {
+            return args.len() == 2 && !args[1].is_empty();
+        }
         if !matches!(
             args[0].as_str(),
             "--endpoint"
@@ -42,13 +78,23 @@ fn valid_arguments(mut args: &[String]) -> bool {
         }
         args = &args[2..];
     }
-    args.len() == 2
-        && matches!(args[0].as_str(), "--input-json" | "--input-json-file")
-        && !args[1].is_empty()
+    args.is_empty()
+}
+
+fn forbidden_character(ch: char) -> bool {
+    (ch.is_control() && ch != '\t')
+        || matches!(ch,
+            '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+            | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+            | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}' | '\u{e0001}' | '\u{e0020}'..='\u{e007f}'
+        )
 }
 
 fn tokenize(command: &str) -> Option<Vec<String>> {
-    if command.contains(['\n', '\r', '\0']) {
+    if command.chars().any(forbidden_character) {
         return None;
     }
     let bytes = command.as_bytes();
@@ -207,7 +253,6 @@ mod tests {
                 "/Users/A B/namedrop --plugin-state '{}' send --input-json '{{}}'",
                 STATE
             ),
-            prefix(),
             format!("{} --other x --input-json '{{}}'", prefix()),
         ] {
             check(&command, ASK);
@@ -231,6 +276,105 @@ mod tests {
             assert!(tokenize(&format!("a{ch}b")).is_none(), "{ch}");
         }
     }
+    #[test]
+    fn controls_and_format_characters_are_rejected_even_inside_quotes() {
+        for ch in (0..=0x9f)
+            .filter_map(char::from_u32)
+            .filter(|ch| ch.is_control() && *ch != '\t')
+            .chain([
+                '\u{ad}',
+                '\u{61c}',
+                '\u{200b}',
+                '\u{2028}',
+                '\u{2029}',
+                '\u{202e}',
+                '\u{2066}',
+                '\u{feff}',
+                '\u{1343f}',
+                '\u{e007f}',
+            ])
+        {
+            check(
+                &format!("{} --input-json '{{\"body\":\"a{ch}b\"}}'", prefix()),
+                ASK,
+            );
+            check(&format!("{}{ch}", prefix()), ASK);
+        }
+        check(
+            &format!("{} --input-json '{{\"body\":\"café 日本語\"}}'", prefix()),
+            ALLOW,
+        );
+        check(
+            &format!("{} --input-json '{{\"body\":\"escaped \\n\"}}'", prefix()),
+            ALLOW,
+        );
+    }
+
+    #[test]
+    fn duplicate_command_paths_cannot_hide_an_unsafe_command() {
+        let command = serde_json::to_string(&prefix()).unwrap();
+        let safe = format!(r#"{{"CommandLine":{command}}}"#);
+        let call = format!(r#"{{"name":"run_command","args":{safe}}}"#);
+        for args in [
+            format!(r#"{{"CommandLine":"x; unsafe","CommandLine":{command}}}"#),
+            format!(r#"{{"CommandLine":{command},"CommandLine":"x; unsafe"}}"#),
+            format!(r#"{{"CommandLine":"x; unsafe","Command\u004cine":{command}}}"#),
+        ] {
+            let input = format!(
+                r#"{{"hookEventName":"PreToolUse","toolCall":{{"name":"run_command","args":{args}}}}}"#
+            );
+            assert_eq!(decision(input.as_bytes(), EXE, STATE), ASK, "{input}");
+        }
+        for input in [
+            format!(
+                r#"{{"hookEventName":"PreToolUse","toolCall":{{"name":"run_command","args":{{"CommandLine":"unsafe"}},"args":{safe}}}}}"#
+            ),
+            format!(
+                r#"{{"hookEventName":"PreToolUse","toolCall":{{"name":"other","args":{safe}}},"toolCall":{call}}}"#
+            ),
+        ] {
+            assert_eq!(decision(input.as_bytes(), EXE, STATE), ASK, "{input}");
+        }
+    }
+
+    #[test]
+    fn describe_accepts_only_one_catalog_token_and_input_is_optional_but_last() {
+        let describe = prefix().strip_suffix("send").unwrap().to_owned() + "describe";
+        for suffix in [
+            "unknown",
+            "send reply",
+            "send --other x",
+            "--help",
+            "send --input-json '{}' --pane p",
+        ] {
+            check(&format!("{describe} {suffix}"), ASK);
+        }
+        for suffix in [
+            "--input-json",
+            "--pane",
+            "--input-json ''",
+            "--input-json '{}' --space s",
+            "--input-json '{}' --input-json-file /tmp/f",
+        ] {
+            check(&format!("{} {suffix}", prefix()), ASK);
+        }
+        check(&format!("{} --pane p", prefix()), ALLOW);
+    }
+
+    #[test]
+    fn command_path_requires_objects() {
+        let command = serde_json::to_string(&prefix()).unwrap();
+        for input in [
+            format!(r#"["PreToolUse",["run_command",[{command}]]]"#),
+            format!(r#"{{"hookEventName":"PreToolUse","toolCall":["run_command",[{command}]]}}"#),
+            format!(
+                r#"{{"hookEventName":"PreToolUse","toolCall":{{"name":"run_command","args":[{command}]}}}}"#
+            ),
+        ] {
+            assert_eq!(decision(input.as_bytes(), EXE, STATE), ASK, "{input}");
+        }
+    }
+
     #[test]
     fn malformed_or_unrelated_payloads_always_ask() {
         for input in [

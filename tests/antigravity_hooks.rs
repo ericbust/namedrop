@@ -162,7 +162,23 @@ fn killing_the_hook_before_routing_returns_leaves_the_turn_retryable() {
         ready.exists(),
         "hook never reached the blocked multiplexer: {output:?}"
     );
-    assert!(turn.is_none(), "turn was recorded before routing returned");
+    assert_eq!(
+        turn,
+        Some(namedrop::final_reply::HostTurn::antigravity(
+            "retry-session",
+            1
+        ))
+    );
+    let record_path = fs::read_dir(state.join("turn-phase"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "antigravity")
+        })
+        .unwrap();
+    let record: Value = serde_json::from_slice(&fs::read(record_path).unwrap()).unwrap();
+    assert!(record.get("prompt_hash").is_none());
     let input = adapter.normalize(&payload.to_string()).unwrap();
     assert_eq!(
         adapter.deduplicate_prompt(&state, Some("retry-socket"), &input),

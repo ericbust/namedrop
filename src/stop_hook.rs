@@ -92,9 +92,7 @@ pub fn run(state: &Path, inherited: &dyn Inherited) {
     let Some(socket) = location.endpoint.map(|endpoint| endpoint.key) else {
         return;
     };
-    input.host_turn = input
-        .host_turn
-        .or_else(|| adapter.stopped_turn(state, &socket, &input.session_id));
+    input.restore_host_turn(adapter, state, &socket);
     let space = location.space.map(|space| space.as_str().to_owned());
     if !adapter.blocks_prompt() {
         if input.host_turn.is_none() {
@@ -429,6 +427,17 @@ fn stop_identity_prefix(bytes: &[u8]) -> Option<StopInput> {
 }
 
 impl StopInput {
+    fn restore_host_turn(
+        &mut self,
+        adapter: namedrop::hook_adapter::HookAdapter,
+        state: &Path,
+        socket: &str,
+    ) {
+        if self.host_turn.is_none() {
+            self.host_turn = adapter.stopped_turn(state, socket, &self.session_id);
+        }
+    }
+
     /// A Claude Code Stop carries a prompt id and no turn id.
     fn is_claude(&self) -> bool {
         self.prompt_id.is_some() && self.turn_id.is_none()
@@ -589,6 +598,54 @@ mod tests {
         input.host_turn = Some(HostTurn::antigravity(&input.session_id, 5));
         assert_eq!(input.final_text(Some(transcript.len() as u64)).text, "");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn antigravity_stop_recovers_the_current_turn_after_interrupted_routing() {
+        let root = std::env::temp_dir().join(format!(
+            "namedrop-agy-stop-interrupted-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+        let mut input = read_input_for(
+            include_bytes!("../experimental/agy/fixtures/hook-Stop.json").as_slice(),
+            adapter,
+        )
+        .unwrap();
+        let transcript = include_bytes!("../experimental/agy/fixtures/transcript.jsonl");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("transcript.jsonl");
+        fs::write(&path, transcript).unwrap();
+        input.transcript_path = Some(path);
+        let mut prompt = json!({"hook_event_name":"UserPromptSubmit","session_id":input.session_id,"prompt":"@reviewer hello","host_turn":HostTurn::antigravity(&input.session_id, 5)});
+        adapter.record_turn(&root, Some("socket"), &prompt.to_string(), true);
+        prompt["host_turn"] = json!(HostTurn::antigravity(&input.session_id, 1));
+        let prompt = prompt.to_string();
+        let interrupted = std::panic::catch_unwind(|| {
+            adapter.execute_hook(
+                &root,
+                "socket",
+                &prompt,
+                |_| panic!("routing interrupted"),
+                |_| None,
+            )
+        });
+        assert!(interrupted.is_err());
+        input.restore_host_turn(adapter, &root, "socket");
+        assert_eq!(
+            input.turn(),
+            Some(HostTurn::antigravity(&input.session_id, 1))
+        );
+        assert_eq!(
+            input.final_text(Some(transcript.len() as u64)).text,
+            "MAPLE-42 AZURE-17"
+        );
+        assert_eq!(
+            adapter.deduplicate_prompt(&root, Some("socket"), &prompt),
+            prompt
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

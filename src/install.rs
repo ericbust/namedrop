@@ -2028,7 +2028,56 @@ mod permission_tests {
             .split('`')
             .nth(3)
             .unwrap();
-        check(&format!("{prefix} send --input-json '{{}}'"));
+        let descriptor = crate::integration::catalog_prose_for(
+            MuxKind::Herdr,
+            integration_package(AgentRuntime::Antigravity).tool_descriptor,
+        );
+        let catalog: crate::integration::OperationCatalog =
+            serde_json::from_str(&descriptor).unwrap();
+        let describe = instructions
+            .split('`')
+            .find(|text| *text == "namedrop describe <operation-token>")
+            .unwrap();
+        for operation in catalog
+            .operations
+            .iter()
+            .chain(&catalog.management_operations)
+        {
+            check(
+                &describe
+                    .replace("namedrop", prefix)
+                    .replace("<operation-token>", &operation.token),
+            );
+            let command = format!("{prefix} {}", operation.argv.join(" "));
+            if catalog.operations.contains(operation) || operation.automatic_permission {
+                check(&command);
+                check(&format!(
+                    "{command} --input-json-file '/tmp/input file.json'"
+                ));
+                let control = json!({"tool":{"executable":exe,"environment":{"HERDR_PLUGIN_STATE_DIR":state},"input_flag":catalog.input_transport.flag,"operations":[{"token":operation.token,"argv":operation.argv,"input":operation.examples[0].input}]}});
+                if let Some(line) = crate::integration::rendered_line(&control, &operation.token) {
+                    check(
+                        line.strip_prefix(&format!("{}: ", operation.token))
+                            .unwrap(),
+                    );
+                }
+            } else {
+                for suffix in ["", " --input-json '{}'"] {
+                    let input = json!({"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":format!("{command}{suffix}")}}});
+                    assert_eq!(
+                        crate::antigravity_gate::decision(
+                            input.to_string().as_bytes(),
+                            exe.to_str().unwrap(),
+                            state.to_str().unwrap()
+                        ),
+                        r#"{"decision":"ask"}"#,
+                        "{command}{suffix}"
+                    );
+                }
+            }
+        }
+        assert!(instructions.contains("run `doctor` with the installed prefix above and no input"));
+        check(&format!("{prefix} doctor"));
         for endpoint in ["/tmp/herdr.sock", "rex:/tmp/rex.sock", "hc:/tmp/hc.sock"] {
             check(
                 &crate::integration::registration_command(

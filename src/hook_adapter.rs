@@ -259,11 +259,14 @@ impl HookAdapter {
         }
         let session_start = serde_json::from_str::<Value>(input)
             .is_ok_and(|input| input["hook_event_name"] == "SessionStart");
+        self.record_turn(state, Some(socket), input, false);
         let value = if session_start { None } else { execute(input) };
         let routed = value.as_ref().is_some_and(|value| {
             value["decision"] == "block" && value["reason"] == crate::MESSAGE_SENT
         });
-        self.record_turn(state, Some(socket), input, routed);
+        if routed {
+            self.record_turn(state, Some(socket), input, true);
+        }
         let mut output = HookOutput::from(value);
         if let Some((session_input, marker)) = self.session_input(state, socket, input)
             && let Some(policy) = session(&session_input)
