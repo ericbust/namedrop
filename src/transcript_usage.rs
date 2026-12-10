@@ -36,7 +36,10 @@ pub(crate) fn context_tokens(
         return None;
     }
     let path = match host {
-        AgentRuntime::Antigravity => return None,
+        AgentRuntime::Antigravity => home?
+            .join(".gemini/antigravity-cli/brain")
+            .join(session)
+            .join(".system_generated/logs/transcript_full.jsonl"),
         AgentRuntime::ClaudeCode => {
             let claude = config
                 .claude
@@ -187,7 +190,7 @@ fn latest_reading(
     let reading = match host {
         AgentRuntime::ClaudeCode => claude_reading,
         AgentRuntime::Codex => codex_reading,
-        AgentRuntime::Antigravity => return None,
+        AgentRuntime::Antigravity => antigravity_reading,
     };
     let mut end = length;
     let mut cut = Vec::new();
@@ -312,6 +315,24 @@ fn codex_reading(line: &[u8]) -> Option<Reading> {
     (input > 0).then_some(Reading::Tokens(input))
 }
 
+#[derive(Deserialize)]
+struct AntigravityEntry {
+    source: String,
+    #[serde(rename = "type")]
+    kind: String,
+    status: String,
+    input_tokens: Option<u64>,
+}
+
+fn antigravity_reading(line: &[u8]) -> Option<Reading> {
+    let entry: AntigravityEntry = serde_json::from_slice(line).ok()?;
+    if entry.source != "MODEL" || entry.kind != "PLANNER_RESPONSE" || entry.status != "DONE" {
+        return None;
+    }
+    let tokens = entry.input_tokens?;
+    (tokens > 0).then_some(Reading::Tokens(tokens))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_usage_is_unknown() {
+    fn antigravity_usage_reads_only_its_own_model_records() {
         assert_eq!(
             context_tokens(
                 AgentRuntime::Antigravity,
@@ -380,6 +401,50 @@ mod tests {
             ),
             None
         );
+        let fixture = include_bytes!("../experimental/agy/fixtures/transcript.jsonl");
+        assert_eq!(latest(AgentRuntime::Antigravity, fixture), Some(10662));
+        let root = std::env::temp_dir().join(format!("namedrop-agy-usage-{}", std::process::id()));
+        let path = root.join(
+            ".gemini/antigravity-cli/brain/session/.system_generated/logs/transcript_full.jsonl",
+        );
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, fixture).unwrap();
+        assert_eq!(
+            context_tokens(
+                AgentRuntime::Antigravity,
+                &AgentSessionId::new("session"),
+                None,
+                Some(&root),
+                AgentConfigDirectories::default()
+            ),
+            Some(10662)
+        );
+        fs::remove_dir_all(root).unwrap();
+        for (record, expected) in [
+            (
+                json!({"source":"MODEL", "type":"PLANNER_RESPONSE", "status":"DONE", "input_tokens":33, "cache_read_tokens":20, "output_tokens":2}),
+                33,
+            ),
+            (
+                json!({"source":"USER_EXPLICIT", "type":"PLANNER_RESPONSE", "status":"DONE", "input_tokens":99}),
+                10662,
+            ),
+            (
+                json!({"source":"MODEL", "type":"PLANNER_RESPONSE", "status":"RUNNING", "input_tokens":99}),
+                10662,
+            ),
+            (
+                json!({"source":"MODEL", "type":"SYSTEM_MESSAGE", "status":"DONE", "input_tokens":99}),
+                10662,
+            ),
+        ] {
+            let mut transcript = fixture.to_vec();
+            transcript.extend(lines(&[record]));
+            assert_eq!(
+                latest(AgentRuntime::Antigravity, &transcript),
+                Some(expected)
+            );
+        }
         let transcript = lines(&[codex_count(42), claude_turn(10, 20, 30)]);
         assert_eq!(latest(AgentRuntime::Codex, &transcript), Some(42));
         assert_eq!(latest(AgentRuntime::ClaudeCode, &transcript), Some(60));

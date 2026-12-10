@@ -286,15 +286,22 @@ mod tests {
 
     #[test]
     fn a_settled_agent_that_starts_working_is_delivered() {
-        let agent = claude(reported("session-1"));
-        for status in ["idle", "done"] {
-            let channel = channel(Some(agent.clone()), Some(status), AfterPaste::StartsWorking);
-            assert_eq!(
-                prompt(&channel, &agent),
-                InputOutcome::Delivered,
-                "{status}"
-            );
-            assert_eq!(pasted(&channel), ["hello"]);
+        for &runtime in AgentRuntime::PACKAGED {
+            let agent = AgentIdentity {
+                kind: AgentKind::Known(runtime),
+                ..claude(reported("session-1"))
+            };
+            for status in ["idle", "done", "working", "blocked"] {
+                let channel = channel(Some(agent.clone()), Some(status), AfterPaste::StartsWorking);
+                let outcome = prompt(&channel, &agent);
+                if matches!(status, "idle" | "done") {
+                    assert_eq!(outcome, InputOutcome::Delivered, "{runtime:?} {status}");
+                    assert_eq!(pasted(&channel), ["hello"]);
+                } else {
+                    assert!(matches!(outcome, InputOutcome::Declined(Retry::OnEvent, _)));
+                    assert!(pasted(&channel).is_empty());
+                }
+            }
         }
     }
 

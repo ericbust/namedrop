@@ -2423,7 +2423,7 @@ fn two_panes_of_one_session_keep_separate_memories_and_one_start_resets_both() {
 }
 
 #[test]
-fn antigravity_roster_and_selection_do_not_offer_incoming_work() {
+fn antigravity_roster_and_selection_offer_incoming_work() {
     let directory = TestDirectory::new();
     setup(&directory);
     let herdr = PersonaSpace::new(&directory);
@@ -2444,6 +2444,6 @@ fn antigravity_roster_and_selection_do_not_offer_incoming_work() {
         .find(|v| v["alias"] == "reviewer")
         .unwrap();
     let note = record["selection"].as_str().unwrap();
-    assert!(note.contains("Antigravity CLI; not selectable"), "{record}");
+    assert_eq!(note, "available now", "{record}");
     assert!(context(&hook("Plain prompt.", &lead).unwrap()).contains(note));
 }

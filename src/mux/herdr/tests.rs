@@ -982,6 +982,26 @@ fn opening_and_closing_run_today_s_commands() {
 }
 
 #[test]
+fn antigravity_uses_the_native_agent_prompt() {
+    let mux = herdr(|_| Ok("{}".into()));
+    let expect = AgentIdentity {
+        kind: AgentKind::Known(AgentRuntime::Antigravity),
+        ..target().agent.unwrap()
+    };
+    assert_eq!(
+        mux.send(
+            &PaneId::new("p1"),
+            InputKind::Prompt(PromptRequest {
+                expect: &expect,
+                text: "Namedrop pointer"
+            })
+        ),
+        InputOutcome::Delivered
+    );
+    assert_eq!(calls(&mux), ["agent prompt p1 Namedrop pointer"]);
+}
+
+#[test]
 fn input_runs_today_s_command_for_each_kind() {
     let mux = herdr(|_| Ok("{}".into()));
     let pane = PaneId::new("p1");

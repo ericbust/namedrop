@@ -1080,29 +1080,87 @@ fn typed(words: &mut Words, mux: &FakeMux, tag: &str) {
 
 /// Doctor on mail that has waited past a minute, for each reason it waits.
 fn long_waits(words: &mut Words, root: &Path) {
-    for (n, (status, edge, screen)) in [
-        ("idle", None, None),
-        ("working", None, None),
-        ("blocked", None, None),
-        ("unknown", None, None),
+    for (n, (agent, status, edge, screen, deliver)) in [
+        (AgentRuntime::ClaudeCode, "idle", None, None, true),
+        (AgentRuntime::ClaudeCode, "working", None, None, false),
+        (AgentRuntime::ClaudeCode, "blocked", None, None, false),
+        (AgentRuntime::ClaudeCode, "unknown", None, None, false),
         (
+            AgentRuntime::ClaudeCode,
             "working",
             Some(namedrop::turn_phase::TurnEdge::Stop),
             Some("no prompt box drawn here\n"),
+            false,
+        ),
+        (
+            AgentRuntime::Antigravity,
+            "idle",
+            None,
+            Some(include_str!(
+                "fixtures/between-turns/antigravity-1.5.28-idle-empty.vt"
+            )),
+            true,
+        ),
+        (
+            AgentRuntime::Antigravity,
+            "idle",
+            None,
+            Some(include_str!(
+                "fixtures/between-turns/antigravity-1.5.28-idle-draft.vt"
+            )),
+            false,
+        ),
+        (
+            AgentRuntime::Antigravity,
+            "idle",
+            None,
+            Some(include_str!(
+                "fixtures/between-turns/antigravity-1.5.28-working-queued.vt"
+            )),
+            false,
+        ),
+        (
+            AgentRuntime::Antigravity,
+            "idle",
+            None,
+            Some(include_str!(
+                "fixtures/between-turns/antigravity-1.5.28-working.vt"
+            )),
+            false,
+        ),
+        (AgentRuntime::Antigravity, "idle", None, None, false),
+        (AgentRuntime::Antigravity, "working", None, None, false),
+        (
+            AgentRuntime::Antigravity,
+            "idle",
+            None,
+            Some("Run this command?"),
+            false,
+        ),
+        (
+            AgentRuntime::Antigravity,
+            "idle",
+            None,
+            Some("no prompt box drawn here"),
+            false,
         ),
     ]
     .into_iter()
     .enumerate()
     {
         let f = Fixture::new(root, &format!("wait-{n}"), Some("standalone"));
-        let mut world = FakeMux::world()
+        let world = FakeMux::world()
             .endpoint(ENDPOINT)
             .space("s1")
             .pane("p1")
-            .tab("window:w")
-            .claude()
-            .session("session-1")
-            .state(AgentState::parse(status));
+            .tab("window:w");
+        let mut world = match agent {
+            AgentRuntime::ClaudeCode => world.claude(),
+            AgentRuntime::Codex => world.codex(),
+            AgentRuntime::Antigravity => world.antigravity(),
+        }
+        .session("session-1")
+        .state(AgentState::parse(status));
         if let Some(screen) = screen {
             world = world.screen(screen);
         }
@@ -1154,12 +1212,10 @@ fn long_waits(words: &mut Words, root: &Path) {
                 Ok(())
             })
             .unwrap();
-        let challenge =
-            issue_registration_challenge(&recipient.id, AgentRuntime::ClaudeCode, &runtime)
-                .unwrap();
+        let challenge = issue_registration_challenge(&recipient.id, agent, &runtime).unwrap();
         execute_integration_operation(
             "register",
-            json!({"runtime": AgentRuntime::ClaudeCode, "protocol_version": "collab/v1", "nonce": challenge.nonce,
+            json!({"runtime": agent, "protocol_version": "collab/v1", "nonce": challenge.nonce,
                    "capabilities": complete_capability_profile()}),
             &runtime,
         )
@@ -1203,7 +1259,7 @@ fn long_waits(words: &mut Words, root: &Path) {
             );
             namedrop::turn_phase::record(&f.state, ENDPOINT, "session-1", edge, 3_000);
         }
-        if status == "idle" {
+        if deliver {
             // Delivered: the prompt the pane got, and its attestation.
             mux.answer("p1", namedrop::mux::InputOutcome::Delivered);
             drain_mailboxes(&runtime).unwrap();
@@ -1220,6 +1276,12 @@ fn long_waits(words: &mut Words, root: &Path) {
             }
             cleanup::remove_fixture(&f.root).unwrap();
             continue;
+        }
+        if agent == AgentRuntime::Antigravity && status == "idle" && screen.is_none() {
+            mux.fail(
+                Op::Screen,
+                MuxError::Unavailable("fixture screen unread".into()),
+            );
         }
         clock.0.store(62_000, Ordering::Relaxed);
         let report = diagnose_collaboration(&runtime);
