@@ -7,6 +7,9 @@
 use crate::store::DeliveryPointer;
 use serde_json::Value;
 
+mod hc_note;
+pub(crate) use hc_note::{hc_done_note, is_hc_note, shell_inert};
+
 const OPENING: &str = "Namedrop message ";
 const SENDER: &str = " from ";
 const DETAILS: &str = "Its trusted details arrive as Namedrop hook context.";

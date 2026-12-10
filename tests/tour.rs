@@ -505,6 +505,66 @@ fn first_agent_show_opens_the_tour_popup_once() {
     assert_marker_error_is_reported();
 }
 
+#[test]
+fn hc_failed_popup_can_retry_and_success_is_shown_only_once() {
+    let directory = TestDirectory::new();
+    let ids = SequentialIds(AtomicU64::new(1));
+    let mux = FakeMux::world().endpoint("hc:test-tour-core").build();
+    let attempts = AtomicU64::new(0);
+    mux.on_apply(move |_, _| {
+        if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+            Err(MuxError::Unavailable("Herdr app popup unavailable".into()))
+        } else {
+            Ok(())
+        }
+    });
+    let runtime = runtime(directory.path(), &mux, &ids);
+    let space = worktree(vec![pane("t7", Some(AgentRuntime::Codex))]);
+
+    let failed = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(failed["shown"], false);
+    assert_eq!(failed["reason"], "open_failed");
+    assert_eq!(failed["error"], "Herdr app popup unavailable");
+    assert!(!tour::is_shown(directory.path(), tour::CURRENT_ID).unwrap());
+
+    let retried = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(retried["shown"], true);
+    assert!(tour::is_shown(directory.path(), tour::CURRENT_ID).unwrap());
+    let again = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(again["reason"], "already_shown");
+    assert_eq!(mux.attempted_effects().len(), 2);
+}
+
+#[test]
+fn hc_failed_popup_reports_a_marker_reset_failure() {
+    let directory = TestDirectory::new();
+    let ids = SequentialIds(AtomicU64::new(1));
+    let mux = FakeMux::world().endpoint("hc:test-tour-core").build();
+    mux.on_apply(|_, effect| {
+        let Effect::OpenPopup(popup) = effect else {
+            panic!("unexpected effect: {effect:?}");
+        };
+        let marker = popup.state_dir.join("tours-shown").join(tour::CURRENT_ID);
+        fs::remove_file(&marker).unwrap();
+        fs::create_dir(&marker).unwrap();
+        Err(MuxError::Unavailable("Herdr app popup unavailable".into()))
+    });
+    let runtime = runtime(directory.path(), &mux, &ids);
+    let space = worktree(vec![pane("t7", Some(AgentRuntime::Codex))]);
+
+    let failed = tour::show_for_first_agent(&runtime, &space, None);
+    assert_eq!(failed["shown"], false);
+    assert_eq!(failed["reason"], "marker_error");
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("failed to clear the tour marker:"),
+        "{failed}"
+    );
+    assert_eq!(mux.attempted_effects().len(), 1);
+}
+
 /// Part of the first-agent gate: a marker failure is reported, never raised.
 fn assert_marker_error_is_reported() {
     let directory = TestDirectory::new();

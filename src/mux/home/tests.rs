@@ -18,7 +18,9 @@ struct Scripted {
     ancestors: Vec<u32>,
     peers: HashMap<PathBuf, Result<u32, i32>>,
     claimed: Option<Result<Claimed, String>>,
+    hc_claimed: Option<Result<HcClaimed, HcIdentityFailure>>,
     probed: Mutex<Vec<PathBuf>>,
+    peer_replies: Mutex<HashMap<PathBuf, std::collections::VecDeque<Result<u32, i32>>>>,
     incarnations: HashMap<u32, String>,
 }
 
@@ -90,7 +92,13 @@ impl Inherited for Scripted {
 
     fn peer(&self, socket: &Path) -> io::Result<u32> {
         self.probed.lock().unwrap().push(socket.to_owned());
-        match self.peers.get(socket) {
+        let reply = self
+            .peer_replies
+            .lock()
+            .unwrap()
+            .get_mut(socket)
+            .and_then(|replies| replies.pop_front());
+        match reply.as_ref().or_else(|| self.peers.get(socket)) {
             Some(Ok(pid)) => Ok(*pid),
             Some(Err(errno)) => Err(io::Error::from_raw_os_error(*errno)),
             None => panic!("{} was probed and has no answer", socket.display()),
@@ -106,6 +114,13 @@ impl Inherited for Scripted {
         self.claimed
             .clone()
             .unwrap_or_else(|| panic!("the block was read with no scripted answer"))
+    }
+
+    fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, HcIdentityFailure> {
+        assert_eq!((socket, terminal), (Path::new("/tmp/hc.sock"), "t7"));
+        self.hc_claimed
+            .clone()
+            .expect("hc identity was not scripted")
     }
 
     fn incarnation(&self, pid: u32) -> Option<String> {
@@ -864,6 +879,33 @@ mod identity_boundary {
         }
         let mut breaches = Vec::new();
         for (file, text) in crate::daemon::tests::production_files(src) {
+            if file != "mux/home.rs" {
+                // Names in the daemon's scrub list remove identity. Every other
+                // HC_TERMINAL_* name belongs at home, even a future variable
+                // or one passed to an environment getter through a local name.
+                let mut hc_text = text.clone();
+                if file == "daemon.rs"
+                    && let Some(start) = hc_text.find("constSCRUBBED:")
+                    && let Some(end) = hc_text[start..].find("];")
+                {
+                    hc_text.replace_range(start..start + end + 2, "");
+                }
+                let mut indirect = false;
+                for (start, _) in hc_text.match_indices("\"HC_TERMINAL_") {
+                    let name = hc_text[start + 1..].split('"').next().unwrap();
+                    let mut direct = false;
+                    for read in [format!("var(\"{name}\""), format!("var_os(\"{name}\"")] {
+                        if hc_text.contains(&read) {
+                            breaches.push(format!("{file}: {read}"));
+                            direct = true;
+                        }
+                    }
+                    indirect |= !direct;
+                }
+                if indirect {
+                    breaches.push(format!("{file}: HC_TERMINAL_* read through a variable"));
+                }
+            }
             if READERS.contains(&file.as_str()) {
                 continue;
             }
@@ -915,6 +957,22 @@ mod identity_boundary {
             (
                 "fn a() { env::var_os(\n    \"NAMEDROP_ENDPOINT\",\n); }",
                 "planted.rs: var_os(\"NAMEDROP_ENDPOINT\"",
+            ),
+            (
+                "fn a() { env::var_os(\"HC_TERMINAL_ID\"); }",
+                "planted.rs: var_os(\"HC_TERMINAL_ID\"",
+            ),
+            (
+                "fn a() { env::var_os(\"HC_TERMINAL_SOCKET\"); }",
+                "planted.rs: var_os(\"HC_TERMINAL_SOCKET\"",
+            ),
+            (
+                "fn a() { let name = \"HC_TERMINAL_SOCKET\"; env::var_os(name); }",
+                "planted.rs: HC_TERMINAL_* read through a variable",
+            ),
+            (
+                "fn a(get: impl Fn(&str)) { for name in [\"HC_TERMINAL_FUTURE\"] { get(name); } }",
+                "planted.rs: HC_TERMINAL_* read through a variable",
             ),
         ] {
             write("planted.rs", source);
@@ -1055,4 +1113,583 @@ fn the_server_names_the_session_and_an_inherited_rex_session_is_ignored() {
         resolved(&plain_block().var("REX_SESSION", "session:stale")),
         Ok(rex_place())
     );
+}
+
+fn hc_process(ancestors: &[u32]) -> Scripted {
+    let mut process = Scripted::default()
+        .var("HC_TERMINAL_ID", "t7")
+        .var("HC_TERMINAL_SOCKET", "/tmp/hc.sock")
+        .ancestors(ancestors)
+        .peer("/tmp/hc.sock", Ok(400));
+    process.hc_claimed = Some(Ok(HcClaimed {
+        endpoint: Endpoint::parse("hc:core-id"),
+        space: Some(SpaceId::new("sp1")),
+        pane: PaneId::new("t7"),
+        server: 400,
+        child: 110,
+    }));
+    process
+}
+
+#[test]
+fn hc_socket_resolution_reads_the_inherited_environment_at_home() {
+    let process = Scripted::default()
+        .var("HC_TERMINAL_SOCKET", "/tmp/terminal.sock")
+        .var("HC_SOCKET", "/tmp/configured.sock");
+    assert_eq!(
+        hc_socket(&process).unwrap(),
+        Path::new("/tmp/terminal.sock")
+    );
+    let process = process.var("HC_TERMINAL_SOCKET", "");
+    assert_eq!(
+        hc_socket(&process).unwrap(),
+        Path::new("/tmp/configured.sock")
+    );
+}
+
+#[test]
+fn hc_identity_timeout_has_a_short_default_and_a_bounded_override() {
+    use std::time::Duration;
+    for (value, milliseconds) in [
+        ("", 250),
+        ("invalid", 250),
+        ("0", 250),
+        ("40", 40),
+        ("60001", 60_000),
+        ("18446744073709551615", 60_000),
+    ] {
+        assert_eq!(
+            hc_identity_timeout(&Scripted::default().var("NAMEDROP_HC_TIMEOUT_MS", value)),
+            Duration::from_millis(milliseconds)
+        );
+    }
+}
+
+#[test]
+fn hc_nearest_server_wins_in_nested_hosts() {
+    let expected = Home::Hc(Place {
+        endpoint: Endpoint::parse("hc:core-id"),
+        space: Some(SpaceId::new("sp1")),
+        pane: Some(PaneId::new("t7")),
+        caller: None,
+    });
+    let herdr = hc_process(&[110, 400, HERDR_SERVER, 1])
+        .var("HERDR_WORKSPACE_ID", "outer")
+        .var("HERDR_SOCKET_PATH", HERDR)
+        .peer(HERDR, Ok(HERDR_SERVER));
+    assert_eq!(resolved(&herdr), Ok(expected.clone()));
+    let mut inner_herdr = hc_process(&[110, HERDR_SERVER, 120, 400, 1])
+        .var("HERDR_WORKSPACE_ID", "inner")
+        .var("HERDR_SOCKET_PATH", HERDR)
+        .peer(HERDR, Ok(HERDR_SERVER));
+    inner_herdr
+        .hc_claimed
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .child = 120;
+    assert_eq!(resolved(&inner_herdr), Ok(Home::Herdr));
+
+    let rex = hc_process(&[110, 400, SERVER, 1])
+        .in_block()
+        .peer(REX, Ok(SERVER));
+    assert_eq!(resolved(&rex), Ok(expected));
+    let mut inner_rex = hc_process(&[110, SERVER, 120, 400, 1])
+        .in_block()
+        .peer(REX, Ok(SERVER))
+        .child(SERVER, 110);
+    inner_rex
+        .hc_claimed
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .child = 120;
+    assert_eq!(
+        resolved(&inner_rex),
+        Ok(rex_place_under(&[110, SERVER, 120, 400, 1]))
+    );
+}
+
+#[test]
+fn hc_home_survives_core_restart_under_a_separate_holder() {
+    for core in [400, 401] {
+        let mut process = hc_process(&[120, 110, 85351, 1]).peer("/tmp/hc.sock", Ok(core));
+        process
+            .hc_claimed
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .server = core;
+        let home = resolved(&process).unwrap();
+        assert_eq!(
+            home.location(&process).unwrap().pane,
+            Some(PaneId::new("t7"))
+        );
+        assert_eq!(
+            home.location(&process).unwrap().endpoint,
+            Some(Endpoint::parse("hc:core-id"))
+        );
+    }
+    let process = hc_process(&[85351, 1]).id(110);
+    assert!(
+        matches!(resolved(&process), Ok(Home::Hc(_))),
+        "an exec may replace the program itself"
+    );
+}
+
+#[test]
+fn hc_cannot_hide_an_uncertain_rex_probe() {
+    for errno in [
+        libc::ECONNREFUSED,
+        libc::ETIMEDOUT,
+        libc::EACCES,
+        libc::EPERM,
+    ] {
+        let mut process = hc_process(&[110, SERVER, 400, 1])
+            .in_block()
+            .peer(REX, Err(errno));
+        let with_hc = resolved(&process);
+        process.vars.remove("HC_TERMINAL_ID");
+        let without_hc = resolved(&process);
+        assert!(without_hc.is_err());
+        assert_eq!(with_hc, without_hc, "errno {errno}");
+    }
+    let process = hc_process(&[110, 400, 1])
+        .in_block()
+        .var("REX_SERVER", "https://remote");
+    assert!(resolved(&process).unwrap_err().contains("cannot find"));
+}
+
+#[test]
+fn stale_hc_identity_falls_through_to_the_inherited_host() {
+    for herdr in [false, true] {
+        for stale in ["peer", "program", "terminal", "not-live"] {
+            let mut process = hc_process(&[110, SERVER, HERDR_SERVER, 400, 1])
+                .in_block()
+                .peer(REX, Ok(SERVER))
+                .child(SERVER, 110);
+            if herdr {
+                process.vars.remove("REX_BLOCK");
+                process = process
+                    .var("HERDR_PANE_ID", "w:p")
+                    .var("HERDR_SOCKET_PATH", HERDR)
+                    .peer(HERDR, Ok(HERDR_SERVER));
+            }
+            match stale {
+                "peer" => {
+                    process
+                        .peers
+                        .insert("/tmp/hc.sock".into(), Err(libc::ENOENT));
+                }
+                "program" => {
+                    process.hc_claimed.as_mut().unwrap().as_mut().unwrap().child = 999;
+                }
+                "terminal" | "not-live" => {
+                    process.hc_claimed = Some(Err(HcIdentityFailure::Disproved(stale.into())));
+                }
+                _ => unreachable!(),
+            }
+            let with_hc = resolved(&process);
+            process.vars.remove("HC_TERMINAL_ID");
+            assert_eq!(with_hc, resolved(&process), "{herdr} {stale}");
+        }
+    }
+    // A Rex claim with no usable local socket still takes Rex's original refusal path.
+    let process = hc_process(&[110, SERVER, 1])
+        .in_block()
+        .var("REX_SERVER", "https://remote");
+    assert!(resolved(&process).unwrap_err().contains("cannot find"));
+}
+
+#[test]
+fn hc_terminal_id_without_socket_preserves_rex_and_herdr_homes() {
+    let rex = plain_block().var("HC_TERMINAL_ID", "t7");
+    assert_eq!(resolved(&rex), Ok(rex_place()));
+    let herdr = Scripted::default()
+        .var("HC_TERMINAL_ID", "t7")
+        .var("HERDR_PANE_ID", "w:p");
+    assert_eq!(resolved(&herdr), Ok(Home::Herdr));
+}
+
+#[test]
+fn hc_status_pid_must_match_the_socket_peer() {
+    let mut process = hc_process(&[110, 400, 1]);
+    process
+        .hc_claimed
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .server = 401;
+    assert!(
+        resolved(&process)
+            .unwrap_err()
+            .contains("changed during identity verification")
+    );
+}
+
+#[test]
+fn hc_explicit_endpoint_and_neutral_names_preserve_location() {
+    let flags = Flags {
+        endpoint: Some("hc:core-id"),
+        space: Some("sp2"),
+        pane: Some("t8"),
+        ..Flags::default()
+    };
+    let home = resolve(&flags, &Scripted::default()).unwrap();
+    assert!(match home.kind() {
+        MuxKind::Hc => true,
+        MuxKind::Herdr | MuxKind::Rex => false,
+    });
+    assert_eq!(
+        home.location(&Scripted::default()).unwrap().pane,
+        Some(PaneId::new("t8"))
+    );
+    let neutral = Scripted::default()
+        .var("NAMEDROP_ENDPOINT", "hc:core-id")
+        .var("NAMEDROP_SPACE_ID", "sp2")
+        .var("NAMEDROP_PANE_ID", "t8");
+    assert_eq!(resolved(&neutral).unwrap(), home);
+}
+
+#[test]
+fn hc_claim_must_run_this_process() {
+    let mut process = hc_process(&[110, 400, 1]);
+    process.hc_claimed.as_mut().unwrap().as_mut().unwrap().child = 999;
+    assert!(
+        resolved(&process)
+            .unwrap_err()
+            .contains("does not run this process")
+    );
+}
+
+fn hc_wire_identity(address: &str) -> Result<HcClaimed, HcIdentityFailure> {
+    hc_wire_reply(
+        serde_json::json!({"result":{"address":address,"state":"live","labels":{"herdr.space":"sp-wire"},"cwd":"/tmp","created_ms":1,"pid":110,"rows":24}}),
+    )
+}
+
+fn hc_wire_reply(terminal_reply: serde_json::Value) -> Result<HcClaimed, HcIdentityFailure> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::UnixListener;
+    let directory = Bound::agent("110@1");
+    let socket = directory.0.join("hc.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = std::thread::spawn(move || {
+        for (method, result) in [
+            (
+                "server.status",
+                serde_json::json!({"result":{"core":{"id":"core-wire"},"pid":std::process::id()}}),
+            ),
+            ("terminal.get", terminal_reply),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["method"], method);
+            assert!(request["params"].get("caller").is_none());
+            if method == "terminal.get" {
+                assert_eq!(request["params"]["terminal"], "t7");
+            }
+            let mut reply = result;
+            reply["jsonrpc"] = "2.0".into();
+            reply["id"] = request["id"].clone();
+            writeln!(stream, "{reply}").unwrap();
+            let _ = stream.read(&mut [0]);
+        }
+    });
+    let identity = hc_identity(&socket, "t7", &Scripted::default());
+    server.join().unwrap();
+    identity
+}
+
+#[test]
+fn hc_identity_is_assembled_at_home_boundary_from_typed_wire() {
+    let identity = hc_wire_identity("t7").unwrap();
+    assert_eq!(
+        identity,
+        HcClaimed {
+            endpoint: Endpoint::parse("hc:core-wire"),
+            space: Some(SpaceId::new("sp-wire")),
+            pane: PaneId::new("t7"),
+            server: std::process::id(),
+            child: 110
+        }
+    );
+}
+
+#[test]
+fn hc_identity_checks_the_address_returned_by_the_core() {
+    for address in ["m/t7", "invalid"] {
+        assert!(
+            hc_wire_identity(address)
+                .unwrap_err()
+                .to_string()
+                .contains("local Herdr app terminal address")
+        );
+    }
+}
+
+#[test]
+fn hc_remote_identity_is_refused_before_connecting() {
+    let error = hc_identity(
+        Path::new("/nonexistent/hc.sock"),
+        "remote/t7",
+        &Scripted::default(),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("local Herdr app terminal address"),
+        "{error}"
+    );
+}
+
+#[test]
+fn hc_action_resolves_an_explicit_terminal_outside_its_process() {
+    let mut process = Scripted::default().var("HC_SOCKET", "/tmp/hc.sock");
+    process.hc_claimed = Some(Ok(HcClaimed {
+        endpoint: Endpoint::parse("hc:core-id"),
+        space: Some(SpaceId::new("sp1")),
+        pane: PaneId::new("t7"),
+        server: 400,
+        child: 110,
+    }));
+    let flags = Flags {
+        pane: Some("t9"),
+        ..Flags::default()
+    };
+    let place = hc_action_place(&flags, &process, "t7").unwrap();
+    assert_eq!(place.endpoint, Endpoint::parse("hc:core-id"));
+    assert_eq!(place.space, Some(SpaceId::new("sp1")));
+    assert_eq!(place.pane, Some(PaneId::new("t7")));
+    assert!(process.probed().is_empty());
+    for flags in [
+        Flags {
+            endpoint: Some("hc:other"),
+            ..Flags::default()
+        },
+        Flags {
+            endpoint: Some("rex:/tmp/rex.sock"),
+            ..Flags::default()
+        },
+        Flags {
+            space: Some("other"),
+            ..Flags::default()
+        },
+    ] {
+        assert!(hc_action_place(&flags, &process, "t7").is_err());
+    }
+    assert_eq!(
+        hc_action_place(
+            &Flags {
+                endpoint: Some("hc:/tmp/hc.sock"),
+                space: Some("sp1"),
+                ..Flags::default()
+            },
+            &Scripted {
+                hc_claimed: process.hc_claimed.clone(),
+                ..Scripted::default()
+            },
+            "t7"
+        )
+        .unwrap(),
+        place
+    );
+    assert!(
+        hc_action_place(&Flags::default(), &Scripted::default(), "m/t7")
+            .unwrap_err()
+            .contains("local Herdr app terminal address")
+    );
+}
+
+#[test]
+fn hc_doubt_with_leaked_outer_names_is_an_error() {
+    for herdr in [false, true] {
+        for failure in [
+            "timeout",
+            "refused",
+            "would-block",
+            "transport",
+            "permission",
+            "malformed",
+            "identity-timeout",
+        ] {
+            let mut process = hc_process(&[120, 110, SERVER, HERDR_SERVER, 1])
+                .in_block()
+                .peer(REX, Ok(SERVER))
+                .child(SERVER, 110);
+            if herdr {
+                process.vars.remove("REX_BLOCK");
+                process = process
+                    .var("HERDR_PANE_ID", "w:p")
+                    .var("HERDR_SOCKET_PATH", HERDR)
+                    .peer(HERDR, Ok(HERDR_SERVER));
+            }
+            match failure {
+                "timeout" => {
+                    process
+                        .peers
+                        .insert("/tmp/hc.sock".into(), Err(libc::ETIMEDOUT));
+                }
+                "refused" => {
+                    process
+                        .peers
+                        .insert("/tmp/hc.sock".into(), Err(libc::ECONNREFUSED));
+                }
+                "would-block" => {
+                    process
+                        .peers
+                        .insert("/tmp/hc.sock".into(), Err(libc::EAGAIN));
+                }
+                "transport" => {
+                    process
+                        .peers
+                        .insert("/tmp/hc.sock".into(), Err(libc::ECONNRESET));
+                }
+                "permission" => {
+                    process
+                        .peers
+                        .insert("/tmp/hc.sock".into(), Err(libc::EACCES));
+                }
+                "malformed" => {
+                    process.hc_claimed = Some(Err("Invalid Herdr app RPC envelope".into()));
+                }
+                "identity-timeout" => {
+                    process.hc_claimed = Some(Err("Herdr app RPC timed out".into()));
+                }
+                _ => unreachable!(),
+            }
+            let result = resolved(&process);
+            assert!(result.is_err(), "{herdr} {failure} resolved as {result:?}");
+        }
+    }
+}
+
+#[test]
+fn hc_nesting_compares_adjacent_and_same_pid_hosts() {
+    for herdr in [false, true] {
+        for (chain, hc_wins) in [
+            (vec![120, 500, 110, 85351, 1], false),
+            (vec![120, 110, 85351, 1], false),
+            (vec![120, 110, 500, 85351, 1], true),
+        ] {
+            let host = if chain.contains(&500) { 500 } else { 110 };
+            let mut process = hc_process(&chain);
+            if herdr {
+                process = process
+                    .var("HERDR_PANE_ID", "w:p")
+                    .var("HERDR_SOCKET_PATH", HERDR)
+                    .peer(HERDR, Ok(host));
+            } else {
+                process = process.in_block().peer(REX, Ok(host)).child(host, 120);
+            }
+            let home = resolved(&process).unwrap();
+            let expected = if hc_wins {
+                Home::Hc(Place {
+                    endpoint: Endpoint::parse("hc:core-id"),
+                    space: Some(SpaceId::new("sp1")),
+                    pane: Some(PaneId::new("t7")),
+                    caller: None,
+                })
+            } else if herdr {
+                Home::Herdr
+            } else {
+                rex_place_under(&chain)
+            };
+            assert_eq!(home, expected, "{herdr} {chain:?}");
+        }
+    }
+}
+
+#[test]
+fn hc_resolution_reuses_the_first_uncertain_rex_probe() {
+    let process = hc_process(&[120, 110, SERVER, 1])
+        .in_block()
+        .peer(REX, Ok(SERVER))
+        .child(SERVER, 110);
+    process
+        .peer_replies
+        .lock()
+        .unwrap()
+        .insert(REX.into(), [Err(libc::ETIMEDOUT), Ok(SERVER)].into());
+    let result = resolved(&process);
+    assert!(result.is_err(), "transient doubt resolved as {result:?}");
+    assert_eq!(
+        process
+            .probed()
+            .iter()
+            .filter(|path| path.as_path() == Path::new(REX))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn hc_missing_inherited_socket_names_the_variable_and_path() {
+    let process = hc_process(&[110, 400, 1]).peer("/tmp/hc.sock", Err(libc::ENOENT));
+    let error = resolved(&process).unwrap_err();
+    assert!(
+        error.contains("HC_TERMINAL_SOCKET") && error.contains("/tmp/hc.sock"),
+        "{error}"
+    );
+}
+
+#[test]
+fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
+    use serde_json::json;
+    for (reply, disproved) in [
+        (
+            json!({"error":{"code":123,"message":"timeout","data":{"kind":"not_found"}}}),
+            true,
+        ),
+        (
+            json!({"error":{"code":123,"message":"timeout","data":{"kind":"finished"}}}),
+            true,
+        ),
+        (
+            json!({"result":{"address":"t7","state":"finished","labels":{},"cwd":"/tmp","created_ms":1,"pid":110,"rows":24}}),
+            true,
+        ),
+        (
+            json!({"error":{"code":123,"message":"not found","data":{"kind":"timeout"}}}),
+            false,
+        ),
+        (json!({"result":{"address":"t7"}}), false),
+    ] {
+        let identity = hc_wire_reply(reply.clone());
+        assert_eq!(
+            matches!(identity, Err(HcIdentityFailure::Disproved(_))),
+            disproved,
+            "{reply}"
+        );
+        for herdr in [false, true] {
+            let mut process = hc_process(&[120, 110, SERVER, HERDR_SERVER, 1])
+                .in_block()
+                .peer(REX, Ok(SERVER))
+                .child(SERVER, 110);
+            if herdr {
+                process.vars.remove("REX_BLOCK");
+                process = process
+                    .var("HERDR_PANE_ID", "w:p")
+                    .var("HERDR_SOCKET_PATH", HERDR)
+                    .peer(HERDR, Ok(HERDR_SERVER));
+            }
+            process.hc_claimed = Some(identity.clone());
+            let with_hc = resolved(&process);
+            if disproved {
+                process.vars.remove("HC_TERMINAL_ID");
+                assert_eq!(with_hc, resolved(&process), "{herdr} {reply}");
+            } else {
+                assert!(with_hc.is_err(), "{herdr} {reply} resolved as {with_hc:?}");
+            }
+        }
+    }
 }

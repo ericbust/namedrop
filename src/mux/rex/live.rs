@@ -104,7 +104,13 @@ fn the_scratch_server_is_local_and_a_socket_forwarded_to_it_is_not() {
     let (peer, server) = prove(&socket());
     let server = server.unwrap();
     assert_eq!(server.pid, peer);
-    assert_eq!(server.endpoint.kind, MuxKind::Rex);
+    assert_eq!(
+        server.endpoint,
+        crate::mux::Endpoint {
+            kind: MuxKind::Rex,
+            key: server.endpoint.key.clone()
+        }
+    );
     assert_eq!(server.endpoint.unix_socket(), Some(socket().as_path()));
     assert!(server.host_id.is_some());
 
@@ -320,7 +326,13 @@ fn mux_connect_surveys_a_scratch_server_through_a_rex_endpoint() {
     use crate::mux::{AgentKind, Depth, Endpoint, MuxKind, Scope};
     let state = std::env::temp_dir().join(format!("nd-rex-live-connect-{}", std::process::id()));
     let endpoint = Endpoint::parse(&format!("rex:{}", socket().display()));
-    assert_eq!(endpoint.kind, MuxKind::Rex);
+    assert_eq!(
+        endpoint,
+        crate::mux::Endpoint {
+            kind: MuxKind::Rex,
+            key: endpoint.key.clone()
+        }
+    );
     let mux = crate::mux::connect(
         &state,
         &endpoint,

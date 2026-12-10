@@ -17,8 +17,8 @@ import time
 import unittest
 from unittest import mock
 
-BINARY = Path(sys.argv.pop(1)).resolve()
 REPO = Path(__file__).resolve().parents[1]
+BINARY = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else REPO / 'target/debug/namedrop'
 sys.path.insert(0, str(REPO / 'tests'))
 from runtime_activation import environment, schema, rex_agent, rex_server
 sys.path.insert(0, str(REPO / 'scripts'))
@@ -338,6 +338,57 @@ class StandaloneChecks(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 policy.verify(changed)
 
+    def test_hc_install_verification_requires_popup_record_and_current_files(self):
+        state = self.base / 'state'
+        launcher = state / 'runtime/namedrop'
+        module = self.base / 'app/mods/namedrop-name'
+        popup = module.parent / 'namedrop-popup'
+        for path in (launcher.parent, module, popup):
+            path.mkdir(parents=True, exist_ok=True)
+        launcher.write_text('launcher')
+        (module / 'config.json').write_text(json.dumps({'namedrop': str(launcher)}))
+        expected = {}
+        for name in ('main.js', 'mod.json'):
+            expected[name] = (REPO / 'integrations/herdr-app/popup' / name).read_bytes()
+        expected['config.json'] = (json.dumps({'request': str(state / 'hc/popup-request.json')},
+                                             separators=(',', ':')) + '\n').encode()
+        for name, contents in expected.items():
+            (popup / name).write_bytes(contents)
+        record = dict(state=str(state), launcher=str(launcher), module=str(module), modules=[str(module), str(popup)])
+        path = Path(self.env['HOME']) / '.config/namedrop/hc.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record))
+        payload = dict(status='ok', operation='hc.install', data=dict(host='hc', state_directory=str(state),
+                       module=str(module), integration_packages={'codex': {'installed': True}}))
+        policy = runtime_install.HcInstall(self.root, state, launcher)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            policy.verify(payload)
+            for name, contents in expected.items():
+                (popup / name).unlink()
+                with self.subTest(missing=name), self.assertRaisesRegex(RuntimeError, 'verify its mod'):
+                    policy.verify(payload)
+                if name == 'config.json':
+                    (popup / name).write_text('stale')
+                    with self.subTest(stale=name), self.assertRaisesRegex(RuntimeError, 'verify its mod'):
+                        policy.verify(payload)
+                (popup / name).write_bytes(contents)
+            for request in ('hc/popup-request.json', str(self.base / 'wrong/hc/popup-request.json')):
+                (popup / 'config.json').write_text(json.dumps({'request': request}, separators=(',', ':')) + '\n')
+                with self.subTest(request=request), self.assertRaisesRegex(RuntimeError, 'verify its mod'):
+                    policy.verify(payload)
+            (popup / 'config.json').write_bytes(expected['config.json'])
+            for modules in ([str(module)], None, [str(module), str(self.base / 'foreign/namedrop-popup')]):
+                changed = dict(record)
+                if modules is None:
+                    del changed['modules']
+                else:
+                    changed['modules'] = modules
+                path.write_text(json.dumps(changed))
+                with self.subTest(modules=modules), self.assertRaisesRegex(RuntimeError, 'verify its mod'):
+                    policy.verify(payload)
+            path.write_text(json.dumps(record))
+            policy.verify(payload)
+
     @unittest.skipUnless(shutil.which('git'), 'needs git')
     def test_checkout_source_records_repository_origin_and_version(self):
         checkout = self.base / 'clone'
@@ -547,6 +598,34 @@ class StandaloneChecks(unittest.TestCase):
         self.assertIn('Namedrop was installed again. Removal stopped.', stdout)
         self.assertEqual((snapshot(selected.parent), snapshot(self.base / 'home')), before)
         self.assertEqual(server.calls, calls)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'uses the existing macOS flock interposer')
+    def test_handoff_after_helper_cleanup_refuses_the_removal_result(self):
+        self.real_release()
+        selected = self.publish()
+        library = self.base / 'pause.dylib'
+        subprocess.run(['cc', '-dynamiclib', str(REPO / 'tests/support/pause_lock.c'), '-o', str(library)], check=True)
+        pause = self.base / 'pause'
+        pause.touch()
+        env = dict(self.env, DYLD_INSERT_LIBRARIES=str(library), ND_TEST_PAUSE_SHARED_CLOSE=str(pause))
+        child = subprocess.Popen([str((selected / 'current/namedrop').resolve()), '--json', 'install', '--remove',
+                                  '--input-json', '{"confirmed":true}'], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        handoff = json.dumps(dict(reason='herdr_handoff', successor='/herdr/state', at='later')) + '\n'
+        try:
+            deadline = time.monotonic() + 8
+            while not pause.with_suffix('.arrived').exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertTrue(pause.with_suffix('.arrived').exists(), 'removal never finished helper cleanup')
+            self.assertEqual(json.loads((selected / 'retired.json').read_text())['reason'], 'removed')
+            (selected / 'retired.json').write_text(handoff)
+        finally:
+            pause.unlink(missing_ok=True)
+            stdout, stderr = child.communicate(timeout=10)
+        self.assertEqual(child.returncode, 69, (stdout, stderr))
+        self.assertEqual(stdout, '')
+        self.assertEqual(stderr, "ND-INSTALL-001: Namedrop on Rex moved to Herdr's install in /herdr/state. In each Rex session, run Activate Namedrop again and name the panes again. Restart an agent there that shows Hook failed or does not answer a mention.\n")
+        self.assertRetired(selected, None, handoff)
 
     def test_schema_gate_times_out_with_tour_open_and_same_schema_passes(self):
         selected = self.publish()

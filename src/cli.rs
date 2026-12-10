@@ -47,7 +47,7 @@ pub enum ResultFormat {
 /// Explicit transport context for permission-matchable direct invocations.
 /// Each flag has a neutral spelling and its Herdr one, and an omitted value
 /// comes from the environment (`crate::locator`).
-#[derive(Debug, Default, Args)]
+#[derive(Clone, Debug, Default, Args)]
 pub struct RuntimeOptions {
     #[arg(long, value_name = "PATH")]
     pub plugin_state: Option<PathBuf>,
@@ -81,107 +81,121 @@ impl RuntimeOptions {
     }
 }
 
-/// Each help line that names Herdr or its popups and plugin, and the line a
-/// Rex home shows in its place. Clap drops a doc comment's final period, so
-/// neither column has one.
-const REX_HELP: [(&str, &str); 14] = [
+/// Host wording for help that names Herdr, its popups or plugin. Clap drops
+/// a doc comment's final period, so none of the three columns has one.
+const HOST_HELP: [(&str, &str, &str); 14] = [
     (
         "Name and @mention AI agents and terminal panes to collaborate inside Herdr",
         "Name and @mention AI agents and terminal panes to collaborate inside Rex",
+        "Name and @mention AI agents and terminal panes to collaborate inside Herdr app",
     ),
     (
         "Activate Namedrop for this Herdr space after confirmation",
         "Activate Namedrop for this Rex session after confirmation",
+        "Activate Namedrop for this Herdr app space after confirmation",
     ),
     (
         "Deactivate Namedrop for this Herdr space while preserving its data",
         "Deactivate Namedrop for this Rex session while preserving its data",
+        "Deactivate Namedrop for this Herdr app space while preserving its data",
     ),
     (
         "Create and manage agent names in this Herdr space",
         "Create and manage agent names in this Rex session",
+        "Create and manage agent names in this Herdr app space",
     ),
     (
         "Pause or resume all collaboration in this Herdr space",
         "Pause or resume all collaboration in this Rex session",
+        "Pause or resume all collaboration in this Herdr app space",
     ),
     (
         "Bind a name to a live Herdr pane",
         "Bind a name to a live Rex pane",
+        "Bind a name to a live Herdr app pane",
     ),
     (
         "Open a naming, name-management, Doctor, agent status, or tour popup",
+        "Open a naming, name-management, Doctor, agent status, or tour screen",
         "Open a naming, name-management, Doctor, agent status, or tour screen",
     ),
     (
         "Recover after a plugin restart; ambiguous in-flight delivery attempts are held",
         "Recover after a restart; ambiguous in-flight delivery attempts are held",
+        "Recover after a restart; ambiguous in-flight delivery attempts are held",
     ),
     (
         "Plugin-owned state directory for this installed hook",
+        "Namedrop's state directory for this installed hook",
         "Namedrop's state directory for this installed hook",
     ),
     (
         "Permanently purge this space's Namedrop data after confirmation",
         "Permanently purge this Rex session's Namedrop data after confirmation",
+        "Permanently purge this Herdr app space's Namedrop data after confirmation",
     ),
     (
         "Open Channels for this workspace in your browser",
         "Open Channels for this Rex session in your browser",
+        "Open Channels for this Herdr app space in your browser",
     ),
     (
         "List this space's names and live agents",
         "List this Rex session's names and live agents",
+        "List this Herdr app space's names and live agents",
     ),
     (
         "Let agents in other workspaces run commands in a named terminal",
         "Let agents in other Rex sessions run commands in a named terminal",
+        "Let agents in other Herdr app spaces run commands in a named terminal",
     ),
     (
         "Take back commands from other workspaces for a named terminal",
         "Take back commands from other Rex sessions for a named terminal",
+        "Take back commands from other Herdr app spaces for a named terminal",
     ),
 ];
 
-/// The commands a Rex home hides, because only Herdr runs them, and the line
-/// each shows when asked for its help.
-const REX_HIDDEN: [(&str, &str); 2] = [
+/// Plugin-only commands hidden outside Herdr, with help for each host.
+const HOST_HIDDEN: [(&str, &str, &str); 2] = [
     (
         "Handle one Herdr lifecycle event",
         "Handle one lifecycle event; Rex sends none",
+        "Handle one lifecycle event; Herdr app sends none",
     ),
     (
         "Add Namedrop's popup shortcuts without replacing any existing binding",
         "Unused on Rex, whose shortcuts come from namedrop.lua",
+        "Herdr app shortcuts come from namedrop hc install",
     ),
 ];
 
 impl Cli {
     pub fn command_for(kind: crate::mux::MuxKind) -> clap::Command {
-        fn rex(command: clap::Command) -> clap::Command {
+        fn host_words(command: clap::Command, kind: crate::mux::MuxKind) -> clap::Command {
             let about = command.get_about().map(|text| text.to_string());
-            let command = match REX_HELP
+            let command = match HOST_HELP
                 .iter()
-                .find(|(herdr, _)| about.as_deref() == Some(*herdr))
+                .find(|(herdr, _, _)| about.as_deref() == Some(*herdr))
             {
-                Some((_, rex)) => command.about(*rex),
+                Some((herdr, rex, hc)) => command.about(kind.text(herdr, rex, hc)),
                 None => command,
             };
-            let command = match REX_HIDDEN
+            let command = match HOST_HIDDEN
                 .iter()
-                .find(|(herdr, _)| about.as_deref() == Some(*herdr))
+                .find(|(herdr, _, _)| about.as_deref() == Some(*herdr))
             {
-                Some((_, rex)) => command.about(*rex).hide(true),
+                Some((herdr, rex, hc)) => command.about(kind.text(herdr, rex, hc)).hide(true),
                 None => command,
             };
             command
                 .mut_args(|arg| {
                     let help = arg.get_help().map(|text| text.to_string());
-                    let arg = match REX_HELP
+                    let arg = match HOST_HELP
                         .iter()
-                        .find(|(herdr, _)| help.as_deref() == Some(*herdr))
+                        .find(|(herdr, _, _)| help.as_deref() == Some(*herdr))
                     {
-                        Some((_, rex)) => arg.help(*rex),
+                        Some((herdr, rex, hc)) => arg.help(kind.text(herdr, rex, hc)),
                         None => arg,
                     };
                     match arg.get_id().as_str() {
@@ -191,12 +205,12 @@ impl Cli {
                         _ => arg,
                     }
                 })
-                .mut_subcommands(rex)
+                .mut_subcommands(|command| host_words(command, kind))
         }
         let command = Self::command();
         match kind {
             crate::mux::MuxKind::Herdr => command,
-            crate::mux::MuxKind::Rex => rex(command),
+            crate::mux::MuxKind::Rex | crate::mux::MuxKind::Hc => host_words(command, kind),
         }
     }
 
@@ -221,15 +235,33 @@ impl Cli {
             endpoint: endpoint.as_deref(),
             ..Default::default()
         };
-        if crate::mux::home::resolve(&flags, inherited)
-            .is_ok_and(|home| home.kind() == crate::mux::MuxKind::Rex)
-        {
-            use clap::FromArgMatches;
-            Self::command_for(crate::mux::MuxKind::Rex)
-                .try_get_matches_from(args)
-                .and_then(|matches| Self::from_arg_matches(&matches))
-        } else {
-            parsed
+        let kind = flags
+            .endpoint
+            .map(|endpoint| crate::mux::Endpoint::parse(endpoint).kind)
+            .or_else(|| {
+                crate::mux::home::resolve(&flags, inherited)
+                    .ok()
+                    .map(|home| home.kind())
+            })
+            .or_else(|| {
+                crate::locator::Locator::Endpoint
+                    .resolve(|name| inherited.var(name))
+                    .and_then(|(_, endpoint)| {
+                        match crate::mux::Endpoint::parse(&endpoint.to_string_lossy()).kind {
+                            crate::mux::MuxKind::Hc => Some(crate::mux::MuxKind::Hc),
+                            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => None,
+                        }
+                    })
+            })
+            .unwrap_or(crate::mux::MuxKind::Herdr);
+        match kind {
+            crate::mux::MuxKind::Herdr => parsed,
+            crate::mux::MuxKind::Rex | crate::mux::MuxKind::Hc => {
+                use clap::FromArgMatches;
+                Self::command_for(kind)
+                    .try_get_matches_from(args)
+                    .and_then(|matches| Self::from_arg_matches(&matches))
+            }
         }
     }
 
@@ -239,6 +271,14 @@ impl Cli {
                 print_config,
                 remove,
             } => Some((print_config, remove)),
+            _ => None,
+        }
+    }
+    pub fn hc_install_options(&self) -> Option<bool> {
+        match self.command {
+            Command::Hc {
+                command: HcCommand::Install { remove },
+            } => Some(remove),
             _ => None,
         }
     }
@@ -258,6 +298,9 @@ impl Cli {
             Command::Hook { .. }
                 | Command::Rex {
                     command: RexCommand::Bridge | RexCommand::Ensure { .. }
+                }
+                | Command::Hc {
+                    command: HcCommand::Bridge | HcCommand::Ensure
                 }
                 | Command::Relay {
                     command: RelayCommand::Worker { .. }
@@ -415,6 +458,27 @@ impl Cli {
             Command::Rex {
                 command: RexCommand::Action { name },
             } => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn hc_action(&self) -> Option<(&str, Option<&str>)> {
+        match &self.command {
+            Command::Hc {
+                command: HcCommand::Action { name, terminal },
+            } => Some((name, terminal.as_deref())),
+            _ => None,
+        }
+    }
+
+    pub fn hc_bridge(&self) -> Option<bool> {
+        match self.command {
+            Command::Hc {
+                command: HcCommand::Bridge,
+            } => Some(false),
+            Command::Hc {
+                command: HcCommand::Ensure,
+            } => Some(true),
             _ => None,
         }
     }
@@ -700,6 +764,12 @@ enum Command {
         #[command(subcommand)]
         command: RexCommand,
     },
+    /// Herdr app integration commands, currently in beta.
+    #[command(hide = true)]
+    Hc {
+        #[command(subcommand)]
+        command: HcCommand,
+    },
     /// The relay between this machine's Namedrop and another's, which
     /// Namedrop runs itself.
     #[command(hide = true)]
@@ -725,6 +795,25 @@ enum RelayCommand {
     Worker {
         #[arg(long)]
         host: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HcCommand {
+    /// Run a Namedrop palette action in this process.
+    Action {
+        name: String,
+        #[arg(long, value_name = "TERMINAL")]
+        terminal: Option<String>,
+    },
+    /// Turn core events into lifecycle work.
+    Bridge,
+    /// Ensure the Herdr app integration is running.
+    Ensure,
+    /// Install the Herdr app integration.
+    Install {
+        #[arg(long)]
+        remove: bool,
     },
 }
 
@@ -802,6 +891,13 @@ impl Command {
             Self::Rex {
                 command: RexCommand::Ensure { .. },
             } => "rex.ensure",
+            Self::Hc { command } => match command {
+                HcCommand::Action { .. } => "hc.action",
+                HcCommand::Bridge => "hc.bridge",
+                HcCommand::Ensure => "hc.ensure",
+                HcCommand::Install { remove: true } => "hc.install.remove",
+                HcCommand::Install { remove: false } => "hc.install",
+            },
             Self::Relay {
                 command: RelayCommand::Accept { .. },
             } => "relay.accept",
@@ -1144,6 +1240,13 @@ impl From<HookRuntime> for crate::AgentRuntime {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removed_hc_panel_commands_stay_out_of_the_cli() {
+        use clap::Parser;
+        for command in ["dock", "roster"] {
+            assert!(super::Cli::try_parse_from(["namedrop", "hc", command]).is_err());
+        }
+    }
     use super::Cli;
     use clap::Parser;
     use toml_edit::DocumentMut;

@@ -81,7 +81,7 @@ pub fn render_command_result_to_text_for(
         "dashboard" => {
             lines.push(format!(
                 "Namedrop dashboard for {} {} is live:",
-                kind.text("workspace", "Rex session"),
+                kind.text("workspace", "Rex session", "Herdr app space"),
                 text(&data["workspace_id"])
             ));
             // A link the browser on this machine already used is spent, and
@@ -124,7 +124,7 @@ pub fn render_command_result_to_text_for(
             lines.push("Status".into());
             lines.push(format!(
                 "  Namedrop activated in {} {}.",
-                kind.text("space", "Rex session"),
+                kind.text("space", "Rex session", "Herdr app space"),
                 text(&data["space_id"])
             ));
             package_errors(&data["integration_packages"], &mut lines);
@@ -139,6 +139,12 @@ pub fn render_command_result_to_text_for(
             if shortcuts["status"] == "no_module" {
                 lines.push(format!(
                     "  Shortcuts: Namedrop's Rex module is not installed. {}",
+                    text(&shortcuts["repair"])
+                ));
+            }
+            if shortcuts["status"] == "hc_no_module" {
+                lines.push(format!(
+                    "  Shortcuts: Namedrop's Herdr app mod is not installed. {}",
                     text(&shortcuts["repair"])
                 ));
             }
@@ -171,10 +177,15 @@ pub fn render_command_result_to_text_for(
                 &data["agent_integration_hook_activation"]["codex"]["app_server"],
                 &mut lines,
             );
-            if data["host"] == "rex" {
-                lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run Activate Namedrop again.".into());
-            } else {
-                lines.push("  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude".into());
+            let host = match data["host"].as_str() {
+                Some("rex") => crate::mux::MuxKind::Rex,
+                Some("hc") => crate::mux::MuxKind::Hc,
+                _ => crate::mux::MuxKind::Herdr,
+            };
+            match host {
+                crate::mux::MuxKind::Rex => lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run Activate Namedrop again.".into()),
+                crate::mux::MuxKind::Hc => lines.push("  Check Namedrop hooks with namedrop doctor. If setup is needed, run namedrop hc install again, then start fresh agents in Herdr app panes.".into()),
+                crate::mux::MuxKind::Herdr => lines.push("  Check native hooks: herdr integration status\n  If setup is needed, choose your runtime:\n    herdr integration install codex\n    herdr integration install claude".into()),
             }
             lines.push("  Start fresh agent sessions and confirm a request and reply to verify their hooks.".into());
             field("Shell", &data["shell_command"]["next_step"], 1, &mut lines);
@@ -189,7 +200,7 @@ pub fn render_command_result_to_text_for(
             field("Command", &data["shell_command"]["path"], 1, &mut lines);
         }
         "deactivate" => lines.push(
-            kind.text("Namedrop deactivated in this space. Names and message history are preserved.", "Namedrop deactivated in this Rex session. Names and message history are preserved.").into(),
+            kind.text("Namedrop deactivated in this space. Names and message history are preserved.", "Namedrop deactivated in this Rex session. Names and message history are preserved.", "Namedrop deactivated in this Herdr app space. Names and message history are preserved.").into(),
         ),
         "doctor" => {
             if let Ok(report) = serde_json::from_value::<HealthReport>(data.clone()) {
@@ -201,7 +212,7 @@ pub fn render_command_result_to_text_for(
             if let Some(addresses) = data.as_array() {
                 if addresses.is_empty() {
                     lines.push(
-                        kind.text("No names in this space. Use namedrop name @name to name this pane.", "No names in this Rex session. Use namedrop name @name to name this pane.").into(),
+                        kind.text("No names in this space. Use namedrop name @name to name this pane.", "No names in this Rex session. Use namedrop name @name to name this pane.", "No names in this Herdr app space. Use namedrop name @name to name this pane.").into(),
                     );
                 } else {
                     lines.push(format!(
@@ -251,7 +262,7 @@ pub fn render_command_result_to_text_for(
         "group.list" => {
             if let Some(groups) = data["groups"].as_array() {
                 if groups.is_empty() {
-                    lines.push(kind.text("No saved groups in this space.", "No saved groups in this Rex session.").into());
+                    lines.push(kind.text("No saved groups in this space.", "No saved groups in this Rex session.", "No saved groups in this Herdr app space.").into());
                 }
                 for group in groups {
                     group_line(group, &mut lines);
@@ -273,8 +284,8 @@ pub fn render_command_result_to_text_for(
                 "address.unbind" => "Unbound",
                 "address.rename" => "Renamed to",
                 "address.enable" => "Enabled",
-                "address.allow-remote" => kind.text("Allowed commands from other workspaces for", "Allowed commands from other Rex sessions for"),
-                "address.deny-remote" => kind.text("Turned off commands from other workspaces for", "Turned off commands from other Rex sessions for"),
+                "address.allow-remote" => kind.text("Allowed commands from other workspaces for", "Allowed commands from other Rex sessions for", "Allowed commands from other Herdr app spaces for"),
+                "address.deny-remote" => kind.text("Turned off commands from other workspaces for", "Turned off commands from other Rex sessions for", "Turned off commands from other Herdr app spaces for"),
                 "address.persona" => {
                     if data["persona"].is_string() {
                         "Set the persona for"
@@ -310,9 +321,9 @@ pub fn render_command_result_to_text_for(
             )
         }),
         "worktree.pause" => {
-            lines.push(kind.text("Namedrop paused in this space. Messages will wait until you resume.", "Namedrop paused in this Rex session. Messages will wait until you resume.").into())
+            lines.push(kind.text("Namedrop paused in this space. Messages will wait until you resume.", "Namedrop paused in this Rex session. Messages will wait until you resume.", "Namedrop paused in this Herdr app space. Messages will wait until you resume.").into())
         }
-        "worktree.resume" => lines.push(kind.text("Namedrop resumed in this space.", "Namedrop resumed in this Rex session.").into()),
+        "worktree.resume" => lines.push(kind.text("Namedrop resumed in this space.", "Namedrop resumed in this Rex session.", "Namedrop resumed in this Herdr app space.").into()),
         "reconcile" => lines.push("Namedrop reconciliation completed.".into()),
         operation => {
             // Less common operations retain their complete data as labeled text,
@@ -780,6 +791,17 @@ mod tests {
         }
         let quiet = activated(json!({"steps":["codex plugin add namedrop@namedrop --json"]}));
         assert!(!quiet.contains("Warning"), "{quiet}");
+    }
+
+    #[test]
+    fn activation_on_hc_uses_app_hook_advice() {
+        let rendered = render_command_result_to_text(&CommandResult::success(
+            "activate",
+            serde_json::json!({"host":"hc"}),
+        ));
+        assert!(rendered.contains("namedrop hc install"));
+        assert!(!rendered.contains("herdr integration install"));
+        assert!(!rendered.contains("native hooks"));
     }
 
     #[test]

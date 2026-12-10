@@ -5,7 +5,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy)]
+enum Scope {
+    All,
+    Rex,
+}
+
 pub(crate) fn stop(state: &Path) -> Result<(), String> {
+    stop_scope(state, Scope::All)
+}
+
+pub(crate) fn stop_rex(state: &Path) -> Result<(), String> {
+    stop_scope(state, Scope::Rex)
+}
+
+fn stop_scope(state: &Path, scope: Scope) -> Result<(), String> {
     let paths = locks(state);
     if paths.is_empty() {
         return Ok(());
@@ -30,7 +44,7 @@ pub(crate) fn stop(state: &Path) -> Result<(), String> {
         let Some((argv, environment)) = arguments(pid) else {
             continue;
         };
-        if !helper(&argv, &environment, state) {
+        if !helper(&argv, &environment, state, scope) {
             continue;
         }
         if local.read(pid) != LocalRead::Alive(before.clone())
@@ -142,14 +156,28 @@ fn holders(paths: &[PathBuf]) -> Vec<u32> {
         .collect()
 }
 
-fn helper(argv: &[String], env: &BTreeMap<String, String>, state: &Path) -> bool {
+fn helper(argv: &[String], env: &BTreeMap<String, String>, state: &Path, scope: Scope) -> bool {
     let rest: Vec<_> = argv.iter().skip(1).map(String::as_str).collect();
     let same = |p: &str| super::packages::same(Path::new(p), state);
-    if matches!(rest.as_slice(), ["reminder-clock" | "--deferred-worker", s, _] if same(s)) {
-        return true;
+    let rex = |endpoint: &str| match crate::mux::Endpoint::parse(endpoint).kind {
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Hc => false,
+    };
+    if let [
+        command @ ("reminder-clock" | "--deferred-worker"),
+        s,
+        endpoint,
+    ] = rest.as_slice()
+    {
+        return same(s)
+            && match scope {
+                Scope::All => true,
+                Scope::Rex => *command == "--deferred-worker" && rex(endpoint),
+            };
     }
     let mut words = Vec::new();
     let mut explicit = None;
+    let mut endpoint = None;
     let mut i = 0;
     while i < rest.len() {
         if rest[i] == "--plugin-state" {
@@ -158,7 +186,13 @@ fn helper(argv: &[String], env: &BTreeMap<String, String>, state: &Path) -> bool
         } else if let Some(path) = rest[i].strip_prefix("--plugin-state=") {
             explicit = Some(path);
             i += 1;
-        } else if matches!(rest[i], "--endpoint" | "--host" | "--ui") {
+        } else if rest[i] == "--endpoint" {
+            endpoint = rest.get(i + 1).copied();
+            i += 2;
+        } else if let Some(value) = rest[i].strip_prefix("--endpoint=") {
+            endpoint = Some(value);
+            i += 1;
+        } else if matches!(rest[i], "--host" | "--ui") {
             i += 2;
         } else if rest[i] == "--inherit-claim" {
             i += 1;
@@ -172,13 +206,14 @@ fn helper(argv: &[String], env: &BTreeMap<String, String>, state: &Path) -> bool
         .or_else(|| env.get("HERDR_PLUGIN_STATE_DIR").map(String::as_str))
         .is_some_and(same);
     state_matches
-        && matches!(
-            words.as_slice(),
-            ["rex", "bridge"]
-                | ["relay", "worker"]
-                | ["hook", "agent-status-worker"]
-                | ["dashboard-server"]
-        )
+        && match (scope, words.as_slice()) {
+            (_, ["rex", "bridge"] | ["relay", "worker"]) => true,
+            (Scope::All, ["hook", "agent-status-worker"] | ["dashboard-server"]) => true,
+            (Scope::Rex, ["hook", "agent-status-worker"]) => endpoint
+                .or_else(|| env.get("NAMEDROP_ENDPOINT").map(String::as_str))
+                .is_some_and(rex),
+            _ => false,
+        }
 }
 
 #[cfg(target_os = "macos")]
@@ -271,6 +306,45 @@ fn arguments(pid: u32) -> Option<(Vec<String>, BTreeMap<String, String>)> {
 mod tests {
     use super::*;
     #[test]
+    fn rex_removal_preserves_other_hosts_and_state_wide_helpers() {
+        let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        for endpoint in ["rex:/tmp/r.sock", "hc:/tmp/h.sock", "/tmp/herdr.sock"] {
+            let env = BTreeMap::from([
+                ("NAMEDROP_STATE_DIR".into(), "/old".into()),
+                ("NAMEDROP_ENDPOINT".into(), endpoint.into()),
+            ]);
+            for args in [
+                format!("namedrop --deferred-worker /old {endpoint}"),
+                "namedrop hook agent-status-worker".into(),
+                format!("namedrop hook agent-status-worker --endpoint={endpoint}"),
+            ] {
+                assert_eq!(
+                    helper(&words(&args), &env, Path::new("/old"), Scope::Rex),
+                    endpoint.starts_with("rex:"),
+                    "{args} at {endpoint}"
+                );
+            }
+            for args in [
+                format!("namedrop reminder-clock /old {endpoint}"),
+                "namedrop dashboard-server".into(),
+                "namedrop hook agent-status-worker --endpoint hc:/tmp/h.sock".into(),
+                "namedrop --plugin-state /other rex bridge".into(),
+            ] {
+                assert!(
+                    !helper(&words(&args), &env, Path::new("/old"), Scope::Rex),
+                    "{args}"
+                );
+            }
+            for args in ["namedrop rex bridge", "namedrop relay worker --host b"] {
+                assert!(
+                    helper(&words(args), &env, Path::new("/old"), Scope::Rex),
+                    "{args}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn only_helpers_of_the_exact_state_can_be_stopped() {
         let words = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
         let env = BTreeMap::from([("NAMEDROP_STATE_DIR".into(), "/old".into())]);
@@ -282,8 +356,14 @@ mod tests {
             "namedrop --deferred-worker /old rex:/tmp/r.sock",
             "namedrop reminder-clock /old rex:/tmp/r.sock",
         ] {
-            assert!(helper(&words(args), &env, Path::new("/old")), "{args}");
-            assert!(!helper(&words(args), &env, Path::new("/other")), "{args}");
+            assert!(
+                helper(&words(args), &env, Path::new("/old"), Scope::All),
+                "{args}"
+            );
+            assert!(
+                !helper(&words(args), &env, Path::new("/other"), Scope::All),
+                "{args}"
+            );
         }
         for args in [
             "namedrop ui run tour",
@@ -291,7 +371,10 @@ mod tests {
             "namedrop hook stop-worker --state-directory /old",
             "namedrop --plugin-state /new rex bridge",
         ] {
-            assert!(!helper(&words(args), &env, Path::new("/old")), "{args}");
+            assert!(
+                !helper(&words(args), &env, Path::new("/old"), Scope::All),
+                "{args}"
+            );
         }
     }
 }

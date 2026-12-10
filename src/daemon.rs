@@ -47,7 +47,11 @@ pub enum Starter {
 /// hook's runtime, which say which agent ran it. `REX_BIN_DIR`, `REX_HOME`,
 /// and `REX_RUNTIME_DIR` stay, because they say how to run `rex`, not where
 /// this process runs.
-const SCRUBBED: [&str; 8] = [
+const SCRUBBED: [&str; 12] = [
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SCOPE",
+    "HC_SESSION",
     "REX_BLOCK",
     "REX_SESSION",
     "REX_CLIENT",
@@ -158,6 +162,10 @@ pub(crate) mod tests {
             scrub(&mut command, starter);
             let environment = child_environment(&command);
             for name in [
+                "HC_TERMINAL_ID",
+                "HC_TERMINAL_SOCKET",
+                "HC_SCOPE",
+                "HC_SESSION",
                 "REX_BLOCK",
                 "REX_SESSION",
                 "REX_CLIENT",
@@ -192,7 +200,7 @@ pub(crate) mod tests {
             }
             assert_eq!(
                 environment.len(),
-                if timeouts { 23 } else { 21 },
+                if timeouts { 27 } else { 25 },
                 "{environment:?}"
             );
         }
@@ -420,6 +428,18 @@ pub(crate) mod tests {
     /// naming one of `UTILITIES`, by file and call. A Namedrop self-spawn goes through `daemon::command`
     /// or `daemon::scrub`; the exceptions keep their identity on purpose.
     const SPAWNS: &[(&str, &str, Spawn)] = &[
+        (
+            "mux/hc/act.rs",
+            "Command::new(binary)",
+            Spawn::Other(
+                "Herdr app action on an existing window, pinned to the adapter's core socket",
+            ),
+        ),
+        (
+            "health/hc.rs",
+            "Command::new(binary)",
+            Spawn::Other("Herdr app status and layout inspection"),
+        ),
         ("daemon.rs", "Command::new(executable)", Spawn::Door),
         ("stop_hook.rs", "Command::new(executable)", Spawn::Scrubbed),
         (

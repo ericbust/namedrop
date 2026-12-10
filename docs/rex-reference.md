@@ -20,15 +20,28 @@ This page describes Namedrop's Rex support, which is beta and under active devel
 ## install.sh
 
 ```text
-sh scripts/install.sh [--yes]
+sh scripts/install.sh [--yes] [--host rex|hc]
 ```
 
 | Option | Effect |
 |---|---|
-| `--yes` | Answers yes to `Install Namedrop for Rex? [y/N]` |
+| `--yes` | Confirms installation for the selected host without a question |
+| `--host rex` | Selects Rex, even when only Herdr app support is recorded |
+| `--host hc`, `--herdr-app` | Selects the Herdr app |
 | `-h`, `--help` | Prints the usage and exits 0 |
 
 Without `--yes`, any answer other than `y` or `yes` cancels with `Installation cancelled; no files changed.` A closed standard input answers no.
+
+### Host selection
+
+An explicit `--host rex` or `--host hc` selects the integration. `--herdr-app` is an alias for `--host hc`. Without a host flag, selection follows this order:
+
+1. Integrations recorded in `~/.config/namedrop/rex.json` and `hc.json` for the selected state directory. A valid `~/.config/namedrop/state-directory` chooses that directory before `NAMEDROP_STATE_DIR`, `XDG_STATE_HOME`, or the default. With only `hc.json`, the app installer runs and does not add Rex. With a Rex record, the Rex installer runs.
+2. `rex` on `PATH`, or `$REX_BIN_DIR/rex` if it is executable.
+3. `herdr-app` on `PATH`.
+4. Otherwise, exit 69 with `No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.`
+
+`--yes` preserves this order. When selection comes only from auto-detection, the installer prints the chosen host before it writes. For a standalone install, each install refreshes all integrations recorded for the selected state. With an adopted Herdr runtime, it repairs only the selected integration. The [Herdr app guide](herdr-app.md) covers app installation and adoption. The checks and reports below describe the Rex installer.
 
 ### What install.sh checks
 
@@ -54,14 +67,16 @@ Without `--yes`, any answer other than `y` or `yes` cancels with `Installation c
 
 ### install.sh messages
 
-Each message below ends the run. A message that the table marks "stopped" prints after `Namedrop Rex installation stopped: `. The table leaves out other stopped messages, which name a problem with `HOME`, with an owner file, or with a marker in the state directory.
+The messages below quote the installer's text. When retrying for Rex, use `sh scripts/install.sh --host rex` to select it explicitly. Each message below ends the run. A message that the table marks "stopped" prints after `Namedrop Rex installation stopped: `. The table leaves out other stopped messages, which name a problem with `HOME`, with an owner file, or with a marker in the state directory.
 
 | Message | Exit | Cause |
 |---|---|---|
-| `Unknown argument: <argument>` | 64 | An argument other than `--yes`, `-h`, or `--help` |
+| `Unknown argument: <argument>` | 64 | An unrecognized argument |
+| `Expected --host rex or hc` | 64 | Missing or invalid `--host` value |
+| `No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.` | 69 | No recorded integration, no explicit host, and neither host found |
 | `Namedrop supports macOS on Apple silicon and GNU/Linux on x86_64 or aarch64; this machine reports <platform>.` | 69 | Another platform, or an Intel-emulated terminal on a Mac |
 | `Namedrop needs Python 3. On macOS, install the Command Line Tools with xcode-select --install, then run sh scripts/install.sh again.` | 69 | `python3` does not run |
-| `Namedrop needs Rex. Put rex on PATH, or set REX_BIN_DIR to the directory containing rex, then run sh scripts/install.sh again.` | 69 | No `rex` found |
+| `Namedrop needs Rex. Put rex on PATH, or set REX_BIN_DIR to the directory containing rex, then run sh scripts/install.sh again.` | 69 | Rex selected, but no `rex` found |
 | `Namedrop found no running Rex server: <error>. Start Rex, or set REX_SERVER to its Unix socket, then run sh scripts/install.sh again.` | 69 | No server answers on the socket |
 | `Namedrop cannot tell where Rex's server is. Start Rex, or set REX_SERVER to its Unix socket, then run sh scripts/install.sh again.` | 69 | `REX_SERVER` names no Unix socket. Or it is unset, and on Linux `XDG_RUNTIME_DIR` is unset too, as in some ssh shells |
 | `No built Namedrop executable was found. Run sh scripts/build.sh, or unpack the release archive again.` | 2, stopped | A checkout with no `bin/namedrop` |

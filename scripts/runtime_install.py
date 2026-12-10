@@ -7,7 +7,83 @@ import re
 import subprocess
 import sys
 
+import update
+
 from update import require, rex_session_panes, rex_server_check, preflight_panes, safe
+
+
+def selected_state():
+    home = Path(os.environ.get('HOME', ''))
+    try:
+        record = (home / '.config/namedrop/state-directory').read_text()
+        state = Path(record[:-1] if record.endswith('\n') else record)
+        launcher = state / 'runtime/namedrop'
+        if state.is_absolute() and not launcher.is_symlink() and launcher.is_file() and os.access(launcher, os.X_OK):
+            return state
+    except (OSError, ValueError):
+        pass
+    return Path(os.environ.get('NAMEDROP_STATE_DIR') or
+                str(Path(os.environ.get('XDG_STATE_HOME') or str(home / '.local/state')) / 'namedrop'))
+
+
+def installed_hosts(state):
+    hosts = []
+    for host in ('rex', 'hc'):
+        try:
+            record = json.loads((Path(os.environ.get('HOME', '')) / '.config/namedrop' / (host + '.json')).read_text())
+            if isinstance(record.get('state'), str) and Path(record['state']).resolve() == state.resolve():
+                hosts.append(host)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return hosts
+
+
+def hc_socket():
+    for name in ('HC_TERMINAL_SOCKET', 'HC_SOCKET'):
+        if os.environ.get(name):
+            return os.environ[name]
+    home = Path(os.environ['HOME'])
+    config = Path(os.environ.get('XDG_CONFIG_HOME') or str(home / '.config')) / 'herdr-core/config.toml'
+    try:
+        text = config.read_text()
+    except FileNotFoundError:
+        text = None
+    if text is not None:
+        try:
+            import tomllib
+        except ImportError:
+            # Older system Pythons can read the core's single-line socket setting.
+            value = None
+            for line in text.splitlines():
+                if line.lstrip().startswith('['):
+                    break
+                match = re.match(r"^\s*(?:socket|\"socket\"|'socket')\s*=\s*(.*)$", line)
+                if match:
+                    require(value is None, 'Duplicate herdr-core socket setting')
+                    literal = match[1]
+                    if literal.startswith("'"):
+                        end = literal.find("'", 1)
+                        require(end > 0 and (not literal[end + 1:].strip() or literal[end + 1:].lstrip().startswith('#')),
+                                'Invalid herdr-core socket setting')
+                        value = literal[1:end]
+                    else:
+                        value, end = json.JSONDecoder().raw_decode(literal)
+                        require(not literal[end:].strip() or literal[end:].lstrip().startswith('#'),
+                                'Invalid herdr-core socket setting')
+        else:
+            value = tomllib.loads(text).get('socket')
+        if isinstance(value, str) and value:
+            return value
+    session = os.environ.get('HC_SESSION') or 'default'
+    require(session not in ('.', '..') and '/' not in session and '\\' not in session, 'Invalid HC_SESSION')
+    if os.environ.get('XDG_RUNTIME_DIR'):
+        return str(Path(os.environ['XDG_RUNTIME_DIR']) / 'herdr-core' / (session + '.sock'))
+    if sys.platform == 'linux':
+        runtime = Path('/run/user') / str(os.geteuid())
+        if runtime.is_dir():
+            return str(runtime / 'herdr-core' / (session + '.sock'))
+    state = Path(os.environ.get('XDG_STATE_HOME') or str(home / '.local/state'))
+    return str(state / 'herdr-core' / session / (session + '.sock'))
 
 
 class Install:
@@ -24,7 +100,7 @@ class Install:
                 f'{self.state}. Run Activate Namedrop in Herdr to update them.')
 
     def survey(self):
-        panes, stopped, unchecked = rex_session_panes(all_endpoints=True)
+        panes, stopped, unchecked = rex_session_panes(all_endpoints=True, check_endpoint=HcInstall.socket_check)
         endpoints = {p['_socket'] for p in panes if p['_socket'].startswith('rex:')}
         record = Path(os.environ['HOME']) / '.config/namedrop/rex.json'
         if record.exists():
@@ -169,3 +245,108 @@ def public(origin):
     user, _, host = parts.netloc.rpartition('@')
     user = '' if parts.scheme in ('http', 'https') else user.partition(':')[0]
     return urlunsplit(parts._replace(netloc=user + '@' + host if user else host))
+
+
+class HcInstall(Install):
+    """App files use their own policy; publication and agent packages stay shared."""
+
+    def check_owner(self):
+        runtime = self.state / 'runtime'
+        path = runtime / 'owner'
+        require(not path.is_symlink(), f'Runtime file has an unexpected type: {path}')
+        owner = path.read_text().strip() if path.exists() else 'herdr' if (runtime / 'current').exists() else None
+        require(owner in (None, 'standalone'), 'Herdr owns this runtime. Use a standalone state directory for Herdr app.')
+
+    def survey(self):
+        # Only socket probes: this includes hc bindings without invoking its CLI.
+        panes, stopped, unchecked = rex_session_panes(all_endpoints=True, check_endpoint=self.socket_check)
+        self.unknown_servers = [endpoint for endpoint, _ in unchecked]
+        return panes, stopped, unchecked
+
+    @staticmethod
+    def socket_check(endpoint):
+        if not endpoint.startswith('hc:'):
+            return update.rex_server_check(endpoint)
+        import socket
+        import time
+        try:
+            path = endpoint[3:] if endpoint.startswith('hc:/') else hc_socket()
+            if not os.path.isabs(path):
+                return 'not a Unix socket path'
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(2)
+                probe.connect(path)
+                probe.sendall(b'{"jsonrpc":"2.0","id":1,"method":"server.status","params":{}}\n')
+                response = b''
+                deadline = time.monotonic() + 2
+                while b'\n' not in response:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return 'Herdr app status timed out'
+                    probe.settimeout(remaining)
+                    chunk = probe.recv(4096)
+                    if not chunk:
+                        return 'Herdr app closed its status connection'
+                    response += chunk
+                    if len(response) > 65536:
+                        return 'Herdr app status exceeds size limit'
+                status = json.loads(response.split(b'\n', 1)[0])
+                core = status['result']['core']['id']
+                if status.get('jsonrpc') != '2.0' or status.get('id') != 1 or not isinstance(core, str) or not core:
+                    return 'Invalid Herdr app status'
+                if not endpoint.startswith('hc:/') and endpoint != 'hc:' + core:
+                    return 'Herdr app core identity changed'
+                return None
+        except (ConnectionRefusedError, FileNotFoundError):
+            return 'stopped'
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            return str(error) or type(error).__name__
+
+    def session_panes(self):
+        panes, stopped, unchecked = self.survey()
+        require(not unchecked, 'Could not check all bound sessions before Herdr app installation. Finish those agents and retry.')
+        return panes, []
+
+    @staticmethod
+    def refusal(state, agents):
+        return 'Finish the bound agent sessions and pending Namedrop work before installing Herdr app support again; nothing was stopped.'
+
+    def prepare_mod(self):
+        import shutil
+        source = self.root / 'integrations/herdr-app/launcher'
+        target = self.state / 'runtime/herdr-app/namedrop'
+        require(source.is_dir() and all((source / name).is_file() for name in ('main.js', 'mod.json')),
+                'The release is missing the Namedrop mod.')
+        for path in (target.parent, target):
+            require(not path.is_symlink(), f'Unexpected mod directory: {path}')
+        target.mkdir(parents=True, exist_ok=True)
+        for entry in source.iterdir():
+            require(entry.is_file() and not entry.is_symlink(), f'Unexpected mod asset: {entry}')
+            destination = target / entry.name
+            require(not destination.is_symlink(), f'Unexpected mod asset: {destination}')
+            if not destination.exists() or destination.read_bytes() != entry.read_bytes():
+                shutil.copyfile(entry, destination)
+
+    def verify(self, payload):
+        data = payload.get('data', {})
+        packages = data.get('integration_packages', {})
+        require(payload.get('status') == 'ok' and payload.get('operation') == 'hc.install'
+                and data.get('host') == 'hc' and data.get('state_directory') == str(self.state)
+                and packages and all(p.get('installed') is True for p in packages.values()),
+                'Herdr app installation did not verify its agent packages.')
+        record = json.loads((Path(os.environ['HOME']) / '.config/namedrop/hc.json').read_text())
+        popup = Path(record['module']).parent / 'namedrop-popup'
+        config = (json.dumps({'request': str(self.state / 'hc/popup-request.json')},
+                             ensure_ascii=False, separators=(',', ':')) + '\n').encode()
+        require(record.get('state') == str(self.state)
+                and self.state.is_absolute()
+                and Path(record['launcher']).resolve() == (self.state / 'runtime/namedrop').resolve()
+                and record.get('module') == data.get('module')
+                and str(popup) in record.get('modules', [])
+                and not popup.is_symlink() and popup.is_dir()
+                and all(not (popup / name).is_symlink() and (popup / name).is_file()
+                        for name in ('main.js', 'mod.json', 'config.json'))
+                and (popup / 'config.json').read_bytes() == config
+                and all(json.loads((Path(module) / 'config.json').read_text()).get('namedrop') == record['launcher']
+                        for module in record['modules'] if Path(module) != popup),
+                'Herdr app installation did not verify its mod and launcher.')

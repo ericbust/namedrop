@@ -20,13 +20,20 @@ cargo build --locked --bin namedrop
 
 Requires Python 3.9+, Git, Bash, `rustc` (it compiles the simulated Codex) and native Herdr
 on PATH. It reads processes from `/proc` on Linux and from `ps` elsewhere. On macOS with
-1.12.0, `remote-terminal` and `dashboard` pass with cleanup verified. `cross-workspace` passes
-every requirement but fails its cleanup check: three `hook agent-status-worker` processes were
-still running 15 seconds after the Herdr server exited, and the helper stopped them.
-`cross-workspace-tracked` fails step `t-nudge`. Neither is triaged. The helper starts its own
+1.14.0 and Herdr 0.9.5 (2026-12-09), `remote-terminal` and `dashboard` pass with cleanup
+verified. `cross-workspace` and `cross-workspace-tracked` pass every requirement but fail
+their cleanup check: up to four `hook agent-status-worker` processes and the
+`--deferred-worker` were still running 15 seconds after the Herdr server exited, and the
+helper stopped them. This is not triaged. The helper stages `setup.sh`, `run.sh`,
+`runtime.py`, `runtime_install.py` and `update.py`; activation fails with
+`ModuleNotFoundError` when a script it imports is missing from that list. The helper starts its own
 `herdr server` with an isolated home, configuration, state and socket under
 `/tmp/nd-verify-*`, links the candidate as a disposable plugin, and tears everything down
-in `finally`, failing the run if a leftover process had to be stopped. Evidence and the
+in `finally`, failing the run if a leftover process had to be stopped. It then keeps the
+`/tmp/nd-verify-*` fixture (it prints `Fixture retained for cleanup:`); delete it once you
+have read the evidence. One of three `cross-workspace` runs on 2026-12-09 stopped after step f
+with no `outcome` in `summary.json`, although all three leads had received the `#all`
+message; it is not triaged. Evidence and the
 JSON summary land under `.scratch/verify/`. It never touches the real `~/.herdr`,
 `~/.claude` or `~/.codex`.
 

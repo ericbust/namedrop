@@ -1,0 +1,17 @@
+{
+  "integrations/herdr-app/mods/namedrop/main.js": "69886122debd5cb531f147b7e2ada07a61060a62e06166191e797fd242497471",
+  "integrations/herdr-app/mods/namedrop/mod.json": "79b4e149b062a02ffa43e0167198a1c06e45a1887f166fb765c8303924ceeb75",
+  "integrations/herdr-app/mods/namedrop/model.js": "a47de50ac2eed9ec9be5855361764a23e00a636d522a9a6b2c62ad85a9e2d6f3",
+  "integrations/herdr-app/test/harness.js": "24e66566477e5e65aa00a4eefb85bbdaeaca3239b87394f3536c48c73d9f790e",
+  "integrations/herdr-app/test/mod.test.js": "13c5f0e6851f6afe2e256ddc773b7e3c76c8563926eaf4ebd7a90269b09862eb",
+  "scripts/hc_install.py": "cffabf89725370d713b92d38cb03bb11884aa4c2f1891ec08f881b7069aeb9c4",
+  "src/cli.rs": "24a928b11c191bcc55469918f00dcd58090e6606cf8ab3afef738c1b0be79eb7",
+  "src/hc_ui.rs": "cc24caae5fc6f5cb3215e5a09b3624306e6652cc90595b61f5bfdc7603c3403b",
+  "src/health/hc.rs": "e47d85d25741ddf874108bac2f6d6e38bb0fa0195d23e30017514c9e5917806c",
+  "src/main.rs": "9b924234489d4f8b6373043477633cecc99f3f7e327b68ab96b244bd7dcbfee4",
+  "tests/hc_install.py": "0fbc2090ef5a9bd749fc3a89a608d4adae78013ea5be3d44649157af9773a7ee",
+  "tests/words_allowlist.json": "cbb743afb002404fbb3e31edf3b024fdd5815207a1d8ec719ba385d4f20bf219",
+  "src/hc_ui/dock.rs": "6b0feff7fec51ae193f3c57f030c16b47635bc4a07153eb51be94e98361b2b16",
+  "integrations/herdr-app/test/dock.test.js": "865235d4a5bf10f1d0a8c02ecb0ac28eed70c8d7c98e8eb9019cf21e3bb6c4aa",
+  "integrations/herdr-app/test/index.js": "be43fc8b2e01c8f92d27446b9ce8794f7d07a1a705150006b9f28ed059968b6b"
+}

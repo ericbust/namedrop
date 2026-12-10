@@ -7,6 +7,7 @@ mod event;
 #[doc(hidden)]
 pub mod fake;
 pub mod gate;
+pub(crate) mod hc;
 pub mod herdr;
 pub mod home;
 mod input;
@@ -38,6 +39,28 @@ pub fn connect(
     match endpoint.kind {
         MuxKind::Herdr => Ok(herdr::connect(Some(&endpoint.key), budget, cancelled)),
         MuxKind::Rex => rex::connect(state, endpoint, budget, cancelled),
+        MuxKind::Hc => hc::connect(state, endpoint, budget, cancelled, None),
+    }
+}
+
+/// A foreground connection, with socket configuration from its inherited
+/// environment. Explicit socket endpoints take precedence over that context.
+pub fn connect_inherited(
+    state: &Path,
+    endpoint: &Endpoint,
+    budget: Budget,
+    cancelled: Arc<AtomicBool>,
+    inherited: &dyn home::Inherited,
+) -> Result<Arc<dyn Mux>, MuxError> {
+    match endpoint.kind {
+        MuxKind::Hc => {
+            let socket = match endpoint.unix_socket() {
+                Some(socket) => socket.to_owned(),
+                None => home::hc_socket(inherited).map_err(MuxError::Unavailable)?,
+            };
+            hc::connect(state, endpoint, budget, cancelled, Some(&socket))
+        }
+        MuxKind::Herdr | MuxKind::Rex => connect(state, endpoint, budget, cancelled),
     }
 }
 

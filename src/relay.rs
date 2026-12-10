@@ -447,7 +447,11 @@ fn worker_runs(state: &Path, endpoint: &crate::mux::Endpoint, label: &str) -> bo
 /// again reach it then, and their label's worker collects again.
 pub(crate) fn capture_after_drain(state: &Path, session_socket_id: &str) {
     let endpoint = crate::mux::Endpoint::parse(session_socket_id);
-    if endpoint.kind != crate::mux::MuxKind::Rex {
+    if match endpoint.kind {
+        crate::mux::MuxKind::Herdr => true,
+        crate::mux::MuxKind::Rex => false,
+        crate::mux::MuxKind::Hc => true,
+    } {
         return;
     }
     let mut labels = Vec::new();

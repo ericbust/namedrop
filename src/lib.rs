@@ -19,6 +19,8 @@ mod domain;
 pub mod final_reply;
 mod groups;
 mod handoff;
+mod hc_assistance;
+pub mod hc_ui;
 mod health;
 mod hook;
 mod hook_runs;
@@ -37,10 +39,12 @@ mod pane_effects;
 mod pointer;
 mod relay;
 pub use relay::{accept as relay_accept, run_worker as relay_worker};
+pub mod hc_bridge;
 #[doc(hidden)]
 pub mod reminder;
 pub mod rex_bridge;
 pub mod rex_ui;
+pub mod ui_action;
 pub use reminder::execute_reminder_operation;
 mod persona;
 mod ports;
@@ -77,7 +81,8 @@ pub use groups::execute_group_operation;
 pub use handoff::execute_handoff_operation;
 pub use health::{
     HealthIssue, HealthRepair, HealthRepairKind, HealthReport, HealthSeverity, HealthStatus,
-    diagnose_collaboration, render_health_report_to_text, request_doctor_assistance,
+    diagnose_collaboration, diagnose_hc_installation, diagnose_unavailable_hc,
+    render_health_report_to_text, request_doctor_assistance,
 };
 pub use hook::{
     MESSAGE_SENT, execute_codex_app_server_hook, execute_session_start_hook,
@@ -104,9 +109,10 @@ pub use installed_runtime::{
     running_executable_matches as runtime_running_executable_matches,
 };
 pub use installed_runtime::{
-    Retirement, begin_removal as runtime_begin_removal,
+    Removal as RuntimeRemoval, RemovedHost, Retirement, begin_removal as runtime_begin_removal,
     command_guard_allow_removed as runtime_removal_guard, own_state as runtime_own_state,
     retirement, standalone as runtime_standalone,
+    stop_removed_helpers as runtime_stop_removed_helpers,
 };
 pub use integration::{
     AgentRuntime, AttachedContext, CONTEXT_DELIVERY_OPERATIONS, CatalogExample, CatalogOperation,

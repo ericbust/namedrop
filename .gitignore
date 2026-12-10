@@ -1,4 +1,5 @@
 /target/
+.audit/
 /bin/
 /.scratch/
 __pycache__/
@@ -9,3 +10,6 @@ __pycache__/
 
 /experimental/channels/node_modules/
 /experimental/channels/dist/
+
+# Local agent worktrees
+.claude/worktrees/

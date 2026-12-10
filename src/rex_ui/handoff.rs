@@ -58,6 +58,7 @@ pub(crate) fn handoff(
     if let Some(old) = crate::locator::read_install_record(&crate::locator::install_record(home))
         && !same(&old, state)
         && owner(&old)? == Some(Owner::Standalone)
+        && { !installed_runtime::packages::checked_hosts(home, &old)?.hc }
         && old.join("runtime/namedrop").is_file()
     {
         candidates.push(old);
@@ -91,6 +92,9 @@ pub(crate) fn handoff(
             Duration::from_secs(60),
             "Activate Namedrop",
         )?;
+        if installed_runtime::packages::checked_hosts(home, &old)?.hc {
+            return Err("Namedrop's standalone runtime also serves the Herdr app. Keep that runtime selected for both hosts.".into());
+        }
         let mut invalid = Vec::new();
         match installed_runtime::retirement(&old)? {
             None => {
@@ -311,6 +315,34 @@ mod tests {
     fn record(home: &Path, state: &Path, line: &str, server: Value) {
         fs::write(crate::locator::rex_registration(home),json!({"server":server,"line":line,"module":"/cfg/namedrop.lua","launcher":"/herdr/runtime/namedrop","state":state,"predecessors":[{"state":"/old","sealed":false,"agents":[]}]}).to_string()).unwrap();
     }
+    #[test]
+    fn classic_herdr_handoff_does_not_retire_a_shared_app_runtime() {
+        let (root, home, state) = fixture("shared-app");
+        let old = root.join("standalone");
+        fs::create_dir_all(old.join("runtime")).unwrap();
+        fs::write(old.join("runtime/owner"), "standalone\n").unwrap();
+        crate::executable::write_executable(old.join("runtime/namedrop"), "#!/bin/sh\nexit 0\n");
+        fs::write(
+            crate::locator::install_record(&home),
+            format!("{}\n", old.display()),
+        )
+        .unwrap();
+        let bytes = json!({"state":old,"launcher":old.join("runtime/namedrop")}).to_string();
+        fs::write(crate::locator::rex_registration(&home), &bytes).unwrap();
+        fs::write(home.join(".config/namedrop/hc.json"), &bytes).unwrap();
+        assert!(
+            handoff(Some(&home), &state, AgentConfigDirectories::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!old.join("runtime/retired.json").exists());
+        assert_eq!(
+            fs::read_to_string(home.join(".config/namedrop/hc.json")).unwrap(),
+            bytes
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn confirmation_seals_without_a_module_or_server_and_never_recreates_a_removed_record() {
         let (root, home, state) = fixture("offline");

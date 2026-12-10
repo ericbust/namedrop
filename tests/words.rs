@@ -82,6 +82,8 @@ struct Allowlist {
     printed: Vec<Printed>,
     unprinted: Vec<Unprinted>,
     unstaged: Vec<Unstaged>,
+    #[serde(default)]
+    hc_technical: Vec<Unstaged>,
 }
 
 /// A Rex text the sweep cannot stage, by file, line and exact text.
@@ -247,6 +249,24 @@ fn violation(text: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+fn hc_violation(text: &str) -> Option<&'static str> {
+    let mut prose = text.to_lowercase();
+    for allowed in AGENT_PLUGIN {
+        prose = prose.replace(allowed, "");
+    }
+    [
+        "rex",
+        "plugin",
+        "press prefix",
+        "herdr_socket_path",
+        "herdr_workspace_id",
+        "herdr_pane_id",
+        "herdr_plugin_state_dir",
+    ]
+    .into_iter()
+    .find(|word| prose.contains(word))
 }
 
 impl Words {
@@ -462,6 +482,13 @@ impl Words {
             let place = format!("{}:{}", literal.file, literal.line);
             match literal.role.as_str() {
                 "herdr-arm" => {}
+                "hc-arm" => {
+                    if let Some(word) = hc_violation(&literal.text) {
+                        failures.push(format!("the Herdr app text at {place} contains {word:?}: {:?}", literal.text));
+                    } else if host_word(&literal.text) && !classified(literal) {
+                        failures.push(format!("unclassified Herdr app text at {place}: {:?}", literal.text));
+                    }
+                }
                 "rex-arm" | "title-format" => {
                     if violation(&literal.text).is_some() {
                         failures.push(format!("the Rex text at {place} names Herdr's words: {:?}", literal.text));
@@ -646,6 +673,11 @@ fn help(words: &mut Words, mut command: clap::Command, path: &str) {
     );
     words.check(&format!("help {path}"), command.render_help().to_string());
     for child in command.get_subcommands().cloned() {
+        if path == "namedrop" && child.get_name() == "hc" {
+            // The hidden Herdr app commands name that app on every host.
+            assert!(child.is_hide_set());
+            continue;
+        }
         let name = format!("{path} {}", child.get_name());
         help(words, child, &name);
     }
@@ -1590,6 +1622,82 @@ fn rex_words_sweep() {
 }
 
 #[test]
+fn hc_words_do_not_claim_rex_or_tui_integration() {
+    fn collect(command: clap::Command, texts: &mut Vec<String>) {
+        let mut command = command;
+        texts.push(command.render_long_help().to_string());
+        for child in command.get_subcommands().cloned() {
+            if matches!(child.get_name(), "rex" | "relay") {
+                // Hidden Rex adapter commands keep their own technical help on every host.
+                assert!(child.is_hide_set());
+                continue;
+            }
+            collect(child, texts);
+        }
+    }
+    let mut texts = vec![
+        MuxKind::Hc.title().to_owned(),
+        MuxKind::Hc.word().to_owned(),
+    ];
+    collect(cli::Cli::command_for(MuxKind::Hc), &mut texts);
+    texts.push(
+        describe_operations_for(None, MuxKind::Hc)
+            .unwrap()
+            .to_string(),
+    );
+    for operation in operation_catalog()
+        .operations
+        .iter()
+        .chain(&operation_catalog().management_operations)
+    {
+        texts.push(
+            describe_operations_for(Some(&operation.token), MuxKind::Hc)
+                .unwrap()
+                .to_string(),
+        );
+    }
+    for presentation in tour::all_for(MuxKind::Hc).unwrap() {
+        texts.push(presentation.title);
+        for page in presentation.pages {
+            texts.push(page.title);
+            texts.extend(page.body);
+        }
+    }
+    let allowances = Words::new().allowlist.hc_technical;
+    for entry in &allowances {
+        assert!(
+            texts.iter().any(|text| text.contains(&entry.text)),
+            "unused Hc technical allowance: {}",
+            entry.text
+        );
+        let source =
+            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(&entry.file)).unwrap();
+        assert!(
+            source
+                .lines()
+                .nth(entry.line - 1)
+                .is_some_and(|line| line.contains(&entry.text)),
+            "stale Hc technical allowance: {}:{}",
+            entry.file,
+            entry.line
+        );
+    }
+    for mut text in texts {
+        for entry in &allowances {
+            text = text.replace(&entry.text, "<technical interface>");
+        }
+        assert!(
+            hc_violation(&text).is_none(),
+            "Herdr app surface claims another host: {text}"
+        );
+    }
+    assert_eq!(violation("bad Herdr Rex text"), Some("herdr"));
+    assert_eq!(hc_violation("Rex session"), Some("rex"));
+    assert_eq!(hc_violation("Herdr plugin action"), Some("plugin"));
+    assert_eq!(hc_violation("Herdr app space"), None);
+}
+
+#[test]
 fn herdr_words_are_unchanged() {
     // Each Rex rewording, its Herdr text and the Rex text that replaces it:
     // a Herdr home shows the first and never the second.
@@ -1715,6 +1823,70 @@ fn words_cli_uses_the_selected_home() {
         let text = String::from_utf8(out.stdout).unwrap();
         assert!(!text.to_lowercase().contains(forbidden), "{text}");
     }
+}
+
+#[test]
+fn hc_parse_errors_use_environment_endpoint_help() {
+    for arg in ["--help", "--unknown-option"] {
+        let mut explicit = binary::namedrop();
+        explicit.args(["--endpoint", "hc:pending", arg]);
+        let mut inherited = binary::namedrop();
+        inherited.arg(arg).env("NAMEDROP_ENDPOINT", "hc:pending");
+        for command in [&mut explicit, &mut inherited] {
+            for name in ["HERDR_SOCKET_PATH", "HERDR_WORKSPACE_ID", "HERDR_PANE_ID"] {
+                command.env_remove(name);
+            }
+        }
+        let explicit = explicit.output().unwrap();
+        let inherited = inherited.output().unwrap();
+        assert_eq!(inherited.status.code(), explicit.status.code());
+        let explicit_text = String::from_utf8(explicit.stdout).unwrap();
+        let expected = if arg == "--unknown-option" {
+            explicit_text.replace(
+                "Usage: namedrop --endpoint <ENDPOINT> <COMMAND>",
+                "Usage: namedrop [OPTIONS] <COMMAND>",
+            )
+        } else {
+            explicit_text
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&inherited.stdout),
+            expected,
+            "{arg}"
+        );
+        assert_eq!(inherited.stderr, explicit.stderr, "{arg}");
+        if arg == "--help" {
+            let help = String::from_utf8(inherited.stdout).unwrap();
+            assert!(help.contains("Herdr app"), "{help}");
+        }
+    }
+}
+
+#[test]
+fn failed_rex_home_resolution_preserves_herdr_parse_help() {
+    let run = |endpoint| {
+        let mut command = binary::namedrop();
+        command
+            .arg("--help")
+            .env("REX_BLOCK", "missing-block")
+            .env(
+                "REX_SERVER",
+                "unix:///private/tmp/namedrop-words-missing-server.sock",
+            )
+            .env_remove("NAMEDROP_ENDPOINT");
+        if endpoint {
+            command.env(
+                "NAMEDROP_ENDPOINT",
+                "rex:/private/tmp/namedrop-words-missing-server.sock",
+            );
+        }
+        command.output().unwrap()
+    };
+    let baseline = run(false);
+    let endpoint = run(true);
+    assert_eq!(endpoint.status.code(), baseline.status.code());
+    assert_eq!(endpoint.stdout, baseline.stdout);
+    assert_eq!(endpoint.stderr, baseline.stderr);
 }
 
 include!("support/words_hosts.rs");

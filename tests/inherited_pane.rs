@@ -78,11 +78,21 @@ esac
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         fs::create_dir_all(checkout.join("scripts")).unwrap();
         fs::create_dir_all(checkout.join("bin")).unwrap();
-        for script in ["run.sh", "runtime.py", "update.py"] {
+        for script in ["run.sh", "runtime.py", "runtime_install.py", "update.py"] {
             executable::copy_executable(
                 repo.join("scripts").join(script),
                 checkout.join("scripts").join(script),
             );
+        }
+        let mod_path = "integrations/herdr-app/launcher";
+        fs::create_dir_all(checkout.join(mod_path)).unwrap();
+        for entry in fs::read_dir(repo.join(mod_path)).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(
+                entry.path(),
+                checkout.join(mod_path).join(entry.file_name()),
+            )
+            .unwrap();
         }
         fs::copy(repo.join("runtime.json"), checkout.join("runtime.json")).unwrap();
         executable::copy_executable(

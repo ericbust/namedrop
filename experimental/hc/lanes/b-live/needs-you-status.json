@@ -1,0 +1,16 @@
+{
+  "zoom": 1.0,
+  "font_size": 14.0,
+  "ui_font_size": 13.0,
+  "space": "sp16d8f1a9dbc444155c8d5a1921694801",
+  "tab": "tb2bb0e1668fa3c8ffa7f6201dc917199d",
+  "focused_pane": "p7e38551ff42d5e39c049b303e07cbb58",
+  "layout": "nd-live",
+  "agent": null,
+  "floats": {},
+  "overlays": [
+    "frame-welcome",
+    "toast"
+  ],
+  "errors": []
+}

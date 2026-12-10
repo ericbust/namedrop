@@ -5,10 +5,13 @@ set -eu
 export PYTHONDONTWRITEBYTECODE=1
 namedrop_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 yes=no
+host=auto
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --yes) yes=yes ;;
-    -h|--help) printf '%s\n' 'Usage: sh scripts/install.sh [--yes]' 'Install Namedrop for Rex, or adopt the existing Herdr runtime.'; exit 0 ;;
+    --herdr-app) host=hc ;;
+    --host) shift; host=${1:-}; case "$host" in rex|hc) ;; *) printf 'Expected --host rex or hc\n' >&2; exit 64 ;; esac ;;
+    -h|--help) printf '%s\n' 'Usage: sh scripts/install.sh [--yes] [--host rex|hc]' 'Install Namedrop for Rex or Herdr app, or adopt the existing Herdr runtime.'; exit 0 ;;
     *) printf 'Unknown argument: %s\n' "$1" >&2; exit 64 ;;
   esac
   shift
@@ -27,18 +30,43 @@ if ! python3 -B -I -c 'import sys' >/dev/null 2>&1; then
   printf '%s\n' 'Namedrop needs Python 3. On macOS, install the Command Line Tools with xcode-select --install, then run sh scripts/install.sh again.' >&2
   exit 69
 fi
-if ! command -v rex >/dev/null 2>&1; then
-  if [ -n "${REX_BIN_DIR:-}" ] && [ -f "$REX_BIN_DIR/rex" ] && [ -x "$REX_BIN_DIR/rex" ]; then
-    PATH="$REX_BIN_DIR:$PATH"
-    export PATH
-  else
-    printf '%s\n' 'Namedrop needs Rex. Put rex on PATH, or set REX_BIN_DIR to the directory containing rex, then run sh scripts/install.sh again.' >&2
-    exit 69
+if ! command -v rex >/dev/null 2>&1 && [ -n "${REX_BIN_DIR:-}" ] && [ -f "$REX_BIN_DIR/rex" ] && [ -x "$REX_BIN_DIR/rex" ]; then
+  PATH="$REX_BIN_DIR:$PATH"
+  export PATH
+fi
+if [ "$host" = auto ]; then
+  host=$(python3 -B -I - "$namedrop_root" <<'SELECT'
+import sys
+sys.path.insert(0, sys.argv[1] + '/scripts')
+from runtime_install import installed_hosts, selected_state
+print(' '.join(installed_hosts(selected_state())))
+SELECT
+)
+  if [ -z "$host" ]; then
+    if command -v rex >/dev/null 2>&1; then host=rex
+    elif command -v herdr-app >/dev/null 2>&1; then host=hc
+    else
+      printf '%s\n' 'No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.' >&2
+      exit 69
+    fi
+    if [ "$yes" = yes ]; then
+      case "$host" in
+        rex) printf '%s\n' 'Auto-detected host: Rex (beta). Use --host rex to choose it explicitly.' ;;
+        hc) printf '%s\n' 'Auto-detected host: Herdr app (beta). Use --host hc to choose it explicitly.' ;;
+      esac
+    fi
   fi
+fi
+if [ "$host" = hc ]; then
+  exec python3 -B -I "$namedrop_root/scripts/hc_install.py" "$namedrop_root" "$yes"
+fi
+if ! command -v rex >/dev/null 2>&1; then
+  printf '%s\n' 'Namedrop needs Rex. Put rex on PATH, or set REX_BIN_DIR to the directory containing rex, then run sh scripts/install.sh again.' >&2
+  exit 69
 fi
 # The answer is read from fd 3. A closed stdin answers no.
 if (exec 9<&0) 2>/dev/null; then exec 3<&0; else exec 3</dev/null; fi
-python3 -B -I - "$namedrop_root" "$yes" <<'PY'
+python3 -B -I - "$namedrop_root" "$yes" "$host" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -52,80 +80,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def owner(state, which='this Namedrop state'):
-    runtime = state / 'runtime'
-    path = runtime / 'owner'
-    require(not path.is_symlink(), f'Runtime file has an unexpected type: {path}')
-    try:
-        value = path.read_text().strip() if path.exists() else 'herdr' if (runtime / 'current').exists() else None
-    except (OSError, UnicodeDecodeError):
-        raise ValueError(f'Namedrop cannot read the owner of {which} in {path}: it is not a readable file. '
-                         'Inspect that file, then run sh scripts/install.sh again.') from None
-    require(value in (None, 'standalone', 'herdr'), f'Invalid Namedrop runtime owner in {state}')
-    return value
-
-
-def herdr_lists_namedrop(home, herdr):
-    """Whether Herdr's plugin registry still lists Namedrop, and what a
-    refusal says when it does not: the list read, and the way out for a
-    Herdr that reads another. Herdr keeps it in
-    $XDG_CONFIG_HOME/herdr/plugins.json whenever that is set, even empty or
-    relative, else in ~/.config/herdr/plugins.json (herdr's
-    config::config_dir), and reads a missing file as no plugins."""
-    config = os.environ.get('XDG_CONFIG_HOME')
-    registry = (home / '.config' if config is None else Path(config)) / 'herdr/plugins.json'
-    # Herdr reads a relative directory from its own working directory, which
-    # may not be this one, so a list missing here says nothing.
-    relative = not registry.is_absolute()
-    try:
-        registry = registry.absolute()
-        plugins = json.loads(registry.read_bytes())
-    except FileNotFoundError:
-        plugins = None if relative else []
-    except (OSError, ValueError, RecursionError):
-        # Python 3.9, macOS's own, parses deep nesting by recursion.
-        plugins = None
-    # A debug Herdr, or a Herdr server started with another XDG_CONFIG_HOME,
-    # reads another list, so a refusal names this one, and that way out
-    # before moving a live state away (round C's review, F2 and F3).
-    elsewhere = (" XDG_CONFIG_HOME is relative, so Namedrop read that list from this working "
-                 "directory, which may not be Herdr's." if relative else '')
-    elsewhere += (" If Herdr uses another config directory, run sh scripts/install.sh again with "
-                  "Herdr's XDG_CONFIG_HOME.")
-    require(isinstance(plugins, list),
-            f"Namedrop cannot read Herdr's plugin list in {registry}, so it cannot tell whether "
-            f'Namedrop is still installed in Herdr ({herdr}).{elsewhere} Otherwise, if Namedrop is not '
-            'installed in Herdr, move that state directory away, then run sh scripts/install.sh again.')
-    listed = any(isinstance(plugin, dict) and plugin.get('plugin_id') == 'namedrop' for plugin in plugins)
-    return listed, f"Herdr's plugin list in {registry} does not name Namedrop.{elsewhere}"
-
-
-def supports_rex(launcher):
-    """Whether the runtime behind `launcher` installs the Rex module. From
-    1.12.0 on its --capabilities names rex_ui; an older one exits 64 on the flag."""
-    try:
-        result = subprocess.run([str(launcher), '--capabilities'], capture_output=True, text=True,
-                                stdin=subprocess.DEVNULL)
-        return result.returncode == 0 and json.loads(result.stdout).get('rex_ui') == 1
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def recorded_state(record):
-    """The state the record names, read as the binary reads it
-    (locator::read_install_record, and packages.rs's stale rule)."""
-    try:
-        text = record.read_bytes().decode()
-    except (OSError, UnicodeDecodeError):
-        return None
-    state = Path(text[:-1] if text.endswith('\n') else text)
-    if not text or not state.is_absolute():
-        return None
-    try:
-        launcher = os.lstat(state / 'runtime/namedrop')
-    except OSError:
-        return None
-    return state if stat.S_ISREG(launcher.st_mode) and launcher.st_mode & 0o111 else None
+sys.path.insert(0, sys.argv[1] + '/scripts')
+from runtime_adoption import owner, herdr_lists_namedrop, supports_rex, recorded_state
 
 
 def failure(stdout):
@@ -213,6 +169,10 @@ try:
     show_targets(plan['targets'])
     if decision == 'adopt':
         print("Herdr keeps its runtime and updates it. This archive publishes no runtime.")
+    sys.path.insert(0, str(root / 'scripts'))
+    from runtime_install import installed_hosts
+    if decision != 'adopt' and 'hc' in installed_hosts(state):
+        print('Existing Herdr app support in this state directory will also be repaired.')
     if yes != 'yes':
         print('Install Namedrop for Rex? [y/N] ', end='', flush=True)
         with os.fdopen(3) as answer:

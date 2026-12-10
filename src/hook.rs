@@ -8,6 +8,8 @@ use crate::{Clock, IdGenerator, LifecycleRuntime};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod hc_note;
+
 /// The opening of the delivery attestation. The generated Claude wrapper
 /// forwards on this marker, so it must stay stable and free of JSON escapes.
 pub(crate) const DELIVERY_MARKER: &str = "Namedrop verification:";
@@ -97,6 +99,11 @@ pub fn codex_app_server_hook_output(kind: crate::mux::MuxKind) -> Value {
             notice::advice_lines(false).collect::<Vec<_>>(),
             notice::banner(),
         ),
+        crate::mux::MuxKind::Hc => (
+            notice::hc_agent_guidance(),
+            notice::hc_advice_lines().collect::<Vec<_>>(),
+            notice::hc_banner(),
+        ),
         crate::mux::MuxKind::Rex => (
             notice::rex_agent_guidance(),
             notice::rex_advice_lines().collect::<Vec<_>>(),
@@ -143,10 +150,30 @@ where
             session,
             pane: runtime.current_pane_id,
         });
+    let assistance = match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => None,
+        crate::mux::MuxKind::Hc => runtime
+            .current_pane_id
+            .zip(input.session_id.as_deref())
+            .and_then(|(pane, session)| {
+                crate::hc_assistance::take(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                    pane,
+                    session,
+                    &input.prompt,
+                    runtime.clock.now_unix_ms(),
+                )
+            }),
+    };
     let carried = carried_delivery(&input.prompt);
-    let delivery = carried
-        .as_ref()
-        .and_then(|carried| crate::integration::authenticate_delivery_prompt(carried, runtime));
+    let delivery = carried.as_ref().and_then(|carried| {
+        crate::integration::authenticate_delivery_prompt(
+            carried,
+            input.session_id.as_deref(),
+            runtime,
+        )
+    });
     let (armed, held, woken) = observe_final_reply(&input, delivery.as_ref(), runtime);
     if let Some(delivery) = delivery {
         return Some(delivery_hook_output(
@@ -183,6 +210,21 @@ where
         }
     };
     let Some(outcome) = outcome else {
+        if let Some(prompt) = assistance {
+            let guidance = if held.is_empty() {
+                prompt.clone()
+            } else {
+                format!("{held}\n\n{prompt}")
+            };
+            let guidance = if context_size(&guidance) > CONTEXT_BUDGET - 1024 {
+                format!(
+                    "Namedrop deliveries from earlier turns remain open. Run namedrop delivery inbox for the bound commands to settle them.\n\n{prompt}"
+                )
+            } else {
+                guidance
+            };
+            return Some(under_roster(&guidance, reader, runtime));
+        }
         if !held.is_empty() {
             return Some(under_roster(&held, reader, runtime));
         }
@@ -313,7 +355,8 @@ fn no_named_agents(kind: crate::mux::MuxKind) -> String {
         crate::persona::ROSTER_MARKER,
         kind.text(
             "No named agents in this Herdr space.",
-            "No named agents in this Rex session."
+            "No named agents in this Rex session.",
+            "No named agents in this Herdr app space."
         )
     )
 }
@@ -468,6 +511,7 @@ where
     let context = runtime.mux.endpoint().kind.text(
         AUTHENTICATED_DELIVERY_CONTEXT,
         REX_AUTHENTICATED_DELIVERY_CONTEXT,
+        REX_AUTHENTICATED_DELIVERY_CONTEXT,
     );
     let attestation = match armed {
         Some(_) => context.to_owned(),
@@ -484,13 +528,22 @@ where
         .as_ref()
         .map(|control| crate::integration::pointer_details(control, armed.is_some()));
     let leftover = delivery.leftover.then(|| LEFTOVER_INPUT_CONTEXT.to_owned());
-    let fixed = [&attestation]
+    let mut fixed = [&attestation]
         .into_iter()
         .chain(&leftover)
         .chain(&details)
         .chain(held)
         .map(|text| context_size(text) + 2)
         .sum::<usize>();
+    let body = delivery.hc_note.then(|| {
+        hc_note::body(
+            &delivery.envelope,
+            4000.min(CONTEXT_BUDGET.saturating_sub(fixed + crate::persona::ROWS_CUT_SIZE)),
+        )
+    });
+    if let Some(body) = &body {
+        fixed += context_size(body) + 2;
+    }
     let commands = control.and_then(|control| {
         armed
             .and_then(|armed| crate::integration::final_reply_guidance(control, armed, woken))
@@ -502,7 +555,13 @@ where
             })
     });
     let mut below = String::new();
-    for text in leftover.iter().chain(&details).chain(&commands).chain(held) {
+    for text in leftover
+        .iter()
+        .chain(&details)
+        .chain(&commands)
+        .chain(held)
+        .chain(&body)
+    {
         below.push_str("\n\n");
         below.push_str(text);
     }
@@ -648,6 +707,9 @@ where
 /// each `{` in turn, so leftover text with braces of its own still ends in the
 /// envelope. Authentication still decides what the text is.
 fn carried_delivery(prompt: &str) -> Option<CarriedDelivery<'_>> {
+    if crate::pointer::is_hc_note(prompt) {
+        return Some(CarriedDelivery::HcNote { text: prompt });
+    }
     let (marked, text) = match trailing_marked_paste(prompt) {
         Some((leftover, inside)) => (Some(leftover), inside),
         None => (None, prompt),

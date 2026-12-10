@@ -3073,6 +3073,155 @@ fn a_typed_prompt_after_an_armed_or_held_claim_is_never_sent() {
     }
 }
 
+#[test]
+fn a_doctor_note_records_its_turn_and_preserves_held_delivery_guidance() {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    for large in [false, true] {
+        let space = Space::new();
+        let extra = if large {
+            space.asks_left_open(4)
+        } else {
+            Vec::new()
+        };
+        space.send_as_person("question", "@reviewer Run the build and report.", None);
+        let question = space.herdr.envelope_for("pane-reviewer");
+        let attempt = question["control"]["attempt_id"].as_str().unwrap();
+        space.prompt(
+            "pane-reviewer",
+            "session-reviewer",
+            CLAUDE,
+            &question.to_string(),
+        );
+        space.stop_with("session-reviewer", CLAUDE, "The build is running.", true);
+        let states: Vec<_> = space
+            .claims()
+            .iter()
+            .map(|claim| claim["state"].clone())
+            .collect();
+        assert_eq!(states.last().unwrap(), &json!({"left":"held"}));
+
+        let mux = FakeMux::world()
+            .endpoint("hc:fixture")
+            .space("workspace-1")
+            .checkout(&space.directory.repo)
+            .pane("pane-reviewer")
+            .claude()
+            .session("session-reviewer")
+            .idle()
+            .build();
+        let runtime = LifecycleRuntime {
+            mux: &mux,
+            ..space.runtime("pane-reviewer")
+        };
+        let prompt = if large {
+            "Diagnostic finding. ".repeat(420)
+        } else {
+            "Inspect this pane's Namedrop Doctor findings.".into()
+        };
+        let prompt = prompt.as_str();
+        let digest = |bytes: &[u8]| -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let note = format!(
+            ": Namedrop Doctor request {} waiting. Read Namedrop hook context. If absent, run namedrop doctor.",
+            digest(prompt.as_bytes())
+        );
+        let key = serde_json::to_vec(&(runtime.session_socket_id, "pane-reviewer")).unwrap();
+        let record = space
+            .directory
+            .state
+            .join(format!("hc-doctor-{}.json", digest(&key)));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&record)
+            .unwrap()
+            .write_all(
+                &serde_json::to_vec(&json!({
+                    "session":"session-reviewer", "prompt":prompt, "created_ms":0, "expires_ms":1000
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let input = json!({"hook_event_name":"UserPromptSubmit", "session_id":"session-reviewer",
+        "prompt_id":"doctor-turn", "prompt":note})
+        .to_string();
+        let context = execute_user_prompt_submit_hook(&input, &runtime).unwrap();
+        let context = context["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(context.contains(prompt), "{context}");
+        let turn = HostTurn::from_ids(Some("doctor-turn"), None).unwrap();
+        let turn_file = space
+            .claims_file()
+            .parent()
+            .unwrap()
+            .join("turns")
+            .join(turn.as_str());
+        assert!(
+            turn_file.is_file(),
+            "Doctor prompt bypassed turn bookkeeping"
+        );
+        let seen: Value = serde_json::from_slice(&fs::read(turn_file).unwrap()).unwrap();
+        assert_eq!(seen["delivery"], false);
+        let held_guidance = format!("Namedrop: delivery {attempt} from an earlier turn");
+        assert!(
+            context.encode_utf16().count() <= 9500,
+            "{} context units",
+            context.encode_utf16().count()
+        );
+        if large {
+            assert!(context.contains("Run namedrop delivery inbox"), "{context}");
+            assert!(
+                context.find("Run namedrop delivery inbox").unwrap()
+                    < context.find(prompt).unwrap(),
+                "held-delivery fallback must precede Doctor instructions: {context}"
+            );
+            assert!(!extra.is_empty());
+        } else {
+            assert!(context.contains(&held_guidance), "{context}");
+            assert!(
+                context.find(&held_guidance).unwrap() < context.find(prompt).unwrap(),
+                "held-delivery commands must precede Doctor instructions: {context}"
+            );
+            assert!(
+                context.lines().any(|line| line.starts_with("reply: ")
+                    && line.contains(&format!(r#""attempt_id":"{attempt}""#))),
+                "{context}"
+            );
+        }
+        assert_eq!(
+            space
+                .claims()
+                .iter()
+                .map(|claim| claim["state"].clone())
+                .collect::<Vec<_>>(),
+            states
+        );
+        assert_eq!(fs::metadata(record).unwrap().len(), 0);
+
+        let repeated = execute_user_prompt_submit_hook(&input, &runtime).unwrap();
+        let repeated = repeated["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !repeated.contains(prompt),
+            "Doctor guidance consumed twice: {repeated}"
+        );
+        if large {
+            assert!(repeated.contains(&extra[0]), "{repeated}");
+        } else {
+            assert!(repeated.contains(&held_guidance), "{repeated}");
+        }
+    }
+}
+
 /// The Stop worker's own pipeline, the one the CLI runs, spends the thread's
 /// Automatic Reply Limit: the reply that reaches it pauses the thread and
 /// holds the answer.

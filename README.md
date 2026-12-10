@@ -18,12 +18,14 @@
   <img alt="Platform: Linux on x86_64" src="https://img.shields.io/badge/Linux-x86__64-a5b4ff">
   <a href="https://herdr.dev"><img alt="Requires Herdr 0.7.5 or newer" src="https://img.shields.io/badge/Herdr-0.7.5%2B-f0abfc"></a>
   <a href="docs/rex.md"><img alt="Rex support: beta" src="https://img.shields.io/badge/Rex-beta-f0abfc"></a>
+  <a href="docs/herdr-app.md"><img alt="Herdr app support: beta" src="https://img.shields.io/badge/Herdr%20app-beta-f0abfc"></a>
 </p>
 
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="docs/herdr.md">Herdr guide</a> ·
   <a href="docs/rex.md">Rex guide (beta)</a> ·
+  <a href="docs/herdr-app.md">Herdr app guide (beta)</a> ·
   <a href="#examples">Examples</a> ·
   <a href="#mention-agents-in-other-workspaces">Other workspaces</a> ·
   <a href="#agent-status">Agent status</a> ·
@@ -36,7 +38,7 @@
   <a href="https://github.com/ericbust/namedrop/blob/main/docs/assets/namedrop-demo.mp4">Watch the demo in HD</a>
 </p>
 
-Namedrop lets agents work together across the panes of your terminal. It runs as a [Herdr](https://herdr.dev) plugin, and in [Rex](https://www.superlogical.com/rex/docs) as a beta. Give an agent a name, mention it in another agent's prompt, and get the result back where you asked. To get started, [choose your terminal](#install).
+Namedrop lets agents work together across the panes of your terminal. It runs as a [Herdr](https://herdr.dev) plugin, and as a beta in [Rex](https://www.superlogical.com/rex/docs) and the Herdr app. Give an agent a name, mention it in another agent's prompt, and get the result back where you asked. To get started, [choose your terminal](#install).
 
 **Channels (Beta)** brings your workspaces, agent conversations, and requests that need you into one local browser page. Run **Open Namedrop Channels**, or run `namedrop channels` from a shell.
 
@@ -96,14 +98,21 @@ Namedrop runs inside a terminal that hosts your agents' panes. Pick the one you 
 |---|---|---|
 | [Herdr](https://herdr.dev) 0.7.5 or newer | Stable | [Run Namedrop in Herdr](docs/herdr.md) installs the plugin, connects your agents, and covers keys, updates, and removal |
 | [Rex](https://www.superlogical.com/rex/docs) | **Beta**, under active development | [Run Namedrop on Rex](docs/rex.md) installs a release archive in Rex without Herdr, and covers the palette, keys, updates, removal, and mentions to agents on another machine |
+| Herdr app 0.1.20 or newer, with herdr-core 0.1.23 or newer | **Beta**, under active development | [Run Namedrop on Herdr app](docs/herdr-app.md) installs Namedrop for the app's local terminals, and covers the palette, keys, Doctor checks, and limits |
 
-In both, Namedrop runs on macOS on Apple silicon and on Linux with glibc, with Claude Code, Codex, or both. Each guide lists what else you need.
+In Herdr and Rex, Namedrop runs on macOS on Apple silicon and on Linux with glibc, with Claude Code, Codex, or both. Herdr app support has been tested only on macOS on Apple silicon. Each guide lists what else you need.
 
 **Rex support is beta and under active development.** Namedrop 1.12.0 is the first release that includes it. Rex Server is itself a preview, so a new Rex preview can change behavior that Namedrop relies on. [Compatibility](docs/compatibility.md#rex-beta) lists the Rex versions that were tested, and [Limits of Rex support](docs/rex-reference.md#limits-of-rex-support) lists what doesn't work on Rex yet.
 
-You can use both on one machine. They share one Namedrop, as [Use Herdr and Rex on one machine](docs/rex.md#use-herdr-and-rex-on-one-machine) describes.
+You can use more than one of them on one machine. They share one Namedrop, as [Use Herdr and Rex on one machine](docs/rex.md#use-herdr-and-rex-on-one-machine) and [Use Namedrop already installed in Herdr](docs/herdr-app.md#use-namedrop-already-installed-in-herdr) describe.
 
-The rest of this page describes Namedrop in either terminal. In Rex, a workspace is a Rex session, and a pane is a Rex pane. Some features on this page, such as mentions to another workspace, groups and reminders, have not been tested on Rex yet. The list at the end of [What has been tested on Rex](docs/compatibility.md#what-has-been-tested-on-rex) names them.
+The rest of this page describes Namedrop in Herdr and Rex. [Herdr app (beta)](#herdr-app-beta) summarizes setup in the app, and [Compatibility](docs/compatibility.md#herdr-app-beta) lists what has been tested there. In Rex, a workspace is a Rex session, and a pane is a Rex pane. Some features on this page, such as mentions to another workspace, groups and reminders, have not been tested on Rex yet. The list at the end of [What has been tested on Rex](docs/compatibility.md#what-has-been-tested-on-rex) names them.
+
+## Herdr app (beta)
+
+Herdr app support is beta and under active development. Namedrop 1.14.0 is the first release that includes it. Namedrop runs in its local terminals with herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. Download and unpack a [release archive](https://github.com/ericbust/namedrop/releases), run `sh scripts/install.sh --host hc` in its directory, and follow the agent hook setup report. [Install Namedrop](docs/herdr-app.md#install-namedrop) in the Herdr app guide gives each step. In the Herdr app, open the command palette and run **Namedrop: Activate**, then **Namedrop: Name this pane**. The palette and keys open Namedrop's screens as centered dialogs over the app. Press Esc or click outside a dialog to close it. Existing key bindings are preserved.
+
+Name Claude Code and Codex panes, then send `@mentions` in either direction. When an agent has finished its turn, a short safe note starts its next turn; the message itself arrives through Namedrop's hook. Doctor's `ND-HC-001` through `ND-HC-007` check the core, launchers, keys, and bridge, and **ask an agent to help** sends the report to the invoking pane's agent. See [Run Namedrop on Herdr app](docs/herdr-app.md) for the code list, keys, the optional `notes = false` setting, and beta limits. Maintainers use the isolated [testbed hc lane](testbed/README.md#the-herdr-app-lane).
 
 ## Keyboard shortcuts
 

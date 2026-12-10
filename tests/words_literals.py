@@ -2,7 +2,7 @@
 
 Prints one JSON document: every literal outside test code in src/ (Rust) and
 scripts/ (Python and sh) that holds a host word, every Rex text that a
-`kind.text(herdr, rex)` or `.replace(herdr, rex)` pair puts in
+`kind.text(herdr, rex, hc)` table or `.replace(herdr, rex)` pair puts in
 place of a Herdr text, and every format string that names its host through
 `kind.title()`. Each literal carries its file, line and decoded text, and a
 format string also its fixed fragments, which a Rex output must hold in order.
@@ -169,6 +169,7 @@ def fragments(template, python=False):
 def rust_literals(path, text):
     tokens, modules = without_test_items(list(rust_tokens(text)))
     consts = {}
+    aliases = {}
     for i in range(len(tokens) - 6):
         if tokens[i][1] == 'const' and tokens[i + 2][1] == ':' and tokens[i + 1][0] == 'ident':
             j = i + 3
@@ -176,6 +177,13 @@ def rust_literals(path, text):
                 j += 1
             if j + 1 < len(tokens) and tokens[j + 1][0] == 'str' and tokens[j + 2][1] == ';':
                 consts[tokens[i + 1][1]] = (tokens[j + 1][1], tokens[j + 1][2])
+            elif j + 2 < len(tokens) and tokens[j + 1][0] == 'ident' and tokens[j + 2][1] == ';':
+                aliases[tokens[i + 1][1]] = tokens[j + 1][1]
+    while True:
+        resolved = {name: consts[target] for name, target in aliases.items() if target in consts and name not in consts}
+        if not resolved:
+            break
+        consts.update(resolved)
     found = {}
 
     def add(index, role, **extra):
@@ -189,25 +197,73 @@ def rust_literals(path, text):
     def literal(index):
         return tokens[index][0] == 'str' if index < len(tokens) else False
 
+    def replacement_role(index):
+        depth = 0
+        for at in range(index - 1, 0, -1):
+            if tokens[at][0] != 'punct':
+                continue
+            value = tokens[at][1]
+            if value in (')', ']', '}'):
+                depth += 1
+            elif value in ('(', '[', '{'):
+                if depth:
+                    depth -= 1
+                else:
+                    break
+            elif not depth and value == '>' and tokens[at - 1][1] == '=':
+                pattern = []
+                at -= 2
+                while at >= 0 and tokens[at][1] not in (',', '{', '}'):
+                    pattern.append(tokens[at][1])
+                    at -= 1
+                return 'hc-arm' if 'MuxKind' in pattern and 'Hc' in pattern and 'Rex' not in pattern and 'Herdr' not in pattern else 'rex-arm'
+        return 'rex-arm'
+
     for i, (kind, value, line) in enumerate(tokens):
         if kind == 'str' and WORDS.search(value):
             add(i, 'plain')
+
+    for i, (kind, value, line) in enumerate(tokens):
         if kind == 'punct' and value == '.' and i + 2 < len(tokens) and tokens[i + 2][1] == '(':
             name = tokens[i + 1][1]
             a, comma, b = i + 3, i + 4, i + 5
-            if name == 'text' and tokens[comma][1] == ',' and b < len(tokens):
-                if literal(a) and literal(b):
-                    add(a, 'herdr-arm', rex=tokens[b][1], rex_line=tokens[b][2])
-                    add(b, 'rex-arm')
-                elif tokens[a][0] == 'ident' and tokens[b][0] == 'ident' and tokens[a][1] in consts and tokens[b][1] in consts:
-                    (herdr, herdr_line), (rex, rex_line) = consts[tokens[a][1]], consts[tokens[b][1]]
-                    for key, item in list(found.items()):
-                        if item['line'] == herdr_line and item['text'] == herdr:
-                            item.update(role='herdr-arm', rex=rex, rex_line=rex_line)
-                    found[(rex_line, rex, -1)] = {'line': rex_line, 'text': rex, 'role': 'rex-arm'}
+            if name == 'text':
+                arguments = []
+                at = a
+                while at < len(tokens):
+                    if literal(at):
+                        arguments.append(at)
+                    elif tokens[at][0] == 'ident' and tokens[at][1] in consts:
+                        arguments.append(consts[tokens[at][1]])
+                    else:
+                        break
+                    at += 1
+                    if at >= len(tokens) or tokens[at][1] == ')':
+                        break
+                    if tokens[at][1] != ',':
+                        break
+                    at += 1
+                    if at >= len(tokens) or tokens[at][1] == ')':
+                        break
+                if at < len(tokens) and len(arguments) == 3 and tokens[at][1] == ')':
+                    rex = arguments[1]
+                    rex_text, rex_line = (tokens[rex][1], tokens[rex][2]) if isinstance(rex, int) else rex
+                    for argument, role in zip(arguments, ('herdr-arm', 'rex-arm', 'hc-arm')):
+                        extra = dict(rex=rex_text, rex_line=rex_line) if role == 'herdr-arm' else {}
+                        if isinstance(argument, int):
+                            add(argument, role, **extra)
+                        else:
+                            value, source_line = argument
+                            existing = [key for key, item in found.items() if item['line'] == source_line and item['text'] == value]
+                            if not existing:
+                                existing = [(source_line, value, -1)]
+                            for key in existing:
+                                if found.get(key, {}).get('role', 'plain') not in ('plain', role):
+                                    key = (source_line, value, role)
+                                found[key] = dict(line=source_line, text=value, role=role, **extra)
             elif name == 'replace' and literal(a) and tokens[comma][1] == ',' and literal(b) and WORDS.search(tokens[a][1]):
                 add(a, 'herdr-arm', rex=tokens[b][1], rex_line=tokens[b][2])
-                add(b, 'rex-arm')
+                add(b, replacement_role(i))
             elif name == 'title' and tokens[i + 3][1] == ')':
                 depth, k = 0, i
                 while k > 0:
@@ -386,17 +442,18 @@ def scan(root):
     return literals
 
 
-def relocate(allowlist_path, literals):
+def relocate(allowlist_path, literals, root=ROOT):
     entries = json.loads(allowlist_path.read_text())
     found = {}
     for literal in literals:
-        found.setdefault((literal['file'], literal['text']), []).append(literal['line'])
+        found.setdefault((literal['file'], literal['text'], None), []).append(literal['line'])
+        found.setdefault((literal['file'], literal['text'], literal['role']), []).append(literal['line'])
     # Every pinned row of one text in one file, so a text that occurs more
     # than once moves as a set: the rows keep their order.
     pinned = {}
 
-    def pin(file, text, line, put):
-        pinned.setdefault((file, text), []).append((line, put))
+    def pin(file, text, line, put, role=None):
+        pinned.setdefault((file, text, role), []).append((line, put))
 
     for entry in entries['printed']:
         for source in entry['sources']:
@@ -405,13 +462,23 @@ def relocate(allowlist_path, literals):
         for index, (line, text) in enumerate(group['literals']):
             pin(group['file'], text, line, lambda line, g=group, i=index, t=text: g['literals'].__setitem__(i, [line, t]))
     for entry in entries['unstaged']:
-        pin(entry['file'], entry['text'], entry['line'], lambda line, e=entry: e.__setitem__('line', line))
+        pin(entry['file'], entry['text'], entry['line'], lambda line, e=entry: e.__setitem__('line', line), role='rex-arm')
+    for entry in entries.get('hc_technical', []):
+        source = (root / entry['file']).read_text().splitlines()
+        role = 'hc-technical-source'
+        found[(entry['file'], entry['text'], role)] = [
+            line for line, text in enumerate(source, 1) if entry['text'] in text
+        ]
+        pin(entry['file'], entry['text'], entry['line'], lambda line, e=entry: e.__setitem__('line', line), role=role)
     moved = 0
     for key, rows in pinned.items():
-        lines = sorted(found.get(key, []))
-        if len(lines) != len(rows) or sorted(line for line, _ in rows) == lines:
+        lines = sorted(set(found.get(key, [])))
+        old_lines = sorted(set(line for line, _ in rows))
+        if len(lines) != len(old_lines) or old_lines == lines:
             continue
-        for (old, put), line in zip(sorted(rows, key=lambda row: row[0]), lines):
+        destinations = dict(zip(old_lines, lines))
+        for old, put in rows:
+            line = destinations[old]
             if old != line:
                 put(line)
                 moved += 1
@@ -424,7 +491,7 @@ def dumped(allowlist):
     def value(v):
         return json.dumps(v, ensure_ascii=False)
     blocks = []
-    for name in ('printed', 'unprinted', 'unstaged'):
+    for name in allowlist:
         items = []
         for entry in allowlist[name]:
             fields = []
@@ -446,7 +513,7 @@ if __name__ == '__main__':
     root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith('--') else ROOT
     literals = scan(root)
     if '--relocate' in sys.argv:
-        relocate(Path(sys.argv[sys.argv.index('--relocate') + 1]), literals)
+        relocate(Path(sys.argv[sys.argv.index('--relocate') + 1]), literals, root)
     else:
         json.dump(literals, sys.stdout, indent=1, ensure_ascii=False)
         print()

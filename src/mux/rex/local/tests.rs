@@ -162,7 +162,13 @@ fn a_server_whose_pid_is_the_peer_is_local_and_named_by_its_primary_unix_listene
     let stream = UnixStream::connect(&socket).unwrap();
     assert_eq!(peer_pid(&stream).unwrap(), child.id());
     let server = prove(&socket, stream).unwrap();
-    assert_eq!(server.endpoint.kind, MuxKind::Rex);
+    assert_eq!(
+        server.endpoint,
+        crate::mux::Endpoint {
+            kind: MuxKind::Rex,
+            key: server.endpoint.key.clone()
+        }
+    );
     assert_eq!(server.endpoint.key, format!("rex:{}", socket.display()));
     assert_eq!(server.endpoint.unix_socket(), Some(socket.as_path()));
     assert_eq!(server.pid, child.id());

@@ -1310,7 +1310,13 @@ where
 {
     let screen = match read_screen(runtime, pane_id) {
         Ok(screen) => screen,
-        Err(error) if runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex => {
+        Err(error)
+            if match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Herdr => false,
+                crate::mux::MuxKind::Rex => true,
+                crate::mux::MuxKind::Hc => true,
+            } =>
+        {
             return PromptBox::Unread(error.to_string());
         }
         Err(_) => return PromptBox::Unseen,
@@ -1904,4 +1910,23 @@ mod observation_tests {
             );
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn prompt_cells_for_test(screen: &str) -> Vec<Vec<(char, bool, bool)>> {
+    let mut rows: Vec<Vec<_>> = cells(screen)
+        .into_iter()
+        .map(|mut row| {
+            while row.last().is_some_and(|cell| cell.character == ' ') {
+                row.pop();
+            }
+            row.into_iter()
+                .map(|cell| (cell.character, cell.faint, cell.cursor))
+                .collect()
+        })
+        .collect();
+    while rows.last().is_some_and(Vec::is_empty) {
+        rows.pop();
+    }
+    rows
 }

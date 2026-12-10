@@ -1,0 +1,32 @@
+TAP version 13
+# Subtest: nonzero actions toast stderr and rejected execs toast their error
+not ok 1 - nonzero actions toast stderr and rejected execs toast their error
+  ---
+  duration_ms: 1.610583
+  type: 'test'
+  location: '/private/tmp/ndhc-b/mutation/test/mod.test.js:43:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    0 !== 1
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 1
+  actual: 0
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///private/tmp/ndhc-b/mutation/test/mod.test.js:46:10)
+    async Test.run (node:internal/test_runner/test:1054:7)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 40.82025

@@ -18,6 +18,7 @@ use toml_edit::{DocumentMut, Item};
 mod claude_permissions;
 pub(crate) mod codex_sandbox;
 mod command;
+pub(crate) mod transaction;
 pub(crate) use claude_permissions::remove_claude_permissions;
 pub(crate) use command::install_shell_command;
 
@@ -58,10 +59,11 @@ impl HookScript {
         runtime: AgentRuntime,
         executable: &Path,
         state: &Path,
+        hosts: crate::installed_runtime::packages::Hosts,
     ) -> Result<String, String> {
         match self {
             Self::Prompt => hook_script(runtime, executable, state),
-            Self::Session => session_start_script(runtime, executable, state),
+            Self::Session => session_start_script(runtime, executable, state, hosts.hc),
             Self::Subagent => subagent_script(runtime, executable, state),
             Self::Stop => stop_script(executable, state),
         }
@@ -312,11 +314,14 @@ pub(crate) fn user_hook_activation_guidance(
 }
 
 pub(crate) fn native_session_setup(runtime: AgentRuntime, kind: crate::mux::MuxKind) -> Value {
-    if kind == crate::mux::MuxKind::Rex {
-        return json!({
-            "status": "session_identity_missing",
-            "explanation": "Namedrop has no session identity for this Rex pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks."
-        });
+    match kind {
+        MuxKind::Herdr => {}
+        MuxKind::Rex | MuxKind::Hc => {
+            return json!({
+                "status": "session_identity_missing",
+                "explanation": kind.text("", "Namedrop has no session identity for this Rex pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks.", "Namedrop has no session identity for this Herdr app pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks.")
+            });
+        }
     }
     let host_runtime = match runtime {
         AgentRuntime::Codex => "codex",
@@ -579,27 +584,25 @@ fn prepare_integration_package(
     }
     let directory = verified_package_directory(root, runtime)?;
     let package = integration_package(runtime);
-    let rex = fs::read_to_string(state_directory.join("runtime/owner"))
-        .is_ok_and(|owner| owner.trim() == "standalone");
+    let kind = crate::installed_runtime::packages::prose_kind(root, state_directory)
+        .unwrap_or(MuxKind::Herdr);
+    let hosts = crate::installed_runtime::packages::hosts(root, state_directory);
     let instructions = installed_instructions(
         package.instructions,
         runtime,
         executable,
         state_directory,
-        rex,
+        kind,
+        hosts,
     )?;
-    let descriptor = if rex {
-        crate::integration::rex_catalog_prose(package.tool_descriptor)
-    } else {
-        package.tool_descriptor.to_owned()
-    };
+    let descriptor = crate::integration::catalog_prose_for(kind, package.tool_descriptor);
     let hooks = hooks_manifest(&directory)?;
     let scripts = HOOK_SCRIPTS
         .into_iter()
         .map(|script| {
             Ok((
                 script.file(),
-                script.render(runtime, executable, state_directory)?,
+                script.render(runtime, executable, state_directory, hosts)?,
                 Some(0o700),
             ))
         })
@@ -871,17 +874,52 @@ fn installed_instructions(
     runtime: AgentRuntime,
     executable: &Path,
     state_directory: &Path,
-    rex: bool,
+    kind: MuxKind,
+    hosts: crate::installed_runtime::packages::Hosts,
 ) -> Result<String, String> {
-    let instructions = if rex {
-        instructions
-            .replace("agents or terminals in Herdr", "agents or terminals in Rex")
+    let herdr_owned = match kind {
+        MuxKind::Herdr => true,
+        MuxKind::Rex | MuxKind::Hc => false,
+    };
+    let instructions = if herdr_owned && hosts.hc {
+        let description = if hosts.rex {
+            "agents or terminals in Herdr, Rex or the Herdr app"
+        } else {
+            "agents or terminals in Herdr or the Herdr app"
+        };
+        format!("{}{}", instructions, crate::integration::hc_skill_notes())
+            .replace("agents or terminals in Herdr", description)
+    } else if hosts.rex && hosts.hc {
+        let description = "agents or terminals in Rex or the Herdr app";
+        format!("{}{}", instructions, crate::integration::hc_skill_notes())
+            .replace("agents or terminals in Herdr", description)
+    } else {
+        match kind {
+            MuxKind::Herdr | MuxKind::Rex => {
+                if hosts.hc {
+                    format!("{}{}", instructions, crate::integration::hc_skill_notes())
+                } else {
+                    instructions.to_owned()
+                }
+            }
+            MuxKind::Hc => format!("{}{}", instructions, crate::integration::hc_skill_notes()),
+        }
+    };
+    let instructions = match kind {
+        MuxKind::Herdr => instructions.to_owned(),
+        MuxKind::Rex | MuxKind::Hc => instructions
+            .replace(
+                "agents or terminals in Herdr",
+                kind.text(
+                    "agents or terminals in Herdr",
+                    "agents or terminals in Rex",
+                    "agents or panes in the Herdr app",
+                ),
+            )
             .replace(
                 "Registration uses that prefix with Herdr flags.",
                 "Registration uses that prefix with the location flags shown in the request.",
-            )
-    } else {
-        instructions.to_owned()
+            ),
     };
     let (frontmatter, body) = instructions.split_once("\n---\n").ok_or_else(|| {
         format!(
@@ -906,15 +944,28 @@ fn installed_instructions(
             "Use this exact installed command prefix whenever these instructions name `namedrop`: `{command_prefix}`."
         ),
     );
-    let invocation = if rex {
-        "Use the installed executable directly with `--plugin-state` and `NAMEDROP_STATE_DIR` before the bound operation. Append `--endpoint`, `--space`, and `--pane` with the exact `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID` values the delivery's lines or `control.tool.environment` show."
-    } else {
-        "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."
+    let invocation = match kind {
+        MuxKind::Rex | MuxKind::Hc => {
+            "Use the installed executable directly with `--plugin-state` and `NAMEDROP_STATE_DIR` before the bound operation. Append `--endpoint`, `--space`, and `--pane` with the exact `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID` values the delivery's lines or `control.tool.environment` show."
+        }
+        MuxKind::Herdr => {
+            "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."
+        }
     };
     let body = format!(
         "{body}\n## Invocation\n\n{invocation} Keep operation tokens and flags as shown; single-quote literal values. For long JSON, write and verify a file in a separate tool call, then use `--input-json-file <absolute-path>` instead of `--input-json`; retain all bound fields. Use no environment prefix, shell substitution, pipes or wrappers. An OS sandbox access error is not an approval decision: request normal host approval for this exact invocation. If approval policy rejects it, report the blocker and keep the reply pending; do not broaden permissions or relay around the denial.\n"
     );
-    let transport = if rex { "Rex" } else { "Herdr" };
+    let transport = if herdr_owned && hosts.hc {
+        if hosts.rex {
+            "Herdr, Rex or the Herdr app"
+        } else {
+            "Herdr or the Herdr app"
+        }
+    } else if hosts.rex && hosts.hc {
+        "Rex or the Herdr app"
+    } else {
+        kind.text("Herdr", "Rex", "the Herdr app")
+    };
     if runtime != AgentRuntime::ClaudeCode {
         return Ok(format!(
             "{frontmatter}\n---\n{body}\nCodex: Activation adds only Namedrop's deferred-commands directory to the writable roots; its runtime and database remain outside that grant. Use normal sandbox execution for send, reply, ack, complete, and the current-workspace address list. If the sandbox blocks {transport}, Namedrop queues these commands for its outside worker. A pending result has unknown commit status. Retry the exact command to recover its result. Start a new Codex session after activation to load the grant.\n"
@@ -1484,6 +1535,7 @@ fn session_start_script(
     runtime: AgentRuntime,
     executable: &Path,
     state_directory: &Path,
+    hc: bool,
 ) -> Result<String, String> {
     let executable = executable.to_str().ok_or_else(|| {
         format!(
@@ -1511,7 +1563,20 @@ fn session_start_script(
             .concat(),
         AgentRuntime::ClaudeCode => String::new(),
     };
-    let update_notice = forward_update_notice(runtime);
+    let app_server_notice = if hc && runtime == AgentRuntime::Codex {
+        format!(
+            "{}if [ \"$output\" = {} ]; then\n  printf '%s' \"$output\"\n  exit 0\nfi\n",
+            app_server_notice,
+            shell_single_quote(&crate::hook::codex_app_server_hook_output(MuxKind::Hc).to_string())
+        )
+    } else {
+        app_server_notice
+    };
+    let update_notice = if hc {
+        forward_update_notice_for(runtime, &[MuxKind::Herdr, MuxKind::Rex, MuxKind::Hc])
+    } else {
+        forward_update_notice(runtime)
+    };
     Ok(format!(
         "#!/bin/sh\noutput=$({}={} {} hook session-start --state-directory {} 2>/dev/null) || exit 0\n{app_server_notice}{}{update_notice}exit 0\n",
         crate::mux::home::HOOK_RUNTIME,
@@ -1523,6 +1588,10 @@ fn session_start_script(
 }
 
 fn forward_update_notice(runtime: AgentRuntime) -> String {
+    forward_update_notice_for(runtime, &[MuxKind::Herdr, MuxKind::Rex])
+}
+
+fn forward_update_notice_for(runtime: AgentRuntime, kinds: &[MuxKind]) -> String {
     let (policy_start, policy_end) =
         crate::hook::context_bounds("SessionStart", crate::persona::POLICY_MARKER);
     let policy_end = policy_end
@@ -1558,7 +1627,7 @@ fn forward_update_notice(runtime: AgentRuntime) -> String {
             ),
         ];
         if runtime == AgentRuntime::Codex {
-            for kind in [MuxKind::Herdr, MuxKind::Rex] {
+            for &kind in kinds {
                 let notice = crate::hook::codex_app_server_hook_output(kind).to_string();
                 let start = notice
                     .strip_suffix("\"}")
@@ -1807,6 +1876,182 @@ mod permission_tests {
     use super::*;
     use crate::StateNamespace;
 
+    #[test]
+    fn installed_packages_use_recorded_hosts_independently_of_owner() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let state = root.join("state");
+        let home = root.join("home");
+        fs::create_dir_all(state.join("runtime/host")).unwrap();
+        fs::create_dir_all(home.join(".config/namedrop")).unwrap();
+        for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+            let mut legacy = None;
+            let mut herdr = None;
+            for (owner, rex, hc, expected) in [
+                ("herdr", false, false, "agents or terminals in Herdr;"),
+                ("herdr", true, false, "agents or terminals in Herdr;"),
+                (
+                    "herdr",
+                    false,
+                    true,
+                    "agents or terminals in Herdr or the Herdr app;",
+                ),
+                (
+                    "herdr",
+                    true,
+                    true,
+                    "agents or terminals in Herdr, Rex or the Herdr app;",
+                ),
+                ("standalone", false, false, "agents or terminals in Rex;"),
+                ("standalone", true, false, "agents or terminals in Rex;"),
+                (
+                    "standalone",
+                    false,
+                    true,
+                    "agents or panes in the Herdr app;",
+                ),
+                (
+                    "standalone",
+                    true,
+                    true,
+                    "agents or terminals in Rex or the Herdr app;",
+                ),
+                ("corrupt", false, false, "agents or terminals in Herdr;"),
+                ("rex", false, false, "agents or terminals in Herdr;"),
+                ("hc", false, false, "agents or terminals in Herdr;"),
+            ] {
+                fs::write(state.join("runtime/owner"), owner).unwrap();
+                for (file, installed) in [("rex.json", rex), ("hc.json", hc)] {
+                    let path = home.join(".config/namedrop").join(file);
+                    if installed {
+                        fs::write(path, json!({"state":state}).to_string()).unwrap();
+                    } else if path.exists() {
+                        fs::remove_file(path).unwrap();
+                    }
+                }
+                let package = prepare_integration_package(
+                    &home,
+                    runtime,
+                    Path::new("/test/namedrop"),
+                    &state,
+                    AgentConfigDirectories::default(),
+                )
+                .unwrap();
+                let instructions = &package
+                    .files
+                    .iter()
+                    .find(|(name, _, _)| *name == INSTRUCTIONS_FILE)
+                    .unwrap()
+                    .1;
+                assert!(
+                    instructions.contains(expected),
+                    "{owner}/{rex}/{hc}: expected {expected:?}; got {:?}",
+                    instructions.lines().find(|line| line.contains("agents or"))
+                );
+                if owner == "herdr" && hc && runtime == AgentRuntime::Codex {
+                    let transport = if rex {
+                        "Herdr, Rex or the Herdr app"
+                    } else {
+                        "Herdr or the Herdr app"
+                    };
+                    assert!(instructions.contains(&format!("If the sandbox blocks {transport},")));
+                }
+                assert_eq!(
+                    instructions.contains(crate::integration::hc_skill_notes().trim()),
+                    hc,
+                    "{owner}/{rex}/{hc} app instructions"
+                );
+                let session_start = &package
+                    .files
+                    .iter()
+                    .find(|(name, _, _)| *name == SESSION_START_SCRIPT_FILE)
+                    .unwrap()
+                    .1;
+                assert_eq!(
+                    session_start.contains("Herdr app pane"),
+                    hc && runtime == AgentRuntime::Codex,
+                    "{owner}/{rex}/{hc} app-server notice"
+                );
+                match (owner, rex, hc) {
+                    ("standalone", false, false) => legacy = Some(package.files),
+                    ("standalone", true, false) => {
+                        assert_eq!(legacy.as_ref().unwrap(), &package.files)
+                    }
+                    ("standalone", false, true) => assert!(!instructions.contains("Rex")),
+                    ("standalone", true, true) => {
+                        assert!(instructions.contains(crate::integration::hc_skill_notes().trim()))
+                    }
+                    ("herdr", false, false) => herdr = Some(package.files),
+                    ("herdr", _, true) => {}
+                    _ => assert_eq!(herdr.as_ref().unwrap(), &package.files),
+                }
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hc_session_wrapper_forwards_app_notice_and_update() {
+        let root = std::env::temp_dir().join(format!("nd-hc-hook-{}", std::process::id()));
+        fs::create_dir_all(root.join("runtime")).unwrap();
+        fs::write(root.join("runtime/owner"), "standalone\n").unwrap();
+        let executable = root.join("fake-hook");
+        crate::executable::write_executable(
+            &executable,
+            "#!/bin/sh\nprintf '%s' \"$HC_TEST_OUTPUT\"\n",
+        );
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let wrapper = root.join("session-start");
+        fs::write(
+            &wrapper,
+            session_start_script(AgentRuntime::Codex, &executable, &root, true).unwrap(),
+        )
+        .unwrap();
+        let mut notice = crate::hook::codex_app_server_hook_output(MuxKind::Hc);
+        for updated in [false, true] {
+            if updated {
+                notice["systemMessage"] = serde_json::json!(format!(
+                    "{}\nNamedrop 2.0.0 is available (you have 1.13.0). Update: download Namedrop 2.0.0 and run sh scripts/install.sh",
+                    notice["systemMessage"].as_str().unwrap()
+                ));
+            }
+            let output = std::process::Command::new("/bin/sh")
+                .arg(&wrapper)
+                .env("HC_TEST_OUTPUT", notice.to_string())
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, notice.to_string().as_bytes());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn codex_hook_bytes_match_1_13_for_herdr_and_rex() {
+        let files: Vec<_> = HOOK_SCRIPTS
+            .into_iter()
+            .map(|script| {
+                (
+                    script.file(),
+                    script
+                        .render(
+                            AgentRuntime::Codex,
+                            Path::new("/test/namedrop"),
+                            Path::new("/test/state"),
+                            Default::default(),
+                        )
+                        .unwrap(),
+                )
+            })
+            .collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(name, content)| (*name, content.as_str()))
+            .collect();
+        assert_eq!(package_revision(&files), "1.0.0+codex.0d5fac4beb1c7595");
+    }
+
     /// The app-server notice names the multiplexer of the hook's home, and
     /// the Codex SessionStart wrapper forwards each wording exactly, alone
     /// or followed by an update notice, and nothing that differs from it.
@@ -1834,7 +2079,12 @@ mod permission_tests {
         fs::write(
             &wrapper,
             HookScript::Session
-                .render(AgentRuntime::Codex, &executable, Path::new("/s"))
+                .render(
+                    AgentRuntime::Codex,
+                    &executable,
+                    Path::new("/s"),
+                    Default::default(),
+                )
                 .unwrap(),
         )
         .unwrap();
@@ -1890,7 +2140,12 @@ mod permission_tests {
     fn the_context_wrappers_name_their_runtime_and_start_no_wake() {
         for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
             let wrapper = HookScript::Prompt
-                .render(runtime, Path::new("/x/namedrop"), Path::new("/s"))
+                .render(
+                    runtime,
+                    Path::new("/x/namedrop"),
+                    Path::new("/s"),
+                    Default::default(),
+                )
                 .unwrap();
             let prompt = format!(
                 concat!(
@@ -1906,7 +2161,12 @@ mod permission_tests {
             assert!(wrapper.starts_with(&prompt), "{wrapper}");
             assert!(!wrapper.contains("mailbox-wake"), "{wrapper}");
             let session = HookScript::Session
-                .render(runtime, Path::new("/x/namedrop"), Path::new("/s"))
+                .render(
+                    runtime,
+                    Path::new("/x/namedrop"),
+                    Path::new("/s"),
+                    Default::default(),
+                )
                 .unwrap();
             let start = format!(
                 "#!/bin/sh\noutput=$(NAMEDROP_HOOK_RUNTIME={} '/x/namedrop' hook session-start --state-directory '/s' 2>/dev/null) || exit 0\n",

@@ -212,8 +212,12 @@ where
     C: Clock,
     I: IdGenerator,
 {
-    if runtime.mux.endpoint().kind != crate::mux::MuxKind::Rex {
-        return Err("Activation from the naming screen requires Rex".into());
+    match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Herdr => {
+            return Err("Activation from the naming screen requires Rex".into());
+        }
+        crate::mux::MuxKind::Rex => {}
+        crate::mux::MuxKind::Hc => {}
     }
     execute_with_tour(
         "activate",
@@ -282,6 +286,7 @@ where
                     .text(
                         "name must run from the Herdr pane being named",
                         "name must run from the Rex pane being named",
+                        "name must run from the Herdr app pane being named",
                     )
                     .to_owned()
             })?;
@@ -514,18 +519,30 @@ where
                 );
                 return Err(format!(
                     "activation requires confirmation: {}={}, state_directory={}, shared_agent_integration_packages={{{}}} created or refreshed on activation and shared by every {} on this machine, agent_integration_hook_activation={}, safe_defaults={{settled_delay_ms:500, ordinary_panes_auto_registered:false, routing_scope:space}}",
-                    runtime.mux.endpoint().kind.text("Space", "Rex session"),
+                    runtime
+                        .mux
+                        .endpoint()
+                        .kind
+                        .text("Space", "Rex session", "Herdr app space"),
                     discovered.workspace_id,
                     runtime.state_directory.display(),
                     crate::disclosed_user_package_targets(
                         runtime.home_directory,
                         runtime.agent_config
                     ),
-                    runtime.mux.endpoint().kind.text("space", "Rex session"),
+                    runtime
+                        .mux
+                        .endpoint()
+                        .kind
+                        .text("space", "Rex session", "Herdr app space"),
                     hook_activation
                 ));
             }
-            let handoff = if runtime.mux.endpoint().kind == crate::mux::MuxKind::Herdr {
+            let handoff = if match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Herdr => true,
+                crate::mux::MuxKind::Rex => false,
+                crate::mux::MuxKind::Hc => false,
+            } {
                 crate::rex_ui::handoff(
                     runtime.home_directory,
                     runtime.state_directory,
@@ -602,8 +619,10 @@ where
                 "drain": reconciliation.drain,
                 "tour": tour
             });
-            if runtime.mux.endpoint().kind == crate::mux::MuxKind::Rex {
-                report["host"] = json!("rex");
+            match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Herdr => {}
+                crate::mux::MuxKind::Rex => report["host"] = json!("rex"),
+                crate::mux::MuxKind::Hc => report["host"] = json!("hc"),
             }
             if !handoff.is_empty() {
                 report["handoff"] = json!(handoff);
@@ -700,6 +719,7 @@ where
                         .text(
                             "pane_id is required outside a Herdr pane action",
                             "pane_id is required outside a Rex pane action",
+                            "pane_id is required outside a Herdr app pane action",
                         )
                         .to_owned()
                 })?;
@@ -2338,7 +2358,11 @@ fn closed_rex_blocks(
     panes: &[DiscoveredPane],
     mux: &(impl MuxRead + ?Sized),
 ) -> Result<Vec<String>, StoreError> {
-    if crate::mux::Endpoint::parse(&namespace.session_socket_id).kind != crate::mux::MuxKind::Rex {
+    if match crate::mux::Endpoint::parse(&namespace.session_socket_id).kind {
+        crate::mux::MuxKind::Herdr => true,
+        crate::mux::MuxKind::Rex => false,
+        crate::mux::MuxKind::Hc => true,
+    } {
         return Ok(Vec::new());
     }
     let bindings = store.transaction(|transaction| transaction.active_pane_bindings(namespace))?;
@@ -2367,8 +2391,11 @@ pub fn reconcile_discovered_panes(
     ids: &impl IdGenerator,
     attribution: &MutationAttribution,
 ) -> Result<(), StoreError> {
-    let rex =
-        crate::mux::Endpoint::parse(&namespace.session_socket_id).kind == crate::mux::MuxKind::Rex;
+    let rex = match crate::mux::Endpoint::parse(&namespace.session_socket_id).kind {
+        crate::mux::MuxKind::Herdr => false,
+        crate::mux::MuxKind::Rex => true,
+        crate::mux::MuxKind::Hc => false,
+    };
     for binding in transaction.active_pane_bindings(namespace)? {
         let mut matches = panes.iter().filter(|pane| pane.pane_id == binding.pane_id);
         let first = matches.next();

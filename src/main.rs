@@ -61,7 +61,7 @@ fn main() -> ExitCode {
     // install.sh asks it of a Herdr runtime before adopting it. A new
     // capability adds a key here. Releases before 1.12.0 exit 64 on the flag.
     if env::args_os().skip(1).eq(["--capabilities"]) {
-        println!(r#"{{"rex_ui":1}}"#);
+        println!(r#"{{"rex_ui":1,"hc_ui":1}}"#);
         return ExitCode::SUCCESS;
     }
     // install.sh asks this before its confirmation. Like the contract query,
@@ -250,10 +250,48 @@ fn main() -> ExitCode {
             );
         }
     };
+    if let Some(ensure) = cli.hc_bridge() {
+        let endpoint = cli.runtime.endpoint.as_deref();
+        let endpoint = endpoint.map(namedrop::mux::Endpoint::parse);
+        let state = locator::state_directory(
+            cli.runtime.plugin_state.clone(),
+            namedrop::mux::MuxKind::Hc,
+            |n| inherited.var(n),
+        );
+        return match (state, endpoint) {
+            (Some(state), Some(endpoint))
+                if match endpoint.kind {
+                    namedrop::mux::MuxKind::Hc => true,
+                    namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => false,
+                } =>
+            {
+                if ensure {
+                    rex_action_result(
+                        namedrop::mux::connect_inherited(
+                            &state,
+                            &endpoint,
+                            Budget::ADAPTER_DEFAULT,
+                            Arc::default(),
+                            inherited,
+                        )
+                        .map_err(|error| error.to_string())
+                        .and_then(|mux| namedrop::hc_bridge::ensure(&state, mux.as_ref()))
+                        .map(|_| serde_json::Value::Null),
+                    )
+                } else {
+                    namedrop::hc_bridge::run(&state, &endpoint)
+                }
+            }
+            _ => {
+                eprintln!("namedrop hc bridge needs an hc: --endpoint and a state directory");
+                ExitCode::from(69)
+            }
+        };
+    }
     let selected_state = cli.explicit_state().map(Path::to_path_buf).or_else(|| {
         let rex =
             || locator::state_directory(None, namedrop::mux::MuxKind::Rex, |n| inherited.var(n));
-        if cli.install_options().is_some() {
+        if cli.install_options().is_some() || cli.hc_install_options().is_some() {
             // `install` acts on the state it runs from. Without a named one,
             // an installed runtime's is its own: Herdr's launcher must not
             // reach a standalone state through the record.
@@ -272,7 +310,8 @@ fn main() -> ExitCode {
     if let Some(state) = selected_state.as_deref() {
         let refused = match namedrop::retirement(state) {
             Ok(Some(namedrop::Retirement::Removed { .. }))
-                if cli.install_options() == Some((false, true)) =>
+                if cli.install_options() == Some((false, true))
+                    || cli.hc_install_options() == Some(true) =>
             {
                 None
             }
@@ -314,6 +353,11 @@ fn main() -> ExitCode {
             namedrop::rex_bridge::ensure(&state, &endpoint).map(|_| serde_json::Value::Null)
         }));
     }
+    if let Some((name, _)) = cli.hc_action()
+        && let Err(error) = namedrop::ui_action::action(name)
+    {
+        return rex_action_result(Err(error));
+    }
     if let Some(name) = cli.rex_action()
         && let Err(error) = namedrop::rex_ui::action(name)
     {
@@ -347,7 +391,13 @@ fn main() -> ExitCode {
             .as_deref()
             .map(namedrop::mux::Endpoint::parse);
         return match (selected_state.as_deref(), endpoint) {
-            (Some(state), Some(endpoint)) if endpoint.kind == namedrop::mux::MuxKind::Rex => {
+            (Some(state), Some(endpoint))
+                if match endpoint.kind {
+                    namedrop::mux::MuxKind::Herdr => false,
+                    namedrop::mux::MuxKind::Rex => true,
+                    namedrop::mux::MuxKind::Hc => false,
+                } =>
+            {
                 namedrop::rex_bridge::run(state, &endpoint)
             }
             _ => {
@@ -363,7 +413,13 @@ fn main() -> ExitCode {
             .as_deref()
             .map(namedrop::mux::Endpoint::parse);
         return match (selected_state.as_deref(), endpoint) {
-            (Some(state), Some(endpoint)) if endpoint.kind == namedrop::mux::MuxKind::Rex => {
+            (Some(state), Some(endpoint))
+                if match endpoint.kind {
+                    namedrop::mux::MuxKind::Herdr => false,
+                    namedrop::mux::MuxKind::Rex => true,
+                    namedrop::mux::MuxKind::Hc => false,
+                } =>
+            {
                 namedrop::relay_worker(state, &endpoint, label);
                 ExitCode::SUCCESS
             }
@@ -380,24 +436,56 @@ fn main() -> ExitCode {
         }
         return run_agent_status_worker(inherited);
     }
-    if cli.install_options() == Some((false, true)) {
+    let hc_remove = cli.hc_install_options() == Some(true);
+    if cli.install_options() == Some((false, true)) || hc_remove {
         let result = (|| {
             let state = selected_state.as_deref().ok_or_else(state_required)?;
-            namedrop::rex_ui::confirm_remove(&cli.input()?)?;
-            let _gate = if namedrop::runtime_standalone(state)? {
-                namedrop::runtime_begin_removal(state)?;
-                None
+            let input = cli.input()?;
+            if hc_remove {
+                if input["confirmed"] != true {
+                    return Err(
+                        "Herdr app removal requires --input-json '{\"confirmed\":true}'".into(),
+                    );
+                }
             } else {
-                namedrop::runtime_removal_guard(state, None)?
-            };
-            namedrop::rex_ui::remove(
+                namedrop::rex_ui::confirm_remove(&input)?;
+            }
+            let directories = namedrop::InheritedDirectories::from_environment();
+            let home = directories
+                .home()
+                .ok_or("Namedrop removal needs an absolute HOME")?;
+            let removal = namedrop::runtime_begin_removal(
                 state,
-                &namedrop::InheritedDirectories::from_environment(),
-                inherited,
-            )
+                home,
+                if hc_remove {
+                    namedrop::RemovedHost::Hc
+                } else {
+                    namedrop::RemovedHost::Rex
+                },
+            )?;
+            let mut report = if hc_remove {
+                namedrop::hc_ui::run_install(state, &directories, inherited, true, input)?
+            } else {
+                namedrop::rex_ui::remove(state, &directories, inherited)?
+            };
+            let retired = if report["removed"] == true {
+                removal.finish()?
+            } else {
+                matches!(
+                    namedrop::retirement(state)?,
+                    Some(namedrop::Retirement::Removed { .. })
+                )
+            };
+            drop(removal);
+            if retired && !namedrop::runtime_stop_removed_helpers(state)? {
+                report = serde_json::json!({
+                    "removed": false,
+                    "message": "Namedrop was installed again. Removal stopped.",
+                });
+            }
+            Ok(report)
         })();
-        if result.is_err()
-            && let Some(state) = selected_state.as_deref()
+        if let Some(state) = selected_state.as_deref()
             && let Ok(Some(marker @ namedrop::Retirement::HerdrHandoff { .. })) =
                 namedrop::retirement(state)
         {
@@ -405,7 +493,11 @@ fn main() -> ExitCode {
             return ExitCode::from(69);
         }
         return finish(
-            "install.remove",
+            if hc_remove {
+                "hc.install.remove"
+            } else {
+                "install.remove"
+            },
             result,
             cli.result_format(io::stdout().is_terminal()),
         );
@@ -451,6 +543,24 @@ fn main() -> ExitCode {
         drop(command_guard);
         return refuse_before_screen(&cli, inherited, 69);
     }
+    if cli.hc_install_options() == Some(false) {
+        return finish(
+            "hc.install",
+            selected_state
+                .as_deref()
+                .ok_or_else(state_required)
+                .and_then(|state| {
+                    namedrop::hc_ui::run_install(
+                        state,
+                        &namedrop::InheritedDirectories::from_environment(),
+                        inherited,
+                        false,
+                        cli.input()?,
+                    )
+                }),
+            cli.result_format(io::stdout().is_terminal()),
+        );
+    }
     if let Some((print_config, false)) = cli.install_options() {
         return finish(
             "install",
@@ -493,6 +603,9 @@ fn main() -> ExitCode {
     if let Some(name) = cli.rex_action() {
         return rex_action_result(run_rex_action(name, &cli.runtime, inherited));
     }
+    if let Some((name, terminal)) = cli.hc_action() {
+        return rex_action_result(run_hc_action(name, terminal, &cli.runtime, inherited));
+    }
     if cli.is_dashboard_server() {
         let Some(state) = selected_state else {
             eprintln!("dashboard-server: {}", state_required());
@@ -511,7 +624,11 @@ fn main() -> ExitCode {
             .endpoint
             .as_deref()
             .map(namedrop::mux::Endpoint::parse)
-            .filter(|endpoint| endpoint.kind == namedrop::mux::MuxKind::Rex);
+            .filter(|endpoint| match endpoint.kind {
+                namedrop::mux::MuxKind::Herdr => false,
+                namedrop::mux::MuxKind::Rex => true,
+                namedrop::mux::MuxKind::Hc => false,
+            });
         let (Some(state), Some(endpoint)) = (selected_state.as_deref(), endpoint) else {
             eprintln!("namedrop relay accept needs a rex: --endpoint and a state directory");
             return ExitCode::from(64);
@@ -612,10 +729,15 @@ fn main() -> ExitCode {
     if let Some(config) = cli.shortcuts_config() {
         match home::resolve(&cli.runtime.flags(), inherited) {
             Err(error) => return finish("ui.install-shortcuts", Err(error)),
-            Ok(home) if home.kind() == namedrop::mux::MuxKind::Rex => return finish("ui.install-shortcuts", Err(
+            Ok(home) if match home.kind() { namedrop::mux::MuxKind::Herdr => false, namedrop::mux::MuxKind::Rex => true, namedrop::mux::MuxKind::Hc => false } => return finish("ui.install-shortcuts", Err(
                 "Rex shortcuts come from namedrop.lua. Run sh scripts/install.sh, then use Namedrop Doctor to see the keys in effect.".into(),
             )),
-            Ok(_) => {}
+            Ok(home) => match home.kind() {
+                namedrop::mux::MuxKind::Hc => return finish("ui.install-shortcuts", Err(
+                    "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'.".into(),
+                )),
+                namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {}
+            }
         }
         return finish("ui.install-shortcuts", naming_ui::install_shortcuts(config));
     }
@@ -700,15 +822,33 @@ fn main() -> ExitCode {
             );
         }
         let report = match with_runtime_options(&cli.runtime, inherited, |runtime| {
-            Ok(diagnose_collaboration(runtime))
+            let mut report = diagnose_collaboration(runtime);
+            let checks = namedrop::diagnose_hc_installation(
+                runtime.home_directory,
+                runtime.state_directory,
+                runtime.mux.endpoint(),
+                inherited,
+            );
+            if report.status == namedrop::HealthStatus::Healthy
+                && checks
+                    .iter()
+                    .any(|check| check.severity != namedrop::HealthSeverity::Info)
+            {
+                report.status = namedrop::HealthStatus::NeedsAttention;
+            }
+            report.issues.extend(checks);
+            Ok(report)
         }) {
             Ok(report) => report,
-            Err(error) => {
-                return write_result(
-                    &CommandResult::rejected(operation, "operation_failed", error),
-                    2,
-                );
-            }
+            Err(error) => match unavailable_hc_doctor(&cli.runtime, inherited, &error) {
+                Some(report) => report,
+                None => {
+                    return write_result(
+                        &CommandResult::rejected(operation, "operation_failed", error),
+                        2,
+                    );
+                }
+            },
         };
         let exit_code = match report.status {
             namedrop::HealthStatus::Healthy => 0,
@@ -730,6 +870,32 @@ fn main() -> ExitCode {
         }
         Ran::Finished(result) => finish(operation, result),
     }
+}
+
+fn unavailable_hc_doctor(
+    options: &RuntimeOptions,
+    inherited: &dyn Inherited,
+    error: &str,
+) -> Option<namedrop::HealthReport> {
+    let place = match home::resolve(&options.flags(), inherited).ok()? {
+        Home::Hc(place) => place,
+        Home::Herdr | Home::Rex(_) | Home::RexDeferred(_) => return None,
+    };
+    let state =
+        locator::state_directory(options.plugin_state.clone(), place.endpoint.kind, |name| {
+            inherited.var(name)
+        })?;
+    if namedrop::retirement(&state).ok()?.is_some() {
+        return None;
+    }
+    let home = inherited.var("HOME").map(PathBuf::from);
+    Some(namedrop::diagnose_unavailable_hc(
+        home.as_deref(),
+        &state,
+        &place.endpoint,
+        inherited,
+        error,
+    ))
 }
 
 /// An input the CLI refuses before running anything, or the operation's own
@@ -763,8 +929,11 @@ fn run_bound_operation(
     // itself, against the host list.
     if is_message_operation(operation)
         && !(namedrop::names_remote_host(operation, &input)
-            && home::resolve(&options.flags(), inherited)
-                .is_ok_and(|home| home.kind() == namedrop::mux::MuxKind::Rex))
+            && home::resolve(&options.flags(), inherited).is_ok_and(|home| match home.kind() {
+                namedrop::mux::MuxKind::Herdr => false,
+                namedrop::mux::MuxKind::Rex => true,
+                namedrop::mux::MuxKind::Hc => false,
+            }))
         && let Err(error) = validate_message_input(operation, input.clone())
     {
         return Ran::Refused(error);
@@ -1183,12 +1352,52 @@ fn run_rex_action(
         .endpoint
         .as_deref()
         .map(namedrop::mux::Endpoint::parse)
-        .is_none_or(|e| e.kind != namedrop::mux::MuxKind::Rex)
+        .is_none_or(|e| match e.kind {
+            namedrop::mux::MuxKind::Herdr => true,
+            namedrop::mux::MuxKind::Rex => false,
+            namedrop::mux::MuxKind::Hc => true,
+        })
     {
         return Err("Namedrop Rex actions need a rex: --endpoint".into());
     }
     let action = namedrop::rex_ui::action(name)?;
     with_runtime_options(options, inherited, |runtime| rex_action_in(runtime, action))
+}
+
+fn run_hc_action(
+    name: &str,
+    terminal: Option<&str>,
+    options: &RuntimeOptions,
+    inherited: &dyn Inherited,
+) -> Result<serde_json::Value, String> {
+    let action = namedrop::ui_action::action(name)?;
+    let mut options = options.clone();
+    let mut target_endpoint = None;
+    if let Some(terminal) = terminal {
+        let place = home::hc_action_place(&options.flags(), inherited, terminal)?;
+        target_endpoint = Some(place.endpoint.clone());
+        options.endpoint = options.endpoint.or(Some(place.endpoint.key));
+        options.space = place.space.map(|space| space.as_str().to_owned());
+        options.pane = place.pane.map(|pane| pane.as_str().to_owned());
+    }
+    match home::resolve(&options.flags(), inherited)?.kind() {
+        namedrop::mux::MuxKind::Hc => {}
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {
+            return Err("This action requires an hc: endpoint".into());
+        }
+    }
+    with_runtime_options(&options, inherited, |runtime| {
+        if target_endpoint
+            .as_ref()
+            .is_some_and(|expected| expected != runtime.mux.endpoint())
+        {
+            return Err(namedrop::mux::MuxError::Unavailable(
+                "Herdr app core changed while resolving the action target".into(),
+            )
+            .to_string());
+        }
+        namedrop::ui_action::run(runtime, action, naming_ui::launch_in_runtime, rex_activate)
+    })
 }
 
 /// A palette action, run as its command runs, with the helpers that command
@@ -1197,30 +1406,14 @@ fn rex_action_in(
     runtime: &Runtime<'_>,
     action: namedrop::rex_ui::Action,
 ) -> Result<serde_json::Value, String> {
-    use namedrop::rex_ui::Action;
-    let empty = serde_json::json!({});
-    match action {
-        Action::Popup(mode) => naming_ui::launch_in_runtime(runtime, mode),
-        Action::Activate => {
-            let report = rex_activate(runtime);
-            let _ = namedrop::deferred_commands::ensure_worker(
-                runtime.state_directory,
-                runtime.session_socket_id,
-            );
-            report
-        }
-        Action::Channels => namedrop::dashboard::open(runtime, true, None, None, None),
-        Action::Pause => execute_control_operation("worktree.pause", empty, runtime),
-        Action::Resume => execute_control_operation("worktree.resume", empty, runtime),
-        Action::Deactivate => execute_lifecycle_operation("deactivate", empty, runtime),
-    }
+    namedrop::ui_action::run(runtime, action, naming_ui::launch_in_runtime, rex_activate)
 }
 
 /// A Rex layer keeps a quick failure open with no way to close it, so a
 /// screen refused before it starts waits for one key, as its own refusals do.
 fn refuse_before_screen(cli: &Cli, inherited: &dyn Inherited, code: u8) -> ExitCode {
     if matches!(cli.naming_ui(), Some((false, _)))
-        && popup_input::is_rex(&cli.runtime, inherited)
+        && popup_input::keeps_failed_screen_open(&cli.runtime, inherited)
         && popup_input::wait_for_key().is_ok()
     {
         return ExitCode::SUCCESS;
@@ -1489,7 +1682,7 @@ fn with_runtime_options<T>(
                 .expect("a Herdr home has a location");
             return with_herdr_runtime(options, &location, &state_directory, action);
         }
-        Home::Rex(place) => place,
+        Home::Rex(place) | Home::Hc(place) => place,
         Home::RexDeferred(_) => {
             return Err("a deferred Rex place runs no command of its own".to_owned());
         }
@@ -1497,18 +1690,37 @@ fn with_runtime_options<T>(
     if let Some(marker) = namedrop::retirement(&state_directory)? {
         return Err(marker.message());
     }
-    let _ = namedrop::rex_bridge::ensure(&state_directory, &place.endpoint);
+    match place.endpoint.kind {
+        namedrop::mux::MuxKind::Rex => {
+            let _ = namedrop::rex_bridge::ensure(&state_directory, &place.endpoint);
+        }
+        namedrop::mux::MuxKind::Hc => {}
+        namedrop::mux::MuxKind::Herdr => {}
+    }
     let directories = namedrop::InheritedDirectories::from_environment();
     let cwd = env::current_dir().map_err(|error| error.to_string())?;
-    let mux = namedrop::mux::connect(
+    let mux = namedrop::mux::connect_inherited(
         &state_directory,
         &place.endpoint,
         Budget::ADAPTER_DEFAULT,
         Arc::default(),
+        inherited,
     )
     .map_err(|error| error.to_string())?;
+    match place.endpoint.kind {
+        namedrop::mux::MuxKind::Hc => {
+            if state_directory.join("runtime/namedrop").is_file() {
+                let _ = namedrop::hc_bridge::ensure(&state_directory, mux.as_ref());
+            }
+        }
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => {}
+    }
     let clock = SystemClock;
     let ids = ProcessIds::default();
+    let session_endpoint = match place.endpoint.kind {
+        namedrop::mux::MuxKind::Hc => &mux.endpoint().key,
+        namedrop::mux::MuxKind::Herdr | namedrop::mux::MuxKind::Rex => &place.endpoint.key,
+    };
     action(&LifecycleRuntime {
         state_directory: &state_directory,
         home_directory: directories.home(),
@@ -1516,7 +1728,7 @@ fn with_runtime_options<T>(
         cwd: &cwd,
         workspace_id: place.space.as_ref().map(namedrop::SpaceId::as_str),
         current_pane_id: place.pane.as_ref().map(namedrop::mux::PaneId::as_str),
-        session_socket_id: &place.endpoint.key,
+        session_socket_id: session_endpoint,
         mux: &mux,
         clock: &clock,
         ids: &ids,
@@ -1742,17 +1954,21 @@ fn run_mailbox_wake_hook(
 ) -> ExitCode {
     let wake = move || -> Result<(), String> {
         let home = home::resolve(&home::Flags::default(), inherited)?;
-        if let Home::Rex(place) = &home {
-            let space = place
-                .space
-                .as_ref()
-                .ok_or("a Rex mailbox wake needs the space its starter gave it")?;
-            return schedule_mailbox_workers(
-                state_directory,
-                &place.endpoint.key,
-                space.as_str(),
-                AfterScheduling::Wait { gate },
-            );
+        match &home {
+            Home::Rex(place) => {
+                let space = place
+                    .space
+                    .as_ref()
+                    .ok_or("a Rex mailbox wake needs the space its starter gave it")?;
+                return schedule_mailbox_workers(
+                    state_directory,
+                    &place.endpoint.key,
+                    space.as_str(),
+                    AfterScheduling::Wait { gate },
+                );
+            }
+            Home::Hc(_) => return Ok(()),
+            Home::Herdr | Home::RexDeferred(_) => {}
         }
         let location = home
             .location(inherited)

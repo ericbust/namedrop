@@ -11,8 +11,83 @@ pub(crate) enum Owner {
     Standalone,
 }
 
-/// A state's `runtime/owner`. A published runtime without one is Herdr's,
-/// and a state with only a store has no owner.
+impl Owner {
+    pub(crate) fn standalone(self) -> bool {
+        self == Self::Standalone
+    }
+}
+
+/// Host membership belongs to the install records, independently of who owns
+/// the runtime. A record for another state does not keep this runtime alive.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Hosts {
+    pub(crate) rex: bool,
+    pub(crate) hc: bool,
+}
+
+impl Hosts {
+    pub(crate) fn is_empty(self) -> bool {
+        !self.rex && !self.hc
+    }
+}
+
+pub(crate) fn hosts(home: &Path, state: &Path) -> Hosts {
+    checked_hosts(home, state).unwrap_or_default()
+}
+
+pub(crate) fn checked_hosts(home: &Path, state: &Path) -> Result<Hosts, String> {
+    let installed = |path: PathBuf| -> Result<bool, String> {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+        };
+        let record: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+        Ok(record["state"]
+            .as_str()
+            .is_some_and(|record| same(Path::new(record), state)))
+    };
+    Ok(Hosts {
+        rex: installed(crate::locator::rex_registration(home))?,
+        hc: installed(home.join(".config/namedrop/hc.json"))?,
+    })
+}
+
+/// Leave the record retryable if refreshing the surviving host fails. The
+/// caller holds the runtime's command gate and the package lease throughout.
+pub(crate) fn remove_host_record(
+    path: &Path,
+    record: &serde_json::Value,
+    refresh: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    fs::remove_file(path).map_err(|error| error.to_string())?;
+    if let Err(error) = refresh() {
+        super::retirement::atomic_json(path, record).map_err(|restore| {
+            format!(
+                "{error}; could not restore {} for retry: {restore}",
+                path.display()
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub(crate) fn prose_kind(home: &Path, state: &Path) -> Result<crate::mux::MuxKind, String> {
+    Ok(match owner(state)? {
+        Some(Owner::Standalone) => {
+            let hosts = hosts(home, state);
+            if hosts.hc && !hosts.rex {
+                crate::mux::MuxKind::Hc
+            } else {
+                crate::mux::MuxKind::Rex
+            }
+        }
+        Some(Owner::Herdr) | None => crate::mux::MuxKind::Herdr,
+    })
+}
+
 pub(crate) fn owner(state: &Path) -> Result<Option<Owner>, String> {
     match fs::read_to_string(state.join("runtime/owner")) {
         Ok(text) => match text.trim() {
@@ -74,6 +149,7 @@ enum Verdict {
     Refuse {
         state: PathBuf,
         owner: Owner,
+        home: PathBuf,
     },
 }
 
@@ -88,7 +164,7 @@ impl PackageLease {
         match &self.verdict {
             Verdict::Write => Ok(true),
             Verdict::Leave => Ok(false),
-            Verdict::Refuse { state, owner } => Err(refusal(state, *owner)),
+            Verdict::Refuse { state, owner, home } => Err(refusal(Some(home), state, *owner)),
         }
     }
 
@@ -117,12 +193,34 @@ impl PackageLease {
     }
 }
 
-fn refusal(state: &Path, owner: Owner) -> String {
+fn refusal(home: Option<&Path>, state: &Path, owner: Owner) -> String {
     match owner {
         Owner::Herdr => format!(
             "ND-INSTALL-002: Namedrop's shared agent packages belong to Herdr's install in {}. Run Activate Namedrop in Herdr to update them.",
             state.display()
         ),
+        Owner::Standalone
+            if home.is_some_and(|home| {
+                let h = hosts(home, state);
+                h.rex && h.hc
+            }) =>
+        {
+            format!(
+                "ND-INSTALL-002: Namedrop's shared agent packages belong to the Rex and Herdr app install in {}. Use that install to update them.",
+                state.display()
+            )
+        }
+        Owner::Standalone
+            if home.is_some_and(|home| {
+                let h = hosts(home, state);
+                h.hc && !h.rex
+            }) =>
+        {
+            format!(
+                "ND-INSTALL-002: Namedrop's shared agent packages belong to the Herdr app install in {}. Use that install to update them.",
+                state.display()
+            )
+        }
         Owner::Standalone => format!(
             "ND-INSTALL-002: Namedrop's shared agent packages belong to the Rex install in {}. Use that install to update them.",
             state.display()
@@ -141,13 +239,31 @@ pub(crate) fn package_guard(
     locked(home, state, &runtime, writer)
 }
 
+/// Installer snapshots must precede publication of the selected state.
+pub(crate) fn install_package_guard(
+    home: Option<&Path>,
+    state: &Path,
+    writer: Writer,
+) -> Result<PackageLease, String> {
+    let Some(runtime) = super::directory()? else {
+        return Ok(PackageLease::development());
+    };
+    locked_with_record(home, state, &runtime, writer, false)
+}
+
+/// Serialize complete installs, including RPC validation, independently of the
+/// package lease that callbacks must be able to acquire.
+pub(crate) fn install_lock(home: &Path) -> Result<fs::File, String> {
+    lock(&home.join(".config/namedrop/install.lock"), "install lock")
+}
+
 /// The refusal a refresh from this runtime would report, read without the
 /// locks, so the status hook can say it without waiting or writing a file.
 pub(crate) fn refusal_notice(home: Option<&Path>, state: &Path) -> Option<String> {
     let runtime = super::directory().ok()??;
     let mine = owner(runtime.parent()?).ok()?.unwrap_or(Owner::Herdr);
     match decide(mine, state, home?, Writer::Refresh).ok()? {
-        Verdict::Refuse { state, owner } => Some(refusal(&state, owner)),
+        Verdict::Refuse { state, owner, home } => Some(refusal(Some(&home), &state, owner)),
         Verdict::Write | Verdict::Leave => None,
     }
 }
@@ -218,6 +334,16 @@ fn locked(
     runtime: &Path,
     writer: Writer,
 ) -> Result<PackageLease, String> {
+    locked_with_record(home, state, runtime, writer, true)
+}
+
+fn locked_with_record(
+    home: Option<&Path>,
+    state: &Path,
+    runtime: &Path,
+    writer: Writer,
+    publish_record: bool,
+) -> Result<PackageLease, String> {
     let mine = owner(
         runtime
             .parent()
@@ -225,7 +351,7 @@ fn locked(
     )?
     .unwrap_or(Owner::Herdr);
     // Herdr's runtime serves any state directory, as it did before the lease.
-    if mine == Owner::Standalone && !same(runtime, &state.join("runtime")) {
+    if mine.standalone() && !same(runtime, &state.join("runtime")) {
         return Err("the installed runtime does not belong to this state directory".into());
     }
     // Without an absolute HOME there is no package slot, so only the
@@ -290,6 +416,7 @@ fn locked(
         verdict,
     };
     if let Some(home) = home
+        && publish_record
         && matches!(lease.verdict, Verdict::Write)
         && !matches!(writer, Writer::Removal | Writer::Handoff)
     {
@@ -309,7 +436,7 @@ fn locked(
 
 /// UI.md's owner rules: a record names another state only when that state's
 /// launcher still runs, a handoff toward this state admits it, and only a
-/// standalone install and a Herdr one exclude each other.
+/// non-Herdr install excludes any other state's runtime.
 fn decide(mine: Owner, state: &Path, home: &Path, writer: Writer) -> Result<Verdict, String> {
     let Some(record) = crate::locator::read_install_record(&crate::locator::install_record(home))
         .filter(|record| {
@@ -336,6 +463,7 @@ fn decide(mine: Owner, state: &Path, home: &Path, writer: Writer) -> Result<Verd
         (_, Some(owner)) => Verdict::Refuse {
             state: record,
             owner,
+            home: home.to_owned(),
         },
     })
 }
@@ -395,6 +523,60 @@ mod tests {
         crate::locator::read_install_record(&crate::locator::install_record(home))
     }
     #[test]
+    fn membership_follows_records_and_unreadable_membership_refuses_removal() {
+        let f = Fixture::new();
+        let home = f.0.join("home");
+        let state = f.owned("state", Some("standalone"));
+        let records = home.join(".config/namedrop");
+        fs::create_dir_all(&records).unwrap();
+        let rex = records.join("rex.json");
+        let hc = records.join("hc.json");
+        fs::write(&rex, serde_json::json!({"state":state}).to_string()).unwrap();
+        fs::write(
+            &hc,
+            serde_json::json!({"state":"/another/state"}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            checked_hosts(&home, &state).unwrap(),
+            Hosts {
+                rex: true,
+                hc: false
+            }
+        );
+        fs::write(&hc, "{").unwrap();
+        assert!(
+            super::super::begin_removal(&state, &home, super::super::RemovedHost::Hc)
+                .unwrap_err()
+                .contains("hc.json")
+        );
+        assert!(!state.join("runtime/retired.json").exists());
+        fs::remove_file(&hc).unwrap();
+        fs::create_dir(&hc).unwrap();
+        assert!(checked_hosts(&home, &state).is_err());
+    }
+
+    #[test]
+    fn a_failed_survivor_refresh_leaves_the_removed_host_retryable() {
+        let f = Fixture::new();
+        let path = f.0.join("hc.json");
+        let record = serde_json::json!({"state":f.0,"module":"/app/mods/namedrop"});
+        fs::write(&path, record.to_string()).unwrap();
+        let error = remove_host_record(&path, &record, || {
+            assert!(!path.exists());
+            Err("package write refused".into())
+        })
+        .unwrap_err();
+        assert_eq!(error, "package write refused");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap(),
+            record
+        );
+        remove_host_record(&path, &record, || Ok(())).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn owners_distinguish_published_legacy_and_unpublished_states() {
         let f = Fixture::new();
         let store = f.0.join("store");
@@ -404,9 +586,57 @@ mod tests {
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
         fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
         assert_eq!(owner(&state).unwrap(), Some(Owner::Standalone));
-        fs::write(state.join("runtime/owner"), "herdr\n").unwrap();
+        for invalid in ["rex", "hc"] {
+            fs::write(state.join("runtime/owner"), invalid).unwrap();
+            assert!(
+                owner(&state)
+                    .unwrap_err()
+                    .contains("invalid Namedrop runtime owner")
+            );
+        }
+        fs::write(state.join("runtime/owner"), "standalone\n").unwrap();
+        for bytes in [b"hc".as_slice(), b"rex", &[0xff]] {
+            fs::write(state.join("runtime/host"), bytes).unwrap();
+            assert_eq!(owner(&state).unwrap(), Some(Owner::Standalone));
+        }
+        fs::remove_file(state.join("runtime/host")).unwrap();
+        fs::create_dir(state.join("runtime/host")).unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Standalone));
+        assert!(super::super::standalone(&state).unwrap());
+        fs::write(state.join("runtime/owner"), "herdr").unwrap();
+        assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
+        fs::remove_file(state.join("runtime/owner")).unwrap();
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
     }
+    #[test]
+    fn hc_owner_preserves_standalone_package_isolation_and_names_the_app() {
+        let f = Fixture::new();
+        let home = f.0.join("home");
+        let app = f.owned("app", Some("standalone"));
+        fs::create_dir_all(home.join(".config/namedrop")).unwrap();
+        fs::write(
+            home.join(".config/namedrop/hc.json"),
+            serde_json::json!({"state":app}).to_string(),
+        )
+        .unwrap();
+        let other = f.owned("other", Some("standalone"));
+
+        let herdr = f.owned("herdr", Some("herdr"));
+        drop(take(&home, &app));
+        assert_eq!(record(&home), Some(app.clone()));
+        let refusal = take(&home, &other).writable().unwrap_err();
+        assert!(refusal.contains("the Herdr app install"));
+        assert!(!refusal.contains("Rex"));
+        assert!(!take_as(&home, &herdr, Writer::Refresh).writable().unwrap());
+        assert!(
+            take(&home, &herdr)
+                .writable()
+                .unwrap_err()
+                .contains("the Herdr app install")
+        );
+        assert_eq!(record(&home), Some(app));
+    }
+
     #[test]
     fn the_first_lease_claims_the_slot_before_a_second_install_can_publish() {
         let f = Fixture::new();
@@ -614,6 +844,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn install_lease_does_not_publish_locator() {
+        let fixture = Fixture::new();
+        let home = fixture.0.join("home");
+        let state = fixture.owned("state", Some("standalone"));
+        let locator = crate::locator::install_record(&home);
+        for original in [None, Some("/previous/state\n")] {
+            if let Some(original) = original {
+                fs::write(&locator, original).unwrap();
+            }
+            let lease = locked_with_record(
+                Some(&home),
+                &state,
+                &state.join("runtime"),
+                Writer::Activation,
+                false,
+            )
+            .unwrap();
+            lease.require_write().unwrap();
+            assert_eq!(fs::read_to_string(&locator).ok().as_deref(), original);
+            drop(lease);
+        }
+    }
+
     #[test]
     fn two_processes_with_different_xdg_roots_serialize_on_the_home_lock() {
         let f = Fixture::new();

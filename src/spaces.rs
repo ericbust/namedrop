@@ -718,7 +718,7 @@ fn local_participant(
     )))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum RouteRefusal {
     UnknownMention {
         alias: String,
@@ -777,6 +777,157 @@ pub(crate) enum RouteRefusal {
         terminals: Vec<(String, WorkspaceLabel)>,
     },
 }
+
+impl PartialEq for RouteRefusal {
+    fn eq(&self, other: &Self) -> bool {
+        match self {
+            Self::UnknownMention { alias: a_alias } => {
+                if let Self::UnknownMention { alias: b_alias } = other {
+                    a_alias == b_alias
+                } else {
+                    false
+                }
+            }
+            Self::NotHere { names: a_names } => {
+                if let Self::NotHere { names: b_names } = other {
+                    a_names == b_names
+                } else {
+                    false
+                }
+            }
+            Self::Ambiguous {
+                settled: a_settled,
+                choices: a_choices,
+            } => {
+                if let Self::Ambiguous {
+                    settled: b_settled,
+                    choices: b_choices,
+                } = other
+                {
+                    a_settled == b_settled && a_choices == b_choices
+                } else {
+                    false
+                }
+            }
+            Self::UnplacedReply {
+                choices: a_choices,
+                retry: a_retry,
+            } => {
+                if let Self::UnplacedReply {
+                    choices: b_choices,
+                    retry: b_retry,
+                } = other
+                {
+                    a_choices == b_choices && a_retry == b_retry
+                } else {
+                    false
+                }
+            }
+            Self::UnknownWorkspace {
+                kind: a_kind,
+                label: a_label,
+                known: a_known,
+            } => {
+                if let Self::UnknownWorkspace {
+                    kind: b_kind,
+                    label: b_label,
+                    known: b_known,
+                } = other
+                {
+                    a_kind.same_kind(*b_kind) && a_label == b_label && a_known == b_known
+                } else {
+                    false
+                }
+            }
+            Self::DuplicateLabel {
+                kind: a_kind,
+                label: a_label,
+                workspaces: a_workspaces,
+            } => {
+                if let Self::DuplicateLabel {
+                    kind: b_kind,
+                    label: b_label,
+                    workspaces: b_workspaces,
+                } = other
+                {
+                    a_kind.same_kind(*b_kind) && a_label == b_label && a_workspaces == b_workspaces
+                } else {
+                    false
+                }
+            }
+            Self::NotActivated { label: a_label } => {
+                if let Self::NotActivated { label: b_label } = other {
+                    a_label == b_label
+                } else {
+                    false
+                }
+            }
+            Self::NotInNamedWorkspaces {
+                alias: a_alias,
+                labels: a_labels,
+            } => {
+                if let Self::NotInNamedWorkspaces {
+                    alias: b_alias,
+                    labels: b_labels,
+                } = other
+                {
+                    a_alias == b_alias && a_labels == b_labels
+                } else {
+                    false
+                }
+            }
+            Self::NothingForWorkspace { label: a_label } => {
+                if let Self::NothingForWorkspace { label: b_label } = other {
+                    a_label == b_label
+                } else {
+                    false
+                }
+            }
+            Self::NoRecipient {
+                scope: a_scope,
+                names: a_names,
+            } => {
+                if let Self::NoRecipient {
+                    scope: b_scope,
+                    names: b_names,
+                } = other
+                {
+                    a_scope == b_scope && a_names == b_names
+                } else {
+                    false
+                }
+            }
+            Self::TerminalNeedsWorkspace {
+                alias: a_alias,
+                label: a_label,
+            } => {
+                if let Self::TerminalNeedsWorkspace {
+                    alias: b_alias,
+                    label: b_label,
+                } = other
+                {
+                    a_alias == b_alias && a_label == b_label
+                } else {
+                    false
+                }
+            }
+            Self::TerminalNotShared {
+                terminals: a_terminals,
+            } => {
+                if let Self::TerminalNotShared {
+                    terminals: b_terminals,
+                } = other
+                {
+                    a_terminals == b_terminals
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+impl Eq for RouteRefusal {}
 
 /// How a reply refused for names it cannot place is retried.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -927,14 +1078,26 @@ impl fmt::Display for RouteRefusal {
                 write!(
                     formatter,
                     "{} {label}",
-                    kind.text("no workspace is labelled", "no Rex session is labelled")
+                    kind.text(
+                        "no workspace is labelled",
+                        "no Rex session is labelled",
+                        "no Herdr app space is labelled"
+                    )
                 )
             }
             Self::UnknownWorkspace { kind, label, known } => write!(
                 formatter,
                 "{} {label}; {} {}",
-                kind.text("no workspace is labelled", "no Rex session is labelled"),
-                kind.text("activated workspaces:", "activated Rex sessions:"),
+                kind.text(
+                    "no workspace is labelled",
+                    "no Rex session is labelled",
+                    "no Herdr app space is labelled"
+                ),
+                kind.text(
+                    "activated workspaces:",
+                    "activated Rex sessions:",
+                    "activated Herdr app spaces:"
+                ),
                 joined(known, ", ")
             ),
             Self::DuplicateLabel {
@@ -947,7 +1110,8 @@ impl fmt::Display for RouteRefusal {
                  {}",
                 kind.text(
                     "matches more than one workspace",
-                    "matches more than one Rex session"
+                    "matches more than one Rex session",
+                    "matches more than one Herdr app space"
                 ),
                 workspaces
                     .iter()
