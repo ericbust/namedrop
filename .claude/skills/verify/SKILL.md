@@ -11,7 +11,8 @@ Namedrop's runtime surface is Herdr panes with real agents in them. Unit tests a
 profile, starts Claude Code and Codex (and Antigravity CLI when you add it), answers their
 first-run screens, sends the CHECKLIST mentions both ways, and checks every result in
 Namedrop's own database and the agents' transcripts. Nothing it does touches the real
-`~/.herdr`, `~/.claude`, `~/.codex` or `~/.gemini`, or the login keychain.
+`~/.herdr`, `~/.claude`, `~/.codex` or `~/.gemini`, and only `--claude-default-login`,
+which an agy profile refuses, links the login keychain.
 
 ## Find the change
 
@@ -68,8 +69,7 @@ lane, whose app writes under its scratch home, did not cause it. Read
 failure a lane fault, and close your own Herdr app before the run starts (the baseline is
 taken at startup) for a clean run. `~/.local/bin` is always protected too, down to the
 directory's own modification time, so nothing may install or update a tool there during the
-run (the 2026-12-10 run failed that way). The lane drives Claude Code and Codex only; it has no
-agy lane yet. The report is
+run (the 2026-12-10 run failed that way). The lane does not drive agy yet. The report is
 `~/.namedrop-testbed/reports/<profile>-<UTC stamp>.txt` (with a `.json` beside it), written
 on a failure too. The default profile is `hc-<checkout name>`, and `hc test` has no
 `--keep`. `hc up` starts a profile that stays up until `hc down --link .` (or
@@ -86,8 +86,10 @@ testbed/testbed check && testbed/testbed list
 ```
 
 `check passed` means the tools, Python and socket path are fine and the kit's self-tests
-pass, the Antigravity ones included. Where `rex` is on `PATH`, `check` also starts scratch Rex
-servers for three of them; `check --offline` skips those and the tool-version calls. `list`
+pass, the Antigravity ones included, which use fake files: `check` never looks for `agy` or
+its saved login. Where `rex` is on `PATH`, `check` also starts scratch Rex servers for three
+self-tests; `check --offline` skips those and the tool checks, so it does not show the tools
+exist. `list`
 shows every profile and whether it is running; a leftover
 `test-*` profile from a failed run or `--keep` is yours to inspect or destroy.
 
@@ -180,8 +182,7 @@ testbed/testbed test --link . --fresh --yes --daily-use
 ```
 
 It uses the same isolated profile, real Claude Code and Codex, report and evidence
-directories as `test`, with Codex always `--no-daemon` (it refuses `--codex plain`). It refuses
-agy. A fresh run takes 20 to 30 minutes, about
+directories as `test`, with Codex always `--no-daemon` (it refuses `--codex plain`). A fresh run takes 20 to 30 minutes, about
 10 of them in session continuity, and has a 40-minute budget after the build. A failed setup step skips the rest. A
 failed check doesn't stop the next one, because a run on a buggy build should report
 everything it finds, and exit 1 means at least one check failed. After a failed check, a
@@ -291,17 +292,19 @@ failed run makes its next run fail on `@codex`'s binding. The three Python drive
 with a caveat) and `FAIL` lines and a `Report:` path, and exits 0 or 1. `testbed/README.md`,
 "The Rex lane", has their options.
 
-On 2026-12-11, with Codex 0.175.0 and agy 1.5.29, the Rex lane failed before its checks.
-Codex keeps text that arrives with an immediate Enter in its composer, unsent. `rex up`
-(`testbed/lib/rex_live.py`), the cross-session driver's own warm-up and `rex-orders-live.py`'s
-`codex_turn` send that way; only the orders driver's warm-up presses Enter again. With a one-second
-pause before Enter in `rex up` and in the cross-session driver, step6 passed 17 checks and
-cross-session 53. agy
-1.5.29 also shows "You are currently not signed in" with a "Signing in..." spinner for a moment
-before its file login loads, and `rex up --agents claude,codex,agy` stops on it as a rejected
-login; the Herdr checklist with agy passed the same day. Until `testbed/` handles both, a Rex
-lane failure that names Codex's SessionStart hook, Codex finishing its turn, or agy's login is
-this, not the change under test.
+On 2026-12-11, with Codex 0.175.0 and agy 1.5.29, `rex up` and its drivers failed before their
+checks; `--inside-rex` was not affected. Codex keeps text that arrives with an immediate Enter
+in its composer, unsent. `rex up` (`testbed/lib/rex_live.py`), the cross-session driver's own
+warm-up and `rex-orders-live.py`'s `codex_turn` send that way; only the orders driver's
+`codex_ready`, which the `two-lanes` scenario uses, presses Enter again after a timeout. With a
+one-second pause before Enter added by hand to `rex up` and the cross-session driver (not in
+the checkout), step6 passed 17 checks and cross-session 53. agy 1.5.29 also shows "You are
+currently not signed in" with a "Signing in..." spinner for a moment before its file login
+loads, and `rex up --agents claude,codex,agy` stops on it as a rejected login. The Herdr
+checklist reads the same screen as fatal but did not meet it in four runs that day; an `agy
+ready + first prompt` failure naming the login can be this flash too. Until `testbed/` handles
+both, a `rex up` or driver failure that names Codex's SessionStart hook, Codex finishing its
+turn, or agy's login is this, not the change under test.
 
 ## Read the result
 
@@ -364,16 +367,18 @@ The harness covers the happy path. Probe around the change at the same surface:
   alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
   and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
   rewords the answer fails the body check although the routing is right; on 2026-12-11 Codex
-  reworded three of its four. An agent that answers with its reply command instead of its
-  final message leaves no claim, and the check says `answered with its reply command, not its
-  final message`. `HELPER CASE` arguments run one case: HELPER is `claude` or `codex` and CASE
+  reworded three of its four. The check adds `the agent ran its reply command` when the
+  agent settled an armed delivery itself, and `no final-message claim was armed, so it kept its
+  bound commands` when Namedrop never armed it, as with leftover input in the composer. `HELPER CASE` arguments run one case: HELPER is `claude` or `codex` and CASE
   is `relayed`, `real`, `opens` or `asker`, as in `codex real`; any other pair exits 1. It
   takes 1 to 5 minutes. Rerun a failed case alone before you call it a regression, and still
   report the failed full run, because a solo pass does not clear an order-dependent failure.
-  The full run reads Doctor's `ND-DELIVERY-003` nowhere, so read Doctor after it: on
-  2026-12-11 one delivery to Claude was typed but not submitted until the next one arrived,
-  and its attempt stayed open. Close such an attempt with its bound `complete --no-reply`
-  before the update notice probe, which needs a healthy space.
+  The probe never reads Doctor, so read it after the probe. On 2026-12-11 one delivery to
+  Claude was typed but not submitted until the next one arrived; it became leftover input, the
+  next delivery was not armed, and the first one's attempt stayed open with `ND-DELIVERY-003`.
+  Close such an attempt before the update notice probe, which needs a healthy space: run
+  `complete --no-reply --input-json '{"attempt_id":"<attempt>"}'` through the profile's
+  `env -i` line with `--herdr-pane` set to the recipient's pane.
 - The probes drive `@claude` and `@codex` only. On a profile made with
   `--agents claude,codex,agy` they leave the agy pane alone and pass as on a two-agent profile.
 - For anything the harness does not assert, pass `--keep` and drive the kept profile by
@@ -385,17 +390,18 @@ The harness covers the happy path. Probe around the change at the same surface:
 A change to any of these needs a drive on a kept profile beyond the checklist, with
 Namedrop run through the profile's `env -i` line as the manual drive notes show:
 
-- Stale runtime (`ND-SETUP-004`, `src/installed_runtime.rs`): the native `stale-runtime`
-  feature, or by hand replace
+- Stale runtime (`ND-SETUP-004`, `src/installed_runtime.rs`): by hand, or with the native
+  `stale-runtime` feature ([native/README.md](native/README.md)), replace
   `<plugin_root>/bin/namedrop` with a copy plus one trailing newline. Doctor shows
   `ND-SETUP-004` (notice) with `sh <plugin_root>/scripts/setup.sh activate --human` as the
   repair; run it with `herdr pane run` in the shell pane, since activation refuses to run
   outside a workspace pane, and the issue clears.
-- Groups (`src/groups.rs`): the native `groups` feature, or by hand `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
+- Groups (`src/groups.rs`): by hand, or with the native `groups` feature, `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
   then `group list` and `group remove --input-json '{"alias":"pair"}'`, all with `--herdr-pane`
   set to the shell pane.
-- Pause (`src/controls.rs`): the native `controls` feature, or by hand `space pause --input-json '{}'` adds `ND-SPACE-001` to Doctor;
-  `space resume` clears it.
+- Pause (`src/controls.rs`): by hand, `space pause --input-json '{}'` adds `ND-SPACE-001` to
+  Doctor and `space resume` clears it. The native `controls` feature checks only the paused
+  flag.
 - Tracked handoffs across workspaces, remote terminal commands and the dashboard: the model-free native recipes in [native/README.md](native/README.md). The daily-use
   lane runs the cross-workspace scripts below; to run them on their own, for real agents, run
   `.claude/skills/verify/scripts/second-workspace.py test-link-<checkout name>` on a profile
@@ -450,8 +456,7 @@ A pass destroys its profile unless `--keep`. After a failure or `--keep`:
 testbed/testbed destroy --profile test-link-<name> --yes
 ```
 
-The Rex lane's profile is `rex-link-<name>`, and `rex down` keeps it. Destroying an agy profile
-first returns its refreshed token to the agy login directory.
+For the Rex lane, destroy `rex-link-<name>` after `rex down`.
 
 Where the testbed cannot run, follow `testbed/CHECKLIST.md` by hand and use the manual
 drive notes for the pane mechanics.
