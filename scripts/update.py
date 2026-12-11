@@ -14,8 +14,8 @@ import subprocess
 import sys
 import tempfile
 
-SCHEMA_VERSION = 8
-SCHEMAS = (3, 4, 5, 6, 7, SCHEMA_VERSION)
+SCHEMA_VERSION = 9
+SCHEMAS = (3, 4, 5, 6, 7, 8, SCHEMA_VERSION)
 
 
 def prepare_target(before, directory):

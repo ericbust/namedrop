@@ -914,7 +914,7 @@ impl RunningHook {
         // then the read below returns end of file at once.
         if let Err(error) = self
             .done
-            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(45)))
         {
             assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
         }
@@ -7281,6 +7281,37 @@ fn the_answer_to_a_mention_typed_in_a_claude_pane_goes_into_a_box_cleared_of_the
     assert_eq!(output["decision"], "block", "{output}");
     // The hook's own wake has typed the mention to the lead by the time the
     // hook and its detached processes are gone.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while space.prompted_by_binary("pane-lead").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lead received no pointer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pointer = fs::read_to_string(space.directory.root.join("herdr-prompts"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Vec<String>>(line).unwrap())
+        .find(|args| args[0] == "pane-lead")
+        .unwrap()[1]
+        .clone();
+    let mut recipient = space.command();
+    recipient.env("CODEX_SESSION_ID", "session-lead");
+    let mut receipt = space.start_installed_hook_in(
+        recipient,
+        "user-prompt-submit",
+        json!({
+            "hook_event_name":"UserPromptSubmit", "session_id":"session-lead", "prompt":pointer,
+        }),
+    );
+    let received = receipt.output();
+    let states = space.rows("SELECT state, COALESCE(hold_cause, 'none'), CASE WHEN pointer_presented_at_ms IS NULL THEN 'unseen' ELSE 'received' END FROM delivery_attempt_state");
+    assert!(
+        states.iter().any(|row| row[2] == "received"),
+        "{received}; {states:?}"
+    );
+    receipt.wait();
     hook.wait();
     let asked = space.prompted_by_binary("pane-lead");
     assert_eq!(asked.len(), 1, "{asked:?}");

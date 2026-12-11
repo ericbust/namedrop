@@ -75,6 +75,7 @@ impl StateTransaction<'_> {
                 namespace,
                 &PaneAddressId::new(address),
                 &crate::AgentSessionId::new(session),
+                false,
             )?
             .contains(attempt_id))
     }

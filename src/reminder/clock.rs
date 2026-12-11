@@ -342,10 +342,11 @@ where
         let result = herdr_for(&ns)
             .map_err(|error| error.to_string())
             .and_then(|herdr| {
+                let directories = crate::InheritedDirectories::from_environment();
                 crate::drain_mailboxes(&LifecycleRuntime {
                     state_directory: state,
-                    home_directory: None,
-                    agent_config: crate::AgentConfigDirectories::default(),
+                    home_directory: directories.home(),
+                    agent_config: directories.agent_config(),
                     cwd: state,
                     workspace_id: Some(ns.space_id.as_str()),
                     current_pane_id: None,

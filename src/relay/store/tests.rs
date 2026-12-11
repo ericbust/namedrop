@@ -31,7 +31,11 @@ impl State {
         let version: u32 = main
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8, "the main database keeps its schema");
+        assert_eq!(
+            version,
+            crate::store::SCHEMA_VERSION,
+            "the main database keeps its schema"
+        );
         store
     }
 }

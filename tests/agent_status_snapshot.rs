@@ -666,7 +666,7 @@ fn origin_is_bound_and_peers_are_named_from_namedrop_state() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8, "exercise the installed runtime schema");
+    assert_eq!(version, 9, "exercise the installed runtime schema");
     let before_read = std::fs::read(&database_path).unwrap();
 
     let snapshot = collect(
@@ -1053,12 +1053,12 @@ fn unreadable_namedrop_state_is_unavailable_evidence_not_zero_dependencies() {
 
     // State written by a newer Namedrop is reported, never migrated or guessed.
     let database = rusqlite::Connection::open(directory.state.join("namedrop.sqlite3")).unwrap();
-    database.pragma_update(None, "user_version", 9).unwrap();
+    database.pragma_update(None, "user_version", 10).unwrap();
     drop(database);
     let newer = collect(&lead, "terminal-lead", Some("session-lead"), None, &open).unwrap();
     assert_eq!(newer["handoffs_available"], false);
     assert!(
-        warnings(&newer).contains("schema 9"),
+        warnings(&newer).contains("schema 10"),
         "{}",
         warnings(&newer)
     );
@@ -1068,7 +1068,7 @@ fn unreadable_namedrop_state_is_unavailable_evidence_not_zero_dependencies() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9, "active state must not be migrated by a read");
+    assert_eq!(version, 10, "active state must not be migrated by a read");
 }
 
 #[test]

@@ -35,7 +35,7 @@ const AUTOMATIC_NO_REPLY_PREFIXES: [&str; 2] =
 pub(crate) fn final_reply_no_reply_id(attempt_id: &crate::DeliveryAttemptId) -> String {
     format!("{}{}", AUTOMATIC_NO_REPLY_PREFIXES[1], attempt_id.as_str())
 }
-pub(crate) const SCHEMA_VERSION: u32 = 8;
+pub(crate) const SCHEMA_VERSION: u32 = 9;
 
 const RECONCILIATION_INDEX_REPAIRS: &[SchemaGap] = &[
     SchemaGap {
@@ -6104,6 +6104,7 @@ impl StateTransaction<'_> {
         namespace: &StateNamespace,
         address_id: &PaneAddressId,
         agent_session_id: &crate::AgentSessionId,
+        for_prompt_hook: bool,
     ) -> Result<Vec<crate::DeliveryAttemptId>, StoreError> {
         let mut statement = self.transaction.prepare(
             "SELECT a.attempt_id
@@ -6122,7 +6123,9 @@ impl StateTransaction<'_> {
                      AND p.worktree_id = a.worktree_id
                      AND p.attempt_id = a.attempt_id
                )
-               AND s.state IN ('dispatching', 'submitted', 'acknowledged', 'settled')
+               AND (s.state IN ('submitted', 'acknowledged', 'settled')
+                    OR (?6 AND (s.state = 'dispatching'
+                        OR (s.state = 'held' AND s.hold_cause = 'confirmation_missing'))))
                AND NOT EXISTS (
                    SELECT 1 FROM attention_items i
                    WHERE i.session_socket_id = a.session_socket_id
@@ -6140,7 +6143,8 @@ impl StateTransaction<'_> {
                     namespace.space_id.as_str(),
                     address_id.as_str(),
                     agent_session_id.as_str(),
-                    crate::AttentionSourceKind::AgentDisposition.as_str()
+                    crate::AttentionSourceKind::AgentDisposition.as_str(),
+                    for_prompt_hook
                 ],
                 |row| Ok(crate::DeliveryAttemptId::new(row.get::<_, String>(0)?)),
             )?
@@ -6333,6 +6337,17 @@ impl StateTransaction<'_> {
                     ))
                 },
             )?;
+        if current == DeliveryState::Held
+            && next == DeliveryState::Acknowledged
+            && !(self.confirmation_hold(namespace, attempt_id)?
+                && self
+                    .delivery_pointer(namespace, attempt_id)?
+                    .is_some_and(|p| p.presented))
+        {
+            return Err(StoreError::invalid_input(
+                "held delivery requires its authenticated prompt-hook receipt",
+            ));
+        }
         if !current.can_attempt_transition_to(next) {
             return Err(StoreError::invalid_input(format!(
                 "delivery attempt cannot transition from {} to {}",
@@ -6376,7 +6391,7 @@ impl StateTransaction<'_> {
             DeliveryState::Dispatching | DeliveryState::Submitted | DeliveryState::Acknowledged
         );
         self.transaction.execute(
-            "UPDATE delivery_attempt_state SET state = ?4, active = ?5
+            "UPDATE delivery_attempt_state SET state = ?4, active = ?5, hold_cause = NULL
              WHERE session_socket_id = ?1 AND worktree_id = ?2 AND attempt_id = ?3",
             params![
                 namespace.session_socket_id,
@@ -6440,7 +6455,7 @@ impl StateTransaction<'_> {
                 &format!("Delivery attempt requires attention after entering {next:?}."),
                 attribution,
             )?;
-        } else if next == DeliveryState::Cancelled {
+        } else if matches!(next, DeliveryState::Cancelled | DeliveryState::Acknowledged) {
             self.resolve_attention_source(
                 namespace,
                 crate::AttentionSourceKind::DeliveryAttempt,
@@ -6591,9 +6606,15 @@ impl StateTransaction<'_> {
                 return Ok(());
             }
         }
-        if state != DeliveryState::Submitted {
+        if state != DeliveryState::Submitted
+            && !(state == DeliveryState::Held
+                && self.confirmation_hold(namespace, attempt_id)?
+                && self
+                    .delivery_pointer(namespace, attempt_id)?
+                    .is_some_and(|p| p.presented))
+        {
             return Err(StoreError::invalid_input(
-                "only a submitted Delivery Attempt can be acknowledged",
+                "only a submitted or hook-confirmed Delivery Attempt can be acknowledged",
             ));
         }
         self.transaction.execute(
@@ -6629,13 +6650,22 @@ impl StateTransaction<'_> {
         attribution: &MutationAttribution,
     ) -> Result<(), StoreError> {
         match self.delivery_attempt_state(namespace, attempt_id)? {
-            DeliveryState::Submitted => self.acknowledge_delivery_attempt(
-                namespace,
-                attempt_id,
-                &format!("router-receipt-{}", attempt_id.as_str()),
-                agent_session_id,
-                attribution,
-            ),
+            DeliveryState::Submitted | DeliveryState::Held
+                if self.delivery_attempt_state(namespace, attempt_id)?
+                    == DeliveryState::Submitted
+                    || (self.confirmation_hold(namespace, attempt_id)?
+                        && self
+                            .delivery_pointer(namespace, attempt_id)?
+                            .is_some_and(|p| p.presented)) =>
+            {
+                self.acknowledge_delivery_attempt(
+                    namespace,
+                    attempt_id,
+                    &format!("router-receipt-{}", attempt_id.as_str()),
+                    agent_session_id,
+                    attribution,
+                )
+            }
             DeliveryState::Acknowledged | DeliveryState::Settled => Ok(()),
             DeliveryState::Held => Err(StoreError::invalid_input(
                 "delivery receipt cannot be recorded from held; use `delivery cancel-held` \
@@ -8218,6 +8248,9 @@ fn initialize_schema(
     if version < 8 {
         delivery_pointer::add_columns(&transaction)?;
     }
+    if version < 9 {
+        delivery_pointer::add_hold_cause(&transaction)?;
+    }
     if version >= 6 {
         for gap in pre_release_schema_6_gaps(&transaction)? {
             transaction.execute_batch(gap.ddl)?;
@@ -9568,6 +9601,48 @@ mod tests {
             .unwrap()
             .collect::<Result<String, _>>()
             .unwrap()
+    }
+
+    #[test]
+    fn schema_eight_holds_gain_a_cause_without_reclassifying_old_holds() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let lines: Vec<_> = include_str!("store/schema-v8.txt").lines().collect();
+        for line in lines
+            .iter()
+            .filter(|line| line.starts_with("table "))
+            .chain(lines.iter().filter(|line| !line.starts_with("table ")))
+        {
+            let (_, sql) = line.split_once(": ").unwrap();
+            connection.execute_batch(&format!("{sql};")).unwrap();
+        }
+        let history = include_str!("../tests/fixtures/schema6/common.sql").replace(
+            "INSERT INTO delivery_attempt_state VALUES",
+            "INSERT INTO delivery_attempt_state (session_socket_id, worktree_id, attempt_id, address_id, state, active) VALUES",
+        );
+        connection.execute_batch(&history).unwrap();
+        connection.execute_batch("UPDATE delivery_attempt_state SET pointer_nonce='abcdef12'; PRAGMA user_version=8;").unwrap();
+        initialize_schema(&mut connection, Path::new(".")).unwrap();
+        assert_eq!(schema_version(&connection).unwrap(), SCHEMA_VERSION);
+        let row = connection
+            .query_row(
+                "SELECT state, pointer_nonce, hold_cause FROM delivery_attempt_state",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row, ("held".into(), "abcdef12".into(), None));
+        let shape = schema_shape(&connection);
+        initialize_schema(&mut connection, Path::new(".")).unwrap();
+        assert_eq!(schema_shape(&connection), shape);
+        let mut fresh = Connection::open_in_memory().unwrap();
+        initialize_schema(&mut fresh, Path::new(".")).unwrap();
+        assert_eq!(schema_shape(&fresh), shape);
     }
 
     #[test]

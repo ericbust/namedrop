@@ -71,7 +71,7 @@ impl Default for DrainReport {
         Self {
             terminal_waiting: Vec::new(),
             terminal_running: Vec::new(),
-            delivery_notice: "Best-effort after a Settled Observation; the router records receipt and one terminal disposition is required.",
+            delivery_notice: "Best-effort after a Settled Observation; agent prompt hooks confirm receipt and one terminal disposition is required.",
             submitted: Vec::new(),
             pane_lock_deferred: Vec::new(),
             requeued: Vec::new(),
@@ -290,12 +290,31 @@ pub(crate) fn reconcile_delivery_state(
         }
         match observe_agent_attempt(&attempt, pane, restart, attribution.occurred_at_ms) {
             Observation::Hold => {
-                transaction.transition_delivery_attempt(
-                    namespace,
-                    &attempt.attempt_id,
-                    DeliveryState::Held,
-                    attribution,
-                )?;
+                if same_confirmation_session(&attempt, pane)
+                    && attempt.state == DeliveryState::Submitted
+                {
+                    let reason = if crate::hook_runs::refused(
+                        state_directory,
+                        attempt.agent_session_id.as_str(),
+                    ) {
+                        crate::hook_runs::REFUSED_REASON
+                    } else {
+                        "The agent prompt hook has not confirmed this delivery pointer."
+                    };
+                    transaction.hold_unconfirmed_delivery(
+                        namespace,
+                        &attempt.attempt_id,
+                        reason,
+                        attribution,
+                    )?;
+                } else {
+                    transaction.transition_delivery_attempt(
+                        namespace,
+                        &attempt.attempt_id,
+                        DeliveryState::Held,
+                        attribution,
+                    )?;
+                }
                 report.held.push(attempt.attempt_id);
             }
             Observation::Settle => {
@@ -350,18 +369,30 @@ enum Observation {
     Unchanged,
 }
 
+fn same_confirmation_session(
+    attempt: &InflightDeliveryAttempt,
+    pane: Option<&DiscoveredPane>,
+) -> bool {
+    attempt.binding_active
+        && pane.and_then(|pane| pane.agent_session_id()) == Some(&attempt.agent_session_id)
+}
+
 fn observe_agent_attempt(
     attempt: &InflightDeliveryAttempt,
     pane: Option<&DiscoveredPane>,
     restart: bool,
     now_ms: u64,
 ) -> Observation {
-    let same_session = attempt.binding_active
-        && pane.and_then(|pane| pane.agent_session_id()) == Some(&attempt.agent_session_id);
+    let same_session = same_confirmation_session(attempt, pane);
     let session_is_settled = pane.is_some_and(DiscoveredPane::accepts_prompt);
     let grace_due_at_ms = attempt
         .created_at_ms
-        .saturating_add(ACKNOWLEDGEMENT_GRACE_MS);
+        .saturating_add(ACKNOWLEDGEMENT_GRACE_MS)
+        .saturating_add(if attempt.state == DeliveryState::Submitted {
+            confirmation::WINDOW_MS
+        } else {
+            0
+        });
     let idle_past_grace = session_is_settled && now_ms >= grace_due_at_ms;
     let lease_expired = attempt
         .lease_expires_at_ms
@@ -369,9 +400,12 @@ fn observe_agent_attempt(
     match attempt.state {
         _ if !same_session => Observation::Hold,
         DeliveryState::Dispatching if restart || lease_expired => Observation::Hold,
-        DeliveryState::Submitted if restart || idle_past_grace => Observation::Hold,
+        DeliveryState::Submitted if now_ms >= grace_due_at_ms => Observation::Hold,
         DeliveryState::Acknowledged if idle_past_grace => Observation::Settle,
-        DeliveryState::Submitted | DeliveryState::Acknowledged if session_is_settled => {
+        DeliveryState::Submitted | DeliveryState::Acknowledged
+            if now_ms < grace_due_at_ms
+                && (session_is_settled || attempt.state == DeliveryState::Submitted) =>
+        {
             Observation::PendingGrace {
                 due_at_ms: grace_due_at_ms,
             }
@@ -880,6 +914,12 @@ where
         } else {
             outcome
         };
+        let ambiguous = matches!(outcome, InputOutcome::Ambiguous(_));
+        let outcome = if confirm_submission && ambiguous {
+            InputOutcome::Delivered
+        } else {
+            outcome
+        };
         match outcome {
             InputOutcome::Delivered => {
                 store
@@ -897,8 +937,9 @@ where
                             }
                             return Ok(());
                         }
-                        if transaction.delivery_attempt_state(&namespace, &leased.attempt_id)?
-                            == DeliveryState::Dispatching
+                        if !ambiguous
+                            && transaction.delivery_attempt_state(&namespace, &leased.attempt_id)?
+                                == DeliveryState::Dispatching
                         {
                             transaction.transition_delivery_attempt(
                                 &namespace,
@@ -930,7 +971,55 @@ where
                         &leased.attempt_id,
                         &prompt,
                         &effects,
-                    )?;
+                    );
+                    if store
+                        .transaction(|tx| tx.delivery_attempt_state(&namespace, &leased.attempt_id))
+                        .ok()
+                        .is_none_or(|state| state == DeliveryState::Submitted)
+                    {
+                        report.pending_grace.push(GraceDeadline {
+                            attempt_id: leased.attempt_id.clone(),
+                            due_at_ms: leased
+                                .expires_at_ms
+                                .saturating_sub(LEASE_DURATION_MS)
+                                .saturating_add(confirmation::WINDOW_MS)
+                                .saturating_add(ACKNOWLEDGEMENT_GRACE_MS),
+                        });
+                    }
+                }
+                if ambiguous
+                    && confirm_submission
+                    && matches!(
+                        store
+                            .transaction(
+                                |tx| tx.delivery_attempt_state(&namespace, &leased.attempt_id)
+                            )
+                            .map_err(|error| error.to_string())?,
+                        DeliveryState::Dispatching | DeliveryState::Submitted
+                    )
+                {
+                    store
+                        .transaction(|tx| {
+                            tx.hold_unconfirmed_delivery(
+                                &namespace,
+                                &leased.attempt_id,
+                                if crate::hook_runs::refused(
+                                    runtime.state_directory,
+                                    leased.agent_session_id.as_str(),
+                                ) {
+                                    crate::hook_runs::REFUSED_REASON
+                                } else {
+                                    "The agent prompt hook has not confirmed this delivery pointer."
+                                },
+                                &attribution,
+                            )
+                        })
+                        .map_err(|error| error.to_string())?;
+                    report
+                        .pending_grace
+                        .retain(|deadline| deadline.attempt_id != leased.attempt_id);
+                    report.held.push(leased.attempt_id);
+                    continue;
                 }
                 report.submitted.push(leased.attempt_id);
             }
@@ -1173,9 +1262,12 @@ impl DrainReport {
             // the box changes.
             Reach::Waits(AgentWait::SentPrompt) => (crate::AgentRuntime::ClaudeCode, None),
             // A screen can change without another host event.
-            Reach::Waits(AgentWait::ScreenUnread(agent, _) | AgentWait::ScreenBusy(agent, _)) => {
-                (*agent, Some(candidate.agent_session_id.as_str().to_owned()))
-            }
+            Reach::Waits(
+                AgentWait::ScreenUnread(agent, _)
+                | AgentWait::ScreenBusy(agent, _)
+                | AgentWait::UnconfirmedPointer(agent)
+                | AgentWait::ConfirmationStore(agent, _),
+            ) => (*agent, Some(candidate.agent_session_id.as_str().to_owned())),
             Reach::Waits(AgentWait::PromptBoxUnseen(agent)) if box_policy(*agent).required => {
                 (*agent, Some(candidate.agent_session_id.as_str().to_owned()))
             }
@@ -1234,6 +1326,8 @@ pub(crate) enum AgentWait {
     Draft(crate::AgentRuntime),
     /// The prompt box is required for delivery, but none was found.
     PromptBoxUnseen(crate::AgentRuntime),
+    UnconfirmedPointer(crate::AgentRuntime),
+    ConfirmationStore(crate::AgentRuntime, String),
     /// A required screen read failed, or held an escape sequence Namedrop
     /// does not read. The mail waits for a read that works.
     ScreenUnread(crate::AgentRuntime, String),
@@ -1279,8 +1373,8 @@ where
         PromptBox::Unseen if opening == Opening::Settled && !box_policy(agent).required => {
             match confirmation::unconfirmed(runtime, pane) {
                 Ok(false) => None,
-                Ok(true) => Some(AgentWait::PromptBoxUnseen(agent)),
-                Err(why) => Some(AgentWait::ScreenUnread(agent, why)),
+                Ok(true) => Some(AgentWait::UnconfirmedPointer(agent)),
+                Err(why) => Some(AgentWait::ConfirmationStore(agent, why)),
             }
         }
         PromptBox::Unseen => Some(AgentWait::PromptBoxUnseen(agent)),
@@ -2154,6 +2248,23 @@ mod observation_tests {
     }
 
     #[test]
+    fn reconcile_preserves_the_confirmation_window_and_grace() {
+        let attempt = attempt(DeliveryState::Submitted);
+        let pane = pane("session-1", "idle");
+        let due = CREATED_AT_MS + confirmation::WINDOW_MS + ACKNOWLEDGEMENT_GRACE_MS;
+        for restart in [false, true] {
+            assert_eq!(
+                observe_agent_attempt(&attempt, Some(&pane), restart, due - 1),
+                Observation::PendingGrace { due_at_ms: due }
+            );
+            assert_eq!(
+                observe_agent_attempt(&attempt, Some(&pane), restart, due),
+                Observation::Hold
+            );
+        }
+    }
+
+    #[test]
     fn an_inflight_attempt_is_observed_against_its_session_and_the_grace() {
         let pending = Observation::PendingGrace {
             due_at_ms: CREATED_AT_MS + ACKNOWLEDGEMENT_GRACE_MS,
@@ -2178,13 +2289,15 @@ mod observation_tests {
                 "session-1",
                 "idle",
                 10_000,
-                pending,
+                Observation::PendingGrace {
+                    due_at_ms: CREATED_AT_MS + confirmation::WINDOW_MS + ACKNOWLEDGEMENT_GRACE_MS,
+                },
             ),
             (
                 DeliveryState::Submitted,
                 "session-1",
                 "idle",
-                30_000,
+                35_000,
                 Observation::Hold,
             ),
             (

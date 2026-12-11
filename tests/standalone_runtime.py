@@ -538,7 +538,7 @@ class StandaloneChecks(unittest.TestCase):
         self.env['SURVEY_ENDPOINT'] = 'rex:' + str(server.socket)
         selected = self.publish()
         with contextlib.closing(sqlite3.connect(selected.parent / 'namedrop.sqlite3')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
         self.assertFalse((selected / 'migration.json').exists())
         cached = self.base / 'cached-session-start.sh'
         package = self.base / 'home/.agents/skills/namedrop'
@@ -885,7 +885,7 @@ class StandaloneChecks(unittest.TestCase):
         # Removal leaves the store's bindings, so a reinstall brings the sessions back.
         rex_agent(selected.parent / 'namedrop.sqlite3', endpoint, 'gone', alias='gone', runtime='claude-code', status='idle')
         marker = self.remove(selected)
-        fixture(self.root, number=2, state_schema=9, live=False)
+        fixture(self.root, number=2, state_schema=10, live=False)
         result = invoke(self.root, self.env)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(f'- @gone (claude, idle) in block gone on {endpoint}', result.stderr)

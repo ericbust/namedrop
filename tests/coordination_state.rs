@@ -390,7 +390,7 @@ fn coordination_migration_and_reopen() {
             .unwrap()
             .schema_version()
             .unwrap(),
-        8
+        9
     );
     let after = f.snapshot();
     // Migration is additive: every legacy row keeps its rows and its existing

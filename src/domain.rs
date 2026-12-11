@@ -661,6 +661,7 @@ impl DeliveryState {
                 | (Self::Acknowledged, Self::Settled)
                 | (Self::Acknowledged, Self::Held)
                 | (Self::Acknowledged, Self::Cancelled)
+                | (Self::Held, Self::Acknowledged)
                 | (Self::Held, Self::Cancelled)
         )
     }
@@ -683,6 +684,7 @@ impl DeliveryState {
                 | (Self::Acknowledged, Self::Settled)
                 | (Self::Acknowledged, Self::Held)
                 | (Self::Acknowledged, Self::Cancelled)
+                | (Self::Held, Self::Acknowledged)
                 | (Self::Held, Self::Cancelled)
         )
     }

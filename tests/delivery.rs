@@ -995,7 +995,7 @@ fn human_mention_round_trip(hold_report: bool) {
 
     assert_eq!(
         first.delivery_notice,
-        "Best-effort after a Settled Observation; the router records receipt and one terminal disposition is required."
+        "Best-effort after a Settled Observation; agent prompt hooks confirm receipt and one terminal disposition is required."
     );
     assert!(
         serde_json::to_value(&first)
@@ -1342,10 +1342,7 @@ fn human_mention_round_trip(hold_report: bool) {
         .collect();
     assert_eq!(
         summaries,
-        [
-            "Delivery attempt requires attention after entering Held: agent.prompt outcome is \
-          ambiguous."
-        ],
+        ["The agent prompt hook has not confirmed this delivery pointer."],
         "the held attempt keeps why its input held"
     );
     assert_eq!(herdr.prompts().len(), 4);
@@ -1443,6 +1440,7 @@ fn delivery_attempt_and_mailbox_matrices_reject_transitions_outside_the_locked_c
         (DeliveryState::Acknowledged, DeliveryState::Settled),
         (DeliveryState::Acknowledged, DeliveryState::Held),
         (DeliveryState::Acknowledged, DeliveryState::Cancelled),
+        (DeliveryState::Held, DeliveryState::Acknowledged),
         (DeliveryState::Held, DeliveryState::Cancelled),
     ];
     let legal_mailbox = [
@@ -1461,6 +1459,7 @@ fn delivery_attempt_and_mailbox_matrices_reject_transitions_outside_the_locked_c
         (DeliveryState::Acknowledged, DeliveryState::Settled),
         (DeliveryState::Acknowledged, DeliveryState::Held),
         (DeliveryState::Acknowledged, DeliveryState::Cancelled),
+        (DeliveryState::Held, DeliveryState::Acknowledged),
         (DeliveryState::Held, DeliveryState::Cancelled),
     ];
 
@@ -1786,6 +1785,9 @@ impl ObservedAttemptFixture {
                 )?;
                 transaction.create_thread(&namespace, &thread_id, "Test thread", &attribution)?;
                 transaction.complete_reconciliation(&namespace)?;
+                if state == DeliveryState::Queued {
+                    return Ok(());
+                }
                 transaction.append_message(
                     &namespace,
                     &MessageDraft {
@@ -1946,11 +1948,13 @@ fn a_submitted_attempt_on_an_idle_pane_waits_out_its_grace_and_then_holds() {
     let fixture = ObservedAttemptFixture::new(DeliveryState::Submitted);
 
     let inside_grace = fixture.drain_at(10_000);
-    assert_eq!(inside_grace.pending_grace, vec![fixture.grace_deadline()]);
+    let mut deadline = fixture.grace_deadline();
+    deadline.due_at_ms += 5_000;
+    assert_eq!(inside_grace.pending_grace, vec![deadline]);
     assert!(inside_grace.held.is_empty());
     assert_eq!(fixture.attempt_state(), DeliveryState::Submitted);
 
-    let past_grace = fixture.drain_at(30_000);
+    let past_grace = fixture.drain_at(35_000);
     assert_eq!(past_grace.held, vec![fixture.attempt_id.clone()]);
     assert!(past_grace.pending_grace.is_empty());
     assert_eq!(fixture.attempt_state(), DeliveryState::Held);
@@ -2182,4 +2186,257 @@ fn unsettled_agent_responses_remain_recoverable_in_the_inbox() {
         .collect::<Vec<_>>();
     assert!(recoverable_attempts.contains(&attempt_id.as_str()));
     assert!(recoverable_attempts.contains(&second_attempt_id.as_str()));
+}
+
+#[test]
+fn a_prompt_hook_receipt_during_polling_acknowledges_the_delivery() {
+    struct HookClock<'a>(&'a ObservedAttemptFixture);
+    impl Clock for HookClock<'_> {
+        fn now_unix_ms(&self) -> u64 {
+            OBSERVED_ATTEMPT_CREATED_AT_MS
+        }
+        fn wait_ms(&self, _: u64) {
+            if let Some(prompt) = prompts_tried(&self.0.herdr).first() {
+                namedrop::execute_user_prompt_submit_hook(
+                    &serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"session-1", "prompt":prompt}).to_string(),
+                    &self.0.runtime(),
+                );
+            }
+        }
+    }
+    let fixture = ObservedAttemptFixture::new(DeliveryState::Queued);
+    fixture.herdr.set_agent(
+        "pane-recipient",
+        Some(namedrop::mux::AgentKind::Known(AgentRuntime::Codex)),
+    );
+    fixture.herdr.set_screen("pane-recipient", Some("› \n\n"));
+    let runtime = fixture.runtime();
+    let challenge = issue_registration_challenge(
+        &PaneAddressId::new("address-recipient"),
+        AgentRuntime::Codex,
+        &runtime,
+    )
+    .unwrap();
+    execute_integration_operation(
+        "register",
+        serde_json::json!({
+            "runtime":"codex", "protocol_version":"collab/v1", "nonce":challenge.nonce,
+            "capabilities":complete_capability_profile(),
+        }),
+        &runtime,
+    )
+    .unwrap();
+    StateStore::open(fixture.directory.path())
+        .unwrap()
+        .transaction(|tx| {
+            tx.append_message(
+                &fixture.namespace,
+                &MessageDraft {
+                    thread_id: ThreadId::new("thread-1"),
+                    message_id: MessageId::new("message-1"),
+                    in_reply_to: None,
+                    author_address_id: PaneAddressId::new("address-author"),
+                    author_kind: ActorKind::Human,
+                    author_alias_snapshot: "author".into(),
+                    author_agent_session_snapshot: None,
+                    request_id: "poll-message".into(),
+                    authored_source: "@recipient Review.".into(),
+                    body: "Review.".into(),
+                    grammar_version: "mention/v1".into(),
+                    context_references: vec![],
+                    recipients: vec![MessageRecipientDraft {
+                        address_id: PaneAddressId::new("address-recipient"),
+                        alias_snapshot: "recipient".into(),
+                        agent_session_snapshot: Some(AgentSessionId::new("session-1")),
+                        delivery_id: DeliveryId::new("delivery-1"),
+                    }],
+                },
+                &MutationAttribution::new(ActorKind::Human, "test", 10),
+            )
+        })
+        .unwrap();
+    let clock = HookClock(&fixture);
+    let report = drain_mailboxes(&LifecycleRuntime {
+        state_directory: runtime.state_directory,
+        home_directory: runtime.home_directory,
+        agent_config: runtime.agent_config,
+        cwd: runtime.cwd,
+        workspace_id: runtime.workspace_id,
+        current_pane_id: runtime.current_pane_id,
+        session_socket_id: runtime.session_socket_id,
+        mux: runtime.mux,
+        clock: &clock,
+        ids: runtime.ids,
+    })
+    .unwrap();
+    assert_eq!(report.submitted.len(), 1, "{report:?}");
+    assert!(report.pending_grace.is_empty());
+    let state = StateStore::open(fixture.directory.path())
+        .unwrap()
+        .transaction(|tx| tx.delivery_attempt_state(&fixture.namespace, &report.submitted[0]))
+        .unwrap();
+    assert_eq!(state, DeliveryState::Acknowledged);
+    let connection =
+        rusqlite::Connection::open(fixture.directory.path().join("namedrop.sqlite3")).unwrap();
+    let presented: bool = connection
+        .query_row(
+            "SELECT pointer_presented_at_ms IS NOT NULL FROM delivery_attempt_state",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(presented);
+    assert_eq!(fixture.herdr.attempts().len(), 1);
+}
+
+#[test]
+fn confirmation_faults_do_not_stop_the_next_address() {
+    use std::os::unix::fs::PermissionsExt;
+    for store_fault in [false, true] {
+        let directory = TestDirectory::new();
+        let namespace = StateNamespace::for_space("socket-a", "workspace-1");
+        let attribution = MutationAttribution::new(ActorKind::Human, "test", 10);
+        let author = address("address-human", "human");
+        let blocked = address("address-1-blocked", "blocked");
+        let free = address("address-2-free", "free");
+        let recipients = [
+            (&blocked, "pane-author", "session-author"),
+            (&free, "pane-recipient", "session-recipient"),
+        ];
+        let thread_id = ThreadId::new("thread-1");
+        StateStore::open(directory.path())
+            .unwrap()
+            .transaction(|tx| {
+                tx.activate_worktree(&namespace, &attribution)?;
+                tx.create_pane_address(&namespace, &author, &attribution)?;
+                for (recipient, pane, session) in recipients {
+                    tx.create_pane_address(&namespace, recipient, &attribution)?;
+                    tx.bind_pane(
+                        &namespace,
+                        &PaneBindingId::new(format!("binding-{pane}")),
+                        &recipient.id,
+                        pane,
+                        &attribution,
+                    )?;
+                    tx.observe_agent_session(
+                        &namespace,
+                        &format!("observation-{pane}"),
+                        &recipient.id,
+                        &AgentSessionId::new(session),
+                        "idle",
+                        &attribution,
+                    )?;
+                }
+                tx.create_thread(&namespace, &thread_id, "Queued work", &attribution)?;
+                tx.complete_reconciliation(&namespace)
+            })
+            .unwrap();
+        let herdr = StaticSpace::new();
+        for pane in ["pane-author", "pane-recipient"] {
+            herdr.set_agent(
+                pane,
+                Some(namedrop::mux::AgentKind::Known(AgentRuntime::Codex)),
+            );
+        }
+        let clock = TestClock::default();
+        clock.now_ms.store(100, Ordering::Relaxed);
+        let ids = SequenceIds(AtomicU64::new(1));
+        let runtime = LifecycleRuntime {
+            state_directory: directory.path(),
+            home_directory: Some(directory.home()),
+            agent_config: namedrop::AgentConfigDirectories::default(),
+            cwd: Path::new("/repo"),
+            workspace_id: None,
+            current_pane_id: None,
+            session_socket_id: "socket-a",
+            mux: &*herdr,
+            clock: &clock,
+            ids: &ids,
+        };
+        for (recipient, pane, _) in recipients {
+            let registration_runtime = LifecycleRuntime {
+                current_pane_id: Some(pane),
+                ..runtime
+            };
+            let challenge = issue_registration_challenge(
+                &recipient.id,
+                AgentRuntime::Codex,
+                &registration_runtime,
+            )
+            .unwrap();
+            execute_integration_operation(
+                "register",
+                serde_json::json!({
+                    "runtime": "codex", "protocol_version": "collab/v1",
+                    "nonce": challenge.nonce, "capabilities": complete_capability_profile(),
+                }),
+                &registration_runtime,
+            )
+            .unwrap();
+        }
+        StateStore::open(directory.path())
+            .unwrap()
+            .transaction(|tx| {
+                tx.append_message(
+                    &namespace,
+                    &MessageDraft {
+                        thread_id,
+                        message_id: MessageId::new("message-1"),
+                        in_reply_to: None,
+                        author_address_id: author.id.clone(),
+                        author_kind: ActorKind::Human,
+                        author_alias_snapshot: "human".into(),
+                        author_agent_session_snapshot: None,
+                        request_id: "request-1".into(),
+                        authored_source: "@blocked @free Review this".into(),
+                        body: "Review this".into(),
+                        grammar_version: "mention/v1".into(),
+                        recipients: recipients
+                            .iter()
+                            .map(|(recipient, _, session)| MessageRecipientDraft {
+                                address_id: recipient.id.clone(),
+                                alias_snapshot: recipient.alias.clone(),
+                                agent_session_snapshot: Some(AgentSessionId::new(*session)),
+                                delivery_id: DeliveryId::new(format!(
+                                    "delivery-{}",
+                                    recipient.alias
+                                )),
+                            })
+                            .collect(),
+                        context_references: Vec::new(),
+                    },
+                    &attribution,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let path = directory.path().join("namedrop.sqlite3");
+        let restore = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pending = Arc::clone(&restore);
+        let locked = path.clone();
+        herdr.on_input(move |mux, attempt| {
+            if attempt.pane.as_str() == "pane-author" {
+                if store_fault {
+                    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+                    pending.store(true, Ordering::Relaxed);
+                } else {
+                    mux.fail(
+                        namedrop::mux::fake::Op::Survey,
+                        namedrop::mux::MuxError::Unavailable("confirmation discovery fault".into()),
+                    );
+                }
+            }
+        });
+        herdr.on_read(move |_, _| {
+            if restore.swap(false, Ordering::Relaxed) {
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            Ok(())
+        });
+        let report = drain_mailboxes(&runtime).unwrap();
+        assert_eq!(report.submitted.len(), 2, "{report:?}");
+        assert_eq!(herdr.prompts().len(), 2);
+        assert_eq!(report.pending_grace.len(), 2);
+    }
 }

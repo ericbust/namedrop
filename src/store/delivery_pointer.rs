@@ -30,6 +30,17 @@ pub(super) fn add_columns(connection: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
+pub(super) fn add_hold_cause(connection: &Connection) -> Result<(), StoreError> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delivery_attempt_state') WHERE name = 'hold_cause')",
+        [], |row| row.get(0),
+    )?;
+    if !present {
+        connection.execute_batch("ALTER TABLE delivery_attempt_state ADD COLUMN hold_cause TEXT CHECK (hold_cause IS NULL OR hold_cause = 'confirmation_missing')")?;
+    }
+    Ok(())
+}
+
 /// What a lease writes for a new attempt's nonce. SQLite's randomness keeps the
 /// draw inside the lease transaction; the nonce need not be secret, because the
 /// hook still compares the whole prompt.
@@ -135,7 +146,7 @@ impl StateTransaction<'_> {
              JOIN delivery_attempts a USING (session_socket_id, worktree_id, attempt_id, address_id)
              JOIN pane_bindings b USING (session_socket_id, worktree_id, binding_id, address_id)
              WHERE s.session_socket_id = ?1 AND s.worktree_id = ?2 AND b.pane_id = ?3
-               AND s.state IN ('dispatching', 'submitted', 'held')
+               AND b.active = 1 AND s.state IN ('dispatching', 'submitted', 'held')
                AND s.pointer_nonce IS NOT NULL AND s.pointer_presented_at_ms IS NULL)",
             params![
                 namespace.session_socket_id,
@@ -144,6 +155,43 @@ impl StateTransaction<'_> {
             ],
             |row| row.get(0),
         )?)
+    }
+
+    pub(crate) fn confirmation_hold(
+        &self,
+        namespace: &StateNamespace,
+        attempt: &crate::DeliveryAttemptId,
+    ) -> Result<bool, StoreError> {
+        Ok(self.transaction.query_row(
+            "SELECT hold_cause IS 'confirmation_missing' FROM delivery_attempt_state
+             WHERE session_socket_id = ?1 AND worktree_id = ?2 AND attempt_id = ?3",
+            params![
+                namespace.session_socket_id,
+                namespace.space_id.as_str(),
+                attempt.as_str()
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn hold_unconfirmed_delivery(
+        &mut self,
+        namespace: &StateNamespace,
+        attempt: &crate::DeliveryAttemptId,
+        reason: &str,
+        attribution: &MutationAttribution,
+    ) -> Result<(), StoreError> {
+        self.transition_delivery_attempt(namespace, attempt, DeliveryState::Held, attribution)?;
+        self.transaction.execute(
+            "UPDATE delivery_attempt_state SET hold_cause = 'confirmation_missing'
+             WHERE session_socket_id = ?1 AND worktree_id = ?2 AND attempt_id = ?3",
+            params![
+                namespace.session_socket_id,
+                namespace.space_id.as_str(),
+                attempt.as_str()
+            ],
+        )?;
+        self.open_delivery_attempt_attention(namespace, attempt, reason, attribution)
     }
 
     /// Records the one presentation a hook attests. Later ones find it set.
@@ -165,7 +213,9 @@ impl StateTransaction<'_> {
             ],
         )?;
         let state = self.delivery_attempt_state(namespace, attempt_id)?;
-        if matches!(state, DeliveryState::Dispatching | DeliveryState::Submitted) {
+        if matches!(state, DeliveryState::Dispatching | DeliveryState::Submitted)
+            || (state == DeliveryState::Held && self.confirmation_hold(namespace, attempt_id)?)
+        {
             let session = self.transaction.query_row(
                 "SELECT agent_session_id FROM delivery_attempts
                  WHERE session_socket_id = ?1 AND worktree_id = ?2 AND attempt_id = ?3",

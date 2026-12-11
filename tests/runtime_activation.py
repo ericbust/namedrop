@@ -539,15 +539,14 @@ else:
         self.assertEqual(hashlib.sha256((REPO / 'scripts/run.sh').read_bytes()).hexdigest(),
                          'f71ed068a60e14590a1d056b5fe7dd8ce96ec8f229c0dab3cdc9896c047fadc7')
 
-    def test_runtime_json_is_the_released_one(self):
-        # This is runtime.json in v1.11.1, byte for byte. On macOS a running
-        # process of an older release reads the new release's runtime.json
+    def test_runtime_json_declares_the_schema_nine_migration(self):
+        # On macOS a running process of an older release reads runtime.json
         # through runtime/current, compares it with its own copy, and stops
         # working when they differ. A new capability goes in --capabilities.
         self.assertEqual(
             (REPO / 'runtime.json').read_bytes(),
-            b'{"runtime_protocol":1,"live_upgrade_epoch":1,"state_schema":8,"collaboration_protocol":"collab/v1",'
-            b'"command_gate":1,"live_migrate_from":[3,4,5,6,7],"helper_gate":1}\n',
+            b'{"runtime_protocol":1,"live_upgrade_epoch":1,"state_schema":9,"collaboration_protocol":"collab/v1",'
+            b'"command_gate":1,"live_migrate_from":[3,4,5,6,7,8],"helper_gate":1}\n',
             'Change runtime.json only with a state_schema migration, which makes old Channels servers hand off and '
             'old helpers refuse the store: on macOS a running older process reads it through runtime/current and '
             'stops working when it differs from its own copy (docs/releasing.md#live-update-compatibility).')
@@ -875,7 +874,7 @@ def upgrade_from(ref):
         assert json.loads(result.stdout)['data']['runtime']['live_update'] is True
         assert names() == before
         with sqlite3.connect(base / 'state/namedrop.sqlite3') as db:
-            assert db.execute('PRAGMA user_version').fetchone()[0] == 8
+            assert db.execute('PRAGMA user_version').fetchone()[0] == 9
             assert db.execute('SELECT * FROM pane_addresses ORDER BY address_id').fetchall() == rows
             assert db.execute('SELECT * FROM alias_claims ORDER BY alias').fetchall() == claims
         assert (base / 'state/runtime/owner').read_text() == 'herdr\n'

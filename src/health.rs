@@ -1461,6 +1461,22 @@ where
                     "Leave @{alias}'s screen on its prompt, or report the escape sequence Namedrop does not read."
                 ),
             ),
+            AgentWait::UnconfirmedPointer(_) => (
+                HealthSeverity::Notice,
+                format!(
+                    "@{alias} is waiting for an earlier delivery pointer to be confirmed by its prompt hook."
+                ),
+                HealthRepairKind::ProductAction,
+                format!("Check the earlier pointer in @{alias}'s prompt box."),
+            ),
+            AgentWait::ConfirmationStore(_, why) => (
+                HealthSeverity::Notice,
+                format!(
+                    "Namedrop cannot check @{alias}'s earlier delivery pointer in its state store ({why}). It will check again."
+                ),
+                HealthRepairKind::ProductAction,
+                "Check access to the Namedrop state store.".to_owned(),
+            ),
             AgentWait::PromptBoxUnseen(_) => (
                 HealthSeverity::Info,
                 format!(
@@ -1492,6 +1508,8 @@ where
                 AgentWait::ScreenBusy(..) => "screen_busy",
                 AgentWait::Draft(_) => "draft",
                 AgentWait::PromptBoxUnseen(_) => "prompt_box_unseen",
+                AgentWait::UnconfirmedPointer(_) => "unconfirmed_pointer",
+                AgentWait::ConfirmationStore(..) => "confirmation_store",
                 AgentWait::ScreenUnread(..) => "screen_unread",
                 AgentWait::SentPrompt => "sent_prompt",
             },
@@ -1501,8 +1519,11 @@ where
         if let AgentWait::ScreenBusy(_, status) = &wait {
             waiting.diagnostic["screen_status"] = serde_json::json!(status);
         }
-        if let AgentWait::ScreenUnread(_, why) = wait {
-            waiting.diagnostic["screen_fault"] = serde_json::Value::String(why);
+        if let AgentWait::ScreenUnread(_, why) = &wait {
+            waiting.diagnostic["screen_fault"] = serde_json::Value::String(why.clone());
+        }
+        if let AgentWait::ConfirmationStore(_, why) = wait {
+            waiting.diagnostic["store_fault"] = serde_json::Value::String(why.clone());
         }
         issues.push(waiting);
     }

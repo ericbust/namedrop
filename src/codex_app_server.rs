@@ -201,10 +201,11 @@ impl CodexAppServer {
 }
 
 pub(crate) fn observe(home: Option<&Path>, config: AgentConfigDirectories<'_>) -> CodexAppServer {
-    let Some(home) = home else {
-        return CodexAppServer::InProcess;
+    let codex_home = match (home, config.codex) {
+        (_, Some(codex)) => codex.to_owned(),
+        (Some(home), None) => config.codex(home),
+        (None, None) => return CodexAppServer::InProcess,
     };
-    let codex_home = config.codex(home);
     if !codex_home.is_absolute() {
         return CodexAppServer::InProcess;
     }

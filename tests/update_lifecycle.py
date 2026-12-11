@@ -381,7 +381,7 @@ def case(mode, answer=b'yes\n', ref='main', subdir=None, interactive=True, choic
         success_modes = ('success', 'unchanged', 'join-retired', 'join-disabled', 'join-no-session',
                          'schema-bump', 'schema-bump-layout', 'receipt-gone', 'join-gone',
                          'wait-finishes', 'wait-other-server', 'wait-handoff', 'wait-pause-change', 'other-server-idle', 'wait-chatter', 'wait-reconfirm', 'coordination-acknowledged', 'adopted-resolved')
-        seamless = live and not legacy and not incompatible and codex_ready and prior_schema in (None, 3, 4, SCHEMA_VERSION)
+        seamless = live and not legacy and not incompatible and codex_ready and prior_schema in (None, 3, 4, 8, SCHEMA_VERSION)
         success = (mode in success_modes or seamless and mode in (
             'busy', 'busy-after-confirm', 'held', 'cleanup-queued', 'cleanup-held', 'cleanup-dispatching',
             'cleanup-submitted', 'cleanup-acknowledged', 'cleanup-terminal', 'cleanup-terminal-waiting',
@@ -538,6 +538,8 @@ if __name__ == '__main__':
     case('held', live=True, prior_schema=3)
     case('receipt-live', live=True, prior_schema=3)
     case('busy', live=True, prior_schema=4)
+    case('busy', live=True, prior_schema=8)
+    case('held', live=True, prior_schema=8)
     case('busy', live=True, prior_schema=2)
     case('busy', live=True, prior_schema=SCHEMA_VERSION + 1)
     case('unchanged', live=True, prior_schema=3)

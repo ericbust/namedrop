@@ -223,7 +223,7 @@ fn a_real_1_6_0_state_directory_upgrades_without_losing_a_row() {
     assert!(before["collaboration_messages"].len() >= 15);
 
     let store = StateStore::open(&fixture.state).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 8);
+    assert_eq!(store.schema_version().unwrap(), 9);
     drop(store);
 
     assert_eq!(tables(&database, &before_columns), before);

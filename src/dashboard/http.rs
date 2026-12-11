@@ -2085,10 +2085,11 @@ fn send_direct_post(
         return respond_status(writer, Status::Unavailable);
     };
     let ids = crate::ProcessIds::default();
+    let directories = crate::InheritedDirectories::from_environment();
     let runtime = crate::LifecycleRuntime {
         state_directory: front.files.state(),
-        home_directory: None,
-        agent_config: crate::AgentConfigDirectories::default(),
+        home_directory: directories.home(),
+        agent_config: directories.agent_config(),
         cwd: Path::new("/"),
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,
@@ -2171,10 +2172,11 @@ fn send_operator_post(
         return respond_status(writer, Status::Unavailable);
     };
     let ids = crate::ProcessIds::default();
+    let directories = crate::InheritedDirectories::from_environment();
     let runtime = crate::LifecycleRuntime {
         state_directory: front.files.state(),
-        home_directory: None,
-        agent_config: crate::AgentConfigDirectories::default(),
+        home_directory: directories.home(),
+        agent_config: directories.agent_config(),
         cwd: Path::new("/"),
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,
@@ -2279,10 +2281,11 @@ fn send_coordination_review(
         return respond_status(writer, Status::Unavailable);
     };
     let ids = crate::ProcessIds::default();
+    let directories = crate::InheritedDirectories::from_environment();
     let runtime = crate::LifecycleRuntime {
         state_directory: front.files.state(),
-        home_directory: None,
-        agent_config: crate::AgentConfigDirectories::default(),
+        home_directory: directories.home(),
+        agent_config: directories.agent_config(),
         cwd: Path::new("/"),
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,
