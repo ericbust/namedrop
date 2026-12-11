@@ -335,20 +335,27 @@ fn mac_arguments_environment(buffer: &[u8]) -> Option<(Vec<String>, Vec<String>)
     let rest = &rest[rest.iter().position(|b| *b != 0)?..];
     let mut fields = split_arguments(rest);
     let arguments = fields.by_ref().take(argc).collect::<Vec<_>>();
-    (arguments.len() == argc).then(|| (arguments, fields.filter(|s| !s.is_empty()).collect()))
+    (arguments.len() == argc).then(|| (arguments, fields.take_while(|s| !s.is_empty()).collect()))
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn process_environment(pid: u32) -> Option<Vec<String>> {
+pub(crate) fn process_argv_environment(pid: u32) -> Option<(Vec<String>, Option<Vec<String>>)> {
     let buffer = process_arguments_environment(pid)?;
-    let (_, environment) = mac_arguments_environment(&buffer)?;
-    Some(environment)
+    let (argv, environment) = mac_arguments_environment(&buffer)?;
+    Some((argv, (!environment.is_empty()).then_some(environment)))
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn process_environment(pid: u32) -> Option<Vec<String>> {
-    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    Some(split_arguments(&bytes).filter(|s| !s.is_empty()).collect())
+pub(crate) fn process_argv_environment(pid: u32) -> Option<(Vec<String>, Option<Vec<String>>)> {
+    let argv = process_arguments(pid)?;
+    let environment = std::fs::read(format!("/proc/{pid}/environ"))
+        .ok()
+        .map(|bytes| {
+            split_arguments(&bytes)
+                .take_while(|s| !s.is_empty())
+                .collect()
+        });
+    Some((argv, environment))
 }
 
 fn split_arguments(bytes: &[u8]) -> impl Iterator<Item = String> {
@@ -483,6 +490,21 @@ mod tests {
     use super::*;
     use crate::{ProcessIds, SystemClock, mux::fake::FakeMux};
     use std::path::Path;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_environment_stops_before_kernel_trailer() {
+        let mut buffer = 2_i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(
+            b"/opt/agy\0\0agy\0--sandbox\0NAMEDROP_FIXTURE=1\0\0AGY_ENABLE_SHARED_SERVER=1\0",
+        );
+        let (argv, env) = mac_arguments_environment(&buffer).unwrap();
+        assert_eq!(argv, ["agy", "--sandbox"]);
+        assert_eq!(env, ["NAMEDROP_FIXTURE=1"]);
+        let mut empty = 1_i32.to_ne_bytes().to_vec();
+        empty.extend_from_slice(b"/opt/agy\0agy\0\0trailer\0");
+        assert!(mac_arguments_environment(&empty).unwrap().1.is_empty());
+    }
 
     /// The line a terminal attempt types names its location with the flags of
     /// the endpoint's kind: Herdr's for Herdr, as before, and the neutral

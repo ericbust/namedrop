@@ -2376,10 +2376,14 @@ fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
     for (args, enabled, mode) in [
         (vec!["remote-control"], false, "outside_pane"),
         (vec!["--remote-agent"], false, "outside_pane"),
-        (vec!["--sandbox"], false, "outside_pane"),
+        (vec!["--sandbox"], false, "local"),
         (vec!["acp"], false, "outside_pane"),
         (vec!["server"], true, "outside_pane"),
-        (vec![], true, "unknown"),
+        (vec!["server", "status"], false, "outside_pane"),
+        (vec!["-remote-agent"], false, "outside_pane"),
+        (vec!["--remote-agent=false"], false, "local"),
+        (vec!["--remote-agent=invalid"], false, "unknown"),
+        (vec![], true, "shared_server_variable"),
         (vec![], false, "local"),
     ] {
         let f = Fixture::new();
@@ -2394,7 +2398,7 @@ fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
             "pane-1",
             Some(PaneProcess {
                 shell_pid: Some(1),
-                foreground_group: Some(process.pid()),
+                foreground_group: None,
                 foreground_pids: vec![process.pid()],
                 tty: None,
             }),
@@ -2402,15 +2406,14 @@ fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
         let report = diagnose_collaboration(&f.runtime());
         let warnings = issues_with(&report, "ND-SESSION-005");
         let blocked = mode == "outside_pane";
-        assert_eq!(
-            warnings.len(),
-            usize::from(mode != "local"),
-            "{args:?}: {report:?}"
-        );
-        if mode == "unknown" {
-            assert_eq!(warnings[0].severity, HealthSeverity::Notice);
-            assert_eq!(warnings[0].diagnostic["mode"], "unknown");
-            assert!(warnings[0].explanation.contains("Mentions work if"));
+        assert_eq!(warnings.len(), usize::from(blocked), "{args:?}: {report:?}");
+        let info = issues_with(&report, "ND-SESSION-006");
+        assert_eq!(info.len(), usize::from(mode == "shared_server_variable"));
+        if mode == "shared_server_variable" {
+            assert_eq!(info[0].severity, HealthSeverity::Info);
+            assert!(info[0].explanation.contains("AGY_ENABLE_SHARED_SERVER=1"));
+            assert!(info[0].explanation.contains("If this agy attaches"));
+            assert!(!info[0].explanation.contains("could not check"));
         }
         if blocked {
             assert_eq!(warnings[0].severity, HealthSeverity::Blocked);
@@ -2462,21 +2465,117 @@ fn doctor_reports_unknown_antigravity_process_without_claiming_it_is_local() {
         .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
     f.host.missing_session.set(true);
     let report = diagnose_collaboration(&f.runtime());
-    let warning = issues_with(&report, "ND-SESSION-005")[0];
-    assert_eq!(warning.diagnostic["mode"], "unknown");
-    assert_eq!(warning.severity, HealthSeverity::Notice);
-    assert!(
-        warning
-            .explanation
-            .contains("could not check how agy was started")
-    );
-    assert!(warning.explanation.contains("Mentions work if"));
-    assert!(warning.repair.command.is_none());
-    assert!(warning.repair.operation.is_none());
+    assert!(issues_with(&report, "ND-SESSION-005").is_empty());
+    assert!(issues_with(&report, "ND-SESSION-006").is_empty());
     assert!(
         issues_with(&report, "ND-SESSION-002")[0]
             .repair
             .prompt
             .contains("first prompt")
     );
+}
+
+#[test]
+fn doctor_unknown_antigravity_mode_does_not_change_status() {
+    for endpoint in ["hc:test", "rex:/tmp/remote.sock"] {
+        let f = Fixture::at(endpoint);
+        f.register();
+        f.host
+            .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+        fs::create_dir_all(f.home.join(".gemini/antigravity-cli")).unwrap();
+        install_integration_package(
+            &f.home,
+            AgentRuntime::Antigravity,
+            &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+            &f.root,
+        )
+        .unwrap();
+        let local = agy_modes::process(&f.root.join("fake-local"), &[], false, |program| {
+            binary::command(program)
+        });
+        f.host.set_process(
+            "pane-1",
+            Some(PaneProcess {
+                foreground_pids: vec![local.pid()],
+                ..Default::default()
+            }),
+        );
+        let before = diagnose_collaboration(&f.runtime());
+        assert_eq!(before.status, HealthStatus::Healthy, "{before:?}");
+        f.host.set_process("pane-1", Some(PaneProcess::default()));
+        let after = diagnose_collaboration(&f.runtime());
+        assert_eq!(after.status, before.status, "{after:?}");
+        assert!(issues_with(&after, "ND-SESSION-005").is_empty());
+        assert!(issues_with(&after, "ND-SESSION-006").is_empty());
+        let shared = agy_modes::process(&f.root.join("fake-shared"), &[], true, |program| {
+            binary::command(program)
+        });
+        f.host.set_process(
+            "pane-1",
+            Some(PaneProcess {
+                foreground_pids: vec![shared.pid()],
+                ..Default::default()
+            }),
+        );
+        let after = diagnose_collaboration(&f.runtime());
+        assert_eq!(after.status, before.status, "{after:?}");
+        assert!(issues_with(&after, "ND-SESSION-005").is_empty());
+        let info = issues_with(&after, "ND-SESSION-006");
+        assert_eq!(info.len(), 1, "{after:?}");
+        assert_eq!(info[0].severity, HealthSeverity::Info);
+    }
+}
+
+#[test]
+fn doctor_keeps_registered_codex_addresses_available_under_shared_server() {
+    let f = Fixture::new();
+    f.register();
+    let _server = codex_app_server::start_server(&f.home.join(".codex"));
+    f.host
+        .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Codex)));
+    install_integration_package(
+        &f.home,
+        AgentRuntime::Codex,
+        &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+        &f.root,
+    )
+    .unwrap();
+    fs::write(
+        f.home.join(".codex/config.toml"),
+        format!(
+            "[sandbox_workspace_write]\nwritable_roots = [{:?}]\n",
+            fs::canonicalize(&f.root)
+                .unwrap()
+                .join("deferred-commands")
+                .to_str()
+                .unwrap()
+        ),
+    )
+    .unwrap();
+    let report = diagnose_collaboration(&f.runtime());
+    assert_eq!(issues_with(&report, "ND-SESSION-003").len(), 1);
+    assert_eq!(report.available_agents, 1, "{report:?}");
+}
+
+#[test]
+fn doctor_keeps_refused_bind_for_codex_under_shared_server() {
+    let f = Fixture::at(REX);
+    f.register();
+    let _server = codex_app_server::start_server(&f.home.join(".codex"));
+    f.host.open_pane("workspace-1", |space| {
+        space.pane(UNBOUND).codex().idle().unreported("4242@1")
+    });
+    let refusals = f.root.join("rex/refusals");
+    fs::create_dir_all(&refusals).unwrap();
+    fs::write(refusals.join(format!("{}.json", UNBOUND.strip_prefix("block:").unwrap())),
+        json!({"block":UNBOUND,"endpoint":REX,"condition":"not_in_group","session":"nested-session","foreground":"4242@1","at_ms":100}).to_string()).unwrap();
+    let report = diagnose_collaboration(&f.runtime());
+    assert_eq!(
+        issues_with(&report, "ND-SESSION-003").len(),
+        1,
+        "{report:?}"
+    );
+    let refused = issues_with(&report, "ND-SESSION-004");
+    assert_eq!(refused.len(), 1, "{report:?}");
+    assert_eq!(refused[0].diagnostic["pane_id"], UNBOUND);
 }

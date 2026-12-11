@@ -47,7 +47,8 @@ pub fn process(
         .arg0("agy")
         .process_group(0)
         .args(args)
-        .env_remove("AGY_ENABLE_SHARED_SERVER");
+        .env_remove("AGY_ENABLE_SHARED_SERVER")
+        .env("NAMEDROP_FIXTURE", "1");
     if enabled {
         command.env("AGY_ENABLE_SHARED_SERVER", "1");
     }
@@ -62,4 +63,21 @@ pub fn process(
         .unwrap();
     assert_eq!(ready, "ready\n");
     Process(child)
+}
+
+pub fn launcher(root: &Path) -> std::path::PathBuf {
+    fs::create_dir_all(root).unwrap();
+    let source = root.join("launcher.c");
+    let program = root.join("launcher");
+    fs::write(&source, "#include <unistd.h>\n#include <sys/wait.h>\nint main(int argc, char **argv) { if (argc < 3) return 2; pid_t child = fork(); if (child == 0) { execv(argv[2], argv + 2); _exit(127); } int status; if (child < 0 || waitpid(child, &status, 0) < 0) return 3; return WIFEXITED(status) ? WEXITSTATUS(status) : 4; }\n").unwrap();
+    assert!(
+        Command::new("cc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&program)
+            .status()
+            .unwrap()
+            .success()
+    );
+    program
 }

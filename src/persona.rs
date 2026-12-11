@@ -318,6 +318,7 @@ where
     }
     rows.push_str(":\n");
     let mut compared_rows = rows.clone();
+    let agy_modes = crate::agy_modes::modes(runtime.mux, &setup.panes);
     for address in listed {
         let registered = setup.registered_address_ids.contains(&address.id);
         let mine = self_address.as_ref() == Some(&address.id);
@@ -327,11 +328,9 @@ where
             if mine { " (you)" } else { "" },
             quoted_persona(address),
         );
-        let note = if setup.panes.iter().any(|pane| {
-            address.pane_id.as_deref() == Some(&pane.pane_id)
-                && crate::agy_modes::pane_mode(runtime.mux, pane)
-                    == crate::agy_modes::Mode::OutsidePane
-        }) {
+        let note = if address.pane_id.as_deref().and_then(|id| agy_modes.get(id))
+            == Some(&crate::agy_modes::Mode::OutsidePane)
+        {
             crate::agy_modes::ROSTER
         } else {
             selection_note(address, registered, paused)

@@ -1695,29 +1695,27 @@ fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
 }
 
 #[test]
-fn antigravity_only_outside_pane_mode_refuses_binding() {
-    let state = std::env::temp_dir().join(format!("nd-agy-no-bind-{}", std::process::id()));
-    let process = plain_block().var(HOOK_RUNTIME, "antigravity");
-    for mode in [
-        crate::agy_modes::Mode::OutsidePane,
-        crate::agy_modes::Mode::Unknown,
-        crate::agy_modes::Mode::Local,
+fn antigravity_hook_guard_uses_inherited_ancestors() {
+    let root = std::env::temp_dir().join(format!("nd-agy-inherited-{}", std::process::id()));
+    for (args, enabled, allowed) in [
+        (vec!["remote-control"], false, false),
+        (vec!["server", "status"], false, false),
+        (vec!["--sandbox"], false, true),
+        (vec![], true, true),
     ] {
-        let result = context_hook_in_mode(
-            &state,
-            r#"{"hook_event_name":"SessionStart","session_id":"remote-session"}"#,
-            &process,
-            &ThisMachine,
-            100,
-            mode,
+        let process = crate::agy_modes::fixture::process(
+            &root,
+            &args,
+            enabled,
+            crate::agy_modes::fixture_command,
         );
+        let inherited = Scripted::default().ancestors(&[u32::MAX, process.pid()]);
         assert_eq!(
-            result.location.is_none(),
-            mode == crate::agy_modes::Mode::OutsidePane
+            crate::hook_adapter::HookAdapter::Antigravity.hooks_in_pane(&inherited),
+            allowed
         );
-        if mode == crate::agy_modes::Mode::OutsidePane {
-            assert!(!state.exists());
-        }
+        assert!(crate::hook_adapter::HookAdapter::Native.hooks_in_pane(&inherited));
     }
-    let _ = std::fs::remove_dir_all(state);
+    assert!(crate::hook_adapter::HookAdapter::Antigravity.hooks_in_pane(&Scripted::default()));
+    std::fs::remove_dir_all(root).unwrap();
 }

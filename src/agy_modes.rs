@@ -3,9 +3,9 @@ use std::path::Path;
 
 pub(crate) const SUMMARY: &str =
     "Antigravity runs hooks outside this pane, so Namedrop cannot connect its session.";
-pub(crate) const EXPLANATION: &str = "Antigravity remote-control, --remote-agent, --sandbox, acp and the shared server run hooks outside the pane. Namedrop cannot bind that session to this pane, so mentions to it stay queued. Sending another prompt or installing the hooks again does not help.";
-pub(crate) const UNKNOWN: &str = "Namedrop could not check how agy was started. Mentions work if Antigravity hooks run in this pane.";
-pub(crate) const FIX: &str = "Restart agy in this pane without remote-control, --remote-agent, --sandbox or acp, and without AGY_ENABLE_SHARED_SERVER. Start it directly in the pane instead of using agy server.";
+pub(crate) const EXPLANATION: &str = "Antigravity remote-control, --remote-agent, acp and server run hooks outside the pane. Namedrop cannot bind that session to this pane, so mentions to it stay queued. Sending another prompt or installing the hooks again does not help.";
+pub(crate) const SHARED_SERVER: &str = "AGY_ENABLE_SHARED_SERVER=1 is set. If this agy attaches to a shared server, its hooks may not reach this pane.";
+pub(crate) const FIX: &str = "Restart agy in this pane without remote-control, --remote-agent or acp. Start it directly in the pane instead of using agy server.";
 pub(crate) const ROSTER: &str =
     "unavailable; Antigravity hooks run outside the pane; see namedrop doctor";
 
@@ -13,6 +13,7 @@ pub(crate) const ROSTER: &str =
 pub(crate) enum Mode {
     Local,
     OutsidePane,
+    SharedServerVariable,
     Unknown,
 }
 
@@ -49,12 +50,29 @@ fn parse(argv: Option<&[String]>, environment: Option<&[String]>) -> Mode {
         .position(|arg| arg == "--")
         .unwrap_or(args.len())];
     if args
-        .iter()
-        .any(|arg| matches!(arg.split('=').next(), Some("--remote-agent" | "--sandbox")))
-        || args
-            .first()
-            .is_some_and(|arg| matches!(arg.as_str(), "remote-control" | "acp"))
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "remote-control" | "acp" | "server"))
     {
+        return Mode::OutsidePane;
+    }
+    let mut remote_agent = false;
+    for arg in args {
+        let flag = arg.strip_prefix("--").or_else(|| arg.strip_prefix('-'));
+        let Some(flag) = flag else { break };
+        let (name, value) = flag.split_once('=').map_or((flag, "true"), |pair| pair);
+        if !matches!(name, "remote-agent" | "sandbox") {
+            continue;
+        }
+        let enabled = match value {
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => true,
+            "0" | "f" | "F" | "FALSE" | "false" | "False" => false,
+            _ => return Mode::Unknown,
+        };
+        if name == "remote-agent" {
+            remote_agent = enabled;
+        }
+    }
+    if remote_agent {
         return Mode::OutsidePane;
     }
     let Some(environment) = environment else {
@@ -63,67 +81,90 @@ fn parse(argv: Option<&[String]>, environment: Option<&[String]>) -> Mode {
     let shared_enabled = environment
         .iter()
         .any(|entry| entry == "AGY_ENABLE_SHARED_SERVER=1");
-    if args.first().is_some_and(|arg| arg == "server") && shared_enabled {
-        Mode::OutsidePane
-    } else if shared_enabled
-        || args
-            .iter()
-            .skip(1)
-            .any(|arg| matches!(arg.as_str(), "remote-control" | "acp" | "server"))
+    if args
+        .iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_str(), "remote-control" | "acp" | "server"))
     {
         Mode::Unknown
+    } else if shared_enabled {
+        Mode::SharedServerVariable
     } else {
         Mode::Local
     }
 }
 
-fn process_mode(pid: u32) -> Mode {
-    let argv = crate::terminal::process_arguments(pid);
-    let environment = crate::terminal::process_environment(pid);
-    parse(argv.as_deref(), environment.as_deref())
+pub(crate) fn modes<'a>(
+    mux: &impl MuxRead,
+    panes: &'a [DiscoveredPane],
+) -> std::collections::BTreeMap<&'a str, Mode> {
+    panes
+        .iter()
+        .filter(|pane| pane_agent_runtime(pane) == Some(AgentRuntime::Antigravity))
+        .map(|pane| (pane.pane_id.as_str(), pane_mode(mux, pane)))
+        .collect()
 }
 
 pub(crate) fn pane_mode(mux: &impl MuxRead, pane: &DiscoveredPane) -> Mode {
     if pane_agent_runtime(pane) != Some(AgentRuntime::Antigravity) {
         return Mode::Local;
     }
-    let Some(pids) = crate::terminal::foreground_process_ids(mux, &pane.pane_id) else {
+    let Ok(process) = mux.process(&crate::mux::PaneId::new(&pane.pane_id)) else {
         return Mode::Unknown;
     };
-    let mut mode = Mode::Unknown;
-    let mut unreadable = false;
-    for pid in pids {
-        let Some(argv) = crate::terminal::process_arguments(pid) else {
-            unreadable = true;
+    foreground_mode(
+        process.foreground_group,
+        &process.foreground_pids,
+        crate::terminal::process_argv_environment,
+        |pid| crate::terminal::ancestor_pids(pid).collect(),
+    )
+}
+
+fn foreground_mode(
+    leader: Option<u32>,
+    pids: &[u32],
+    read: impl Fn(u32) -> Option<(Vec<String>, Option<Vec<String>>)>,
+    ancestors: impl Fn(u32) -> Vec<u32>,
+) -> Mode {
+    let mut observed = Vec::new();
+    for pid in leader
+        .into_iter()
+        .chain(pids.iter().copied().filter(|pid| Some(*pid) != leader))
+    {
+        let Some((argv, environment)) = read(pid) else {
             continue;
         };
         if agy_arguments(&argv).is_none() {
             continue;
         }
-        let observed = process_mode(pid);
-        if observed == Mode::OutsidePane {
-            return observed;
+        let mode = parse(Some(&argv), environment.as_deref());
+        if Some(pid) == leader {
+            return mode;
         }
-        unreadable |= observed == Mode::Unknown;
-        mode = observed;
+        observed.push((pid, mode));
     }
-    if unreadable { Mode::Unknown } else { mode }
+    let outer = observed
+        .iter()
+        .filter(|(pid, _)| {
+            let parents = ancestors(*pid);
+            !observed.iter().any(|(other, _)| parents.contains(other))
+        })
+        .map(|(_, mode)| *mode)
+        .collect::<Vec<_>>();
+    if outer.contains(&Mode::Local) {
+        Mode::Local
+    } else {
+        outer.first().copied().unwrap_or(Mode::Unknown)
+    }
 }
 
 pub(crate) fn hook_mode(ancestors: &[u32]) -> Mode {
-    let mut unreadable = false;
     for &pid in ancestors {
-        let Some(argv) = crate::terminal::process_arguments(pid) else {
-            unreadable = true;
+        let Some((argv, environment)) = crate::terminal::process_argv_environment(pid) else {
             continue;
         };
         if agy_arguments(&argv).is_some() {
-            let mode = process_mode(pid);
-            return if unreadable && mode == Mode::Local {
-                Mode::Unknown
-            } else {
-                mode
-            };
+            return parse(Some(&argv), environment.as_deref());
         }
     }
     Mode::Unknown
@@ -133,85 +174,143 @@ pub(crate) fn hook_mode(ancestors: &[u32]) -> Mode {
 mod tests {
     use super::*;
 
+    fn classify(args: &[&str], env: Option<&[&str]>) -> Mode {
+        let argv = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let env = env.map(|entries| entries.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        parse(Some(&argv), env.as_deref())
+    }
+
     #[test]
     fn argv_and_environment_modes() {
         for (argv, env, expected) in [
-            (Some(vec!["agy"]), Some(vec![]), Mode::Local),
+            (vec!["agy"], Some(vec![]), Mode::Local),
+            (vec!["agy", "--sandbox"], Some(vec![]), Mode::Local),
+            (vec!["agy", "--sandbox=true"], Some(vec![]), Mode::Local),
             (
-                Some(vec!["/opt/bin/agy", "remote-control"]),
-                None,
-                Mode::OutsidePane,
-            ),
-            (Some(vec!["agy", "acp"]), Some(vec![]), Mode::OutsidePane),
-            (
-                Some(vec!["agy", "--remote-agent"]),
-                Some(vec![]),
-                Mode::OutsidePane,
-            ),
-            (
-                Some(vec!["agy", "--sandbox=true"]),
-                Some(vec![]),
-                Mode::OutsidePane,
-            ),
-            (
-                Some(vec!["agy", "--sandbox"]),
-                Some(vec![]),
-                Mode::OutsidePane,
-            ),
-            (
-                Some(vec!["agy", "server"]),
+                vec!["agy"],
                 Some(vec!["AGY_ENABLE_SHARED_SERVER=1"]),
-                Mode::OutsidePane,
+                Mode::SharedServerVariable,
             ),
+            (vec!["agy"], None, Mode::Unknown),
+            (vec![], Some(vec![]), Mode::Unknown),
+            (vec!["sh", "agy", "acp"], Some(vec![]), Mode::Unknown),
+            (vec!["node", "/opt/agy", "acp"], None, Mode::OutsidePane),
             (
-                Some(vec!["agy", "server"]),
-                Some(vec!["AGY_ENABLE_SHARED_SERVER=0"]),
-                Mode::Local,
-            ),
-            (
-                Some(vec!["agy"]),
-                Some(vec!["AGY_ENABLE_SHARED_SERVER=1"]),
-                Mode::Unknown,
-            ),
-            (Some(vec!["agy", "server"]), None, Mode::Unknown),
-            (Some(vec!["agy"]), None, Mode::Unknown),
-            (None, Some(vec![]), Mode::Unknown),
-            (Some(vec![]), Some(vec![]), Mode::Unknown),
-            (
-                Some(vec!["agy", "help", "server"]),
-                Some(vec!["AGY_ENABLE_SHARED_SERVER=1"]),
-                Mode::Unknown,
-            ),
-            (
-                Some(vec!["agy", "--", "--sandbox"]),
+                vec!["agy", "--", "--remote-agent"],
                 Some(vec![]),
                 Mode::Local,
             ),
             (
-                Some(vec!["agy", "-p", "remote-control"]),
+                vec!["agy", "-p", "remote-control"],
                 Some(vec![]),
                 Mode::Unknown,
-            ),
-            (Some(vec!["sh", "agy", "acp"]), Some(vec![]), Mode::Unknown),
-            (
-                Some(vec!["node", "/opt/agy", "acp"]),
-                Some(vec![]),
-                Mode::OutsidePane,
-            ),
-            (
-                Some(vec!["agy", "server"]),
-                Some(vec!["OTHER_AGY_ENABLE_SHARED_SERVER=1"]),
-                Mode::Local,
             ),
         ] {
-            let argv = argv.map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>());
-            let env = env.map(|v| v.into_iter().map(str::to_owned).collect::<Vec<_>>());
             assert_eq!(
-                parse(argv.as_deref(), env.as_deref()),
+                classify(&argv, env.as_deref()),
                 expected,
                 "{argv:?} {env:?}"
             );
         }
+        for (argv, expected) in [
+            (
+                vec!["agy", "--remote-agent=true", "-remote-agent=False"],
+                Mode::Local,
+            ),
+            (
+                vec!["agy", "-remote-agent=0", "--remote-agent=T"],
+                Mode::OutsidePane,
+            ),
+            (vec!["agy", "-remote-agent", "false"], Mode::OutsidePane),
+            (vec!["agy", "prompt", "--remote-agent"], Mode::Local),
+        ] {
+            assert_eq!(classify(&argv, Some(&[])), expected, "{argv:?}");
+        }
+        assert_eq!(parse(None, None), Mode::Unknown);
+        for command in ["remote-control", "acp", "server"] {
+            for env in [None, Some(vec![]), Some(vec!["AGY_ENABLE_SHARED_SERVER=1"])] {
+                for action in ["start", "status", "stop", "restart", "run"] {
+                    assert_eq!(
+                        classify(&["agy", command, action], env.as_deref()),
+                        Mode::OutsidePane
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn go_remote_agent_boolean_flags() {
+        for prefix in ["-", "--"] {
+            assert_eq!(
+                classify(&["agy", &format!("{prefix}remote-agent")], Some(&[])),
+                Mode::OutsidePane
+            );
+            for (values, expected) in [
+                (
+                    &["1", "t", "T", "TRUE", "true", "True"][..],
+                    Mode::OutsidePane,
+                ),
+                (&["0", "f", "F", "FALSE", "false", "False"][..], Mode::Local),
+                (&["", "yes", "Truee", "2", "truE"][..], Mode::Unknown),
+            ] {
+                for value in values {
+                    let flag = format!("{prefix}remote-agent={value}");
+                    assert_eq!(classify(&["agy", &flag], Some(&[])), expected, "{flag}");
+                    let sandbox = format!("{prefix}sandbox={value}");
+                    let sandbox_mode = if expected == Mode::Unknown {
+                        Mode::Unknown
+                    } else {
+                        Mode::Local
+                    };
+                    assert_eq!(
+                        classify(&["agy", &sandbox], Some(&[])),
+                        sandbox_mode,
+                        "{sandbox}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn foreground_prefers_pane_agy_and_ignores_unreadable_members() {
+        let read = |pid| match pid {
+            10 => Some((vec!["agy".into()], Some(vec![]))),
+            20 => Some((
+                vec!["agy".into(), "remote-control".into(), "status".into()],
+                Some(vec![]),
+            )),
+            30 => Some((
+                vec!["agy".into(), "-p".into(), "remote-control".into()],
+                Some(vec![]),
+            )),
+            _ => None,
+        };
+        for nested in [20, 30] {
+            for pids in [vec![99, nested, 10], vec![10, nested, 99]] {
+                assert_eq!(
+                    foreground_mode(Some(10), &pids, read, |_| vec![]),
+                    Mode::Local
+                );
+                assert_eq!(
+                    foreground_mode(None, &pids, read, |pid| if pid == nested {
+                        vec![10]
+                    } else {
+                        vec![]
+                    }),
+                    Mode::Local
+                );
+            }
+        }
+        assert_eq!(
+            foreground_mode(None, &[99, 10], read, |_| vec![]),
+            Mode::Local
+        );
+        assert_eq!(
+            foreground_mode(None, &[99], read, |_| vec![]),
+            Mode::Unknown
+        );
     }
 }
 
@@ -228,12 +327,13 @@ mod process_tests {
         let root = std::env::temp_dir().join(format!("nd-agy-modes-{}", std::process::id()));
         for (args, enabled, expected) in [
             (vec!["server"], true, Mode::OutsidePane),
-            (vec!["server"], false, Mode::Local),
+            (vec!["server"], false, Mode::OutsidePane),
             (vec!["remote-control"], false, Mode::OutsidePane),
             (vec![], false, Mode::Local),
         ] {
             let process = fixture::process(&root, &args, enabled, fixture_command);
-            assert_eq!(process_mode(process.pid()), expected);
+            let (argv, env) = crate::terminal::process_argv_environment(process.pid()).unwrap();
+            assert_eq!(parse(Some(&argv), env.as_deref()), expected);
             assert_eq!(hook_mode(&[process.pid()]), expected);
         }
         assert_eq!(hook_mode(&[u32::MAX]), Mode::Unknown);
@@ -244,6 +344,6 @@ mod process_tests {
 #[cfg(test)]
 pub(crate) fn fixture_command(program: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.env_clear();
+    command.env_clear().env("NAMEDROP_FIXTURE", "1");
     command
 }

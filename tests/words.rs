@@ -2057,12 +2057,12 @@ fn antigravity_mode_warning_words(words: &mut Words, root: &Path) {
         let clock = SystemClock;
         let runtime = f.runtime(&mux, &clock, &ids, endpoint, Some("s1"), Some("p1"));
         execute_lifecycle_operation("activate", json!({"confirmed":true}), &runtime).unwrap();
-        for known in [false, true] {
+        for (known, shared) in [(false, false), (true, false), (true, true)] {
             let process = known.then(|| {
                 agy_modes::process(
                     &f.root.join("fake-process"),
-                    &["remote-control"],
-                    false,
+                    if shared { &[] } else { &["remote-control"] },
+                    shared,
                     |program| binary::command(program),
                 )
             });
@@ -2071,18 +2071,26 @@ fn antigravity_mode_warning_words(words: &mut Words, root: &Path) {
                     "p1",
                     Some(PaneProcess {
                         shell_pid: Some(1),
-                        foreground_group: Some(process.pid()),
+                        foreground_group: None,
                         foreground_pids: vec![process.pid()],
                         tty: None,
                     }),
                 );
             }
             let report = diagnose_collaboration(&runtime);
-            assert!(
+            assert_eq!(
+                known && !shared,
                 report
                     .issues
                     .iter()
                     .any(|issue| issue.code == "ND-SESSION-005")
+            );
+            assert_eq!(
+                shared,
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "ND-SESSION-006")
             );
             if endpoint.starts_with("hc:") {
                 let text = render_health_report_to_text(&report);

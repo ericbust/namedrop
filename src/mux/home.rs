@@ -138,31 +138,7 @@ pub const HOOK_RUNTIME: &str = "NAMEDROP_HOOK_RUNTIME";
 /// Codex app server that outlived the Codex that started it, still speaks
 /// Rex's words, and records its turn nowhere.
 pub fn context_hook(state: &Path, input: &str, inherited: &dyn Inherited) -> HookHome {
-    let mode = if set(inherited, HOOK_RUNTIME).as_deref() == Some("antigravity") {
-        crate::agy_modes::hook_mode(&inherited.ancestors())
-    } else {
-        crate::agy_modes::Mode::Local
-    };
-    context_hook_in_mode(state, input, inherited, &ThisMachine, now_ms(), mode)
-}
-
-fn context_hook_in_mode(
-    state: &Path,
-    input: &str,
-    inherited: &dyn Inherited,
-    local: &dyn LocalProcesses,
-    now_ms: u64,
-    mode: crate::agy_modes::Mode,
-) -> HookHome {
-    if mode == crate::agy_modes::Mode::OutsidePane {
-        return HookHome {
-            kind: resolve(&Flags::default(), inherited)
-                .as_ref()
-                .map_or(MuxKind::Rex, Home::kind),
-            location: None,
-        };
-    }
-    context_hook_on(state, input, inherited, local, now_ms)
+    context_hook_on(state, input, inherited, &ThisMachine, now_ms())
 }
 
 pub(crate) fn context_hook_on(

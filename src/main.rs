@@ -42,11 +42,16 @@ use std::{os::unix::fs::PermissionsExt, time::SystemTime};
 type Runtime<'a> = LifecycleRuntime<'a, Arc<dyn Mux>, SystemClock, ProcessIds>;
 
 fn main() -> ExitCode {
+    let inherited: &dyn Inherited = &namedrop::mux::home::ThisProcess;
     let gate_args: Vec<_> = env::args_os().skip(1).collect();
     if gate_args
         .first()
         .is_some_and(|arg| arg == "--antigravity-pre-tool-use")
     {
+        if !namedrop::hook_adapter::HookAdapter::Antigravity.hooks_in_pane(inherited) {
+            println!("{{\"decision\":\"ask\"}}");
+            return ExitCode::SUCCESS;
+        }
         let mut input = Vec::new();
         let decision = match gate_args.as_slice() {
             [_, executable, state] if io::stdin().read_to_end(&mut input).is_ok() => {
@@ -68,7 +73,6 @@ fn main() -> ExitCode {
         unsafe { env::remove_var(namedrop::RUNTIME_REEXEC_ATTEMPT) };
     }
     namedrop::runtime_remember_reexec_attempt(attempt);
-    let inherited: &dyn Inherited = &namedrop::mux::home::ThisProcess;
     // The contract query reads no state and makes no Rex call, so an
     // updater can ask it of any runtime, a retired state's included.
     if env::args_os().skip(1).eq(["--runtime-info"]) {
@@ -1872,7 +1876,7 @@ fn run_context_hook(
         let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
         return ExitCode::SUCCESS;
     };
-    if !adapter.hooks_in_pane() {
+    if !adapter.hooks_in_pane(inherited) {
         let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
         return ExitCode::SUCCESS;
     }

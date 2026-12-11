@@ -381,3 +381,33 @@ fn antigravity_gate_replays_current_describe_outputs_in_full() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[path = "support/agy_modes.rs"]
+mod agy_modes;
+
+#[test]
+fn outside_pane_context_stop_and_tool_hooks_leave_no_state() {
+    use std::os::unix::process::CommandExt;
+    let root = binary::scratch_home().join("agy-outside");
+    let program = agy_modes::launcher(&root);
+    let state = root.join("state");
+    for (args, input, expected) in [
+        (vec!["hook", "session-start", "--state-directory", state.to_str().unwrap()], include_str!("../experimental/agy/fixtures/hook-SessionStart.json").to_owned(), json!({})),
+        (vec!["hook", "user-prompt-submit", "--state-directory", state.to_str().unwrap()], include_str!("../experimental/agy/fixtures/hook-PreInvocation.json").to_owned(), json!({})),
+        (vec!["hook", "stop", "--state-directory", state.to_str().unwrap()], include_str!("../experimental/agy/fixtures/hook-Stop.json").to_owned(), json!({})),
+        (vec!["--antigravity-pre-tool-use", binary::namedrop_path(), state.to_str().unwrap()], json!({"hookEventName":"PreToolUse","conversationId":"outside","toolCall":{"id":"t","name":"run_command","args":{"CommandLine":format!("'{}' --plugin-state '{}' doctor", binary::namedrop_path(), state.display())}}}).to_string(), json!({"decision":"ask"})),
+    ] {
+        let mut child = binary::command(&program).arg0("agy").arg("remote-control")
+            .arg(binary::namedrop_path()).args(&args)
+            .env("NAMEDROP_HOOK_RUNTIME", "antigravity")
+            .env("HERDR_BIN_PATH", "/must-not-run").env("REX_BIN_PATH", "/must-not-run")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        if let Err(error) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), expected, "{args:?}");
+        assert!(!state.exists(), "{args:?}");
+    }
+}

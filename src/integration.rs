@@ -666,9 +666,6 @@ where
     let Some(agent_runtime) = pane_agent_runtime(pane) else {
         return Ok(());
     };
-    if crate::agy_modes::pane_mode(runtime.mux, pane) == crate::agy_modes::Mode::OutsidePane {
-        return Ok(());
-    }
     let Some(agent_session_id) = pane.agent_session_id() else {
         return Ok(());
     };
@@ -688,6 +685,9 @@ where
     // installed: it would be asked to register capabilities it was not primed
     // with. The Attention Item the failed refresh opened carries the reason.
     if installation.failed(agent_runtime) {
+        return Ok(());
+    }
+    if crate::agy_modes::pane_mode(runtime.mux, pane) == crate::agy_modes::Mode::OutsidePane {
         return Ok(());
     }
     let address = StateStore::open(runtime.state_directory)
