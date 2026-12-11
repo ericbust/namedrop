@@ -148,7 +148,7 @@ atomically with mode 0600 on completion or shutdown. Do not run two profiles
 against the same agy login at once. After a kept run, use
 `testbed/testbed stop --profile test-agy` before starting another profile.
 
-Rex currently covers agy startup and hook-policy proof with
-`testbed/testbed rex up --link . --profile rex-agy --fresh --yes --agents claude,codex,agy`.
-Use `testbed/testbed rex down --profile rex-agy` afterward. Rex agy round trips
-and Herdr app agy steps are pending; they are not claimed by that startup proof.
+On Rex, `testbed/testbed rex up --link . --profile rex-agy --fresh --yes --agents claude,codex,agy`
+starts agy and proves its hook ran; `python3 -I testbed/rex-step6-live.py --profile rex-agy --out <dir>`
+then names `@agy` and runs agy to Claude and Claude to agy. Use
+`testbed/testbed rex down --profile rex-agy` afterward. Herdr app agy steps are pending.

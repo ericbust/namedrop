@@ -166,8 +166,7 @@ minutes on 2026-12-11 and a kept rerun about 2. The compatibility line names
 `Antigravity CLI <version>`.
 
 A kept profile remembers its agents, so a rerun without `--agents` still runs agy. The
-daily-use and upgrade lanes refuse agy, and `--fresh` deletes the old profile before that
-refusal. The refreshed agy token returns to the login directory when the run ends, and on
+daily-use and upgrade lanes refuse agy before `--fresh` deletes anything. The refreshed agy token returns to the login directory when the run ends, and on
 `stop`, `destroy` and `rex down`; stop a kept agy profile before another run uses the same
 login. [testbed/README.md](../../../testbed/README.md#antigravity-cli) has the details.
 
@@ -266,7 +265,8 @@ files filter `PATH` too, so a login shell, as Codex's and Claude Code's tool she
 `herdr` either, and `up` checks a login `zsh`, `bash` and `sh`. It then starts Claude Code and
 Codex (and agy with `--agents claude,codex,agy`) in blocks of a scratch Rex server, with no Herdr names and with hooks baked to the
 profile's state directory, and proves each agent's hook ran from that script; for agy the proof
-is the policy in its transcript after a warm-up prompt, and nothing sends it a mention. It ends with a
+is its turn record under the state directory after a warm-up prompt, because the session is not
+activated yet and gets no policy. It ends with a
 `Ready:` line, the state directory, the session with each `@alias` and its block, the `rex new`
 lines that start more agents, and the `rex down` line. If `up` fails, it runs `down` itself.
 The profile keeps the first `rex` it found on `PATH`, for `--inside-rex` too, so pass `--fresh`
@@ -285,27 +285,22 @@ driver scripts on the profile it made, from the repository root:
 - `testbed/testbed rex-remote up|check|down` adds a Linux Rex host in Docker for mentions to
   another machine. It needs a running Docker daemon, Git, Cargo and a macOS `rex`.
 
-The step6 and cross-session drivers drive only `@claude` and `@codex`; agy round trips on Rex
-are not written yet. Run the cross-session driver on a fresh `rex up`: a session B left by a
-failed run makes its next run fail on `@codex`'s binding. The three Python drivers print
-`RESULT PASS` or `RESULT FAIL` and exit 0 or 1; `rex-remote check` prints `ok`, `known` (a pass
-with a caveat) and `FAIL` lines and a `Report:` path, and exits 0 or 1. `testbed/README.md`,
-"The Rex lane", has their options.
+With agy in the profile, step6 names `@agy` from the palette and adds agy to Claude and Claude
+to agy round trips, and the cross-session driver names it in session A; session B keeps Claude
+Code and Codex. Run the cross-session driver on a fresh `rex up` or after step6 on the same
+lane: a session B left by a failed run makes its next run fail on `@codex`'s binding. The three
+Python drivers print `RESULT PASS` or `RESULT FAIL` and exit 0 or 1; `rex-remote check` prints
+`ok`, `known` (a pass with a caveat) and `FAIL` lines and a `Report:` path, and exits 0 or 1.
+`testbed/README.md`, "The Rex lane", has their options. On 2026-12-11 with agy, step6 passed 52
+checks and cross-session 57; without it, step6 passed 17.
 
-On 2026-12-11, with Codex 0.175.0 and agy 1.5.29, `rex up` and its drivers failed before their
-checks; `--inside-rex` was not affected. Codex keeps text that arrives with an immediate Enter
-in its composer, unsent. `rex up` (`testbed/lib/rex_live.py`), the cross-session driver's own
-warm-up and `rex-orders-live.py`'s `codex_turn` send that way. Only the orders driver's
-`codex_ready`, which the `two-lanes` scenario uses, presses Enter again after a warm-up times
-out, and the cross-session driver retries Enter only for its mention prompts. With a one-second
-pause before Enter added by hand to `rex up` and the cross-session driver (not in the
-checkout), step6 passed 17 checks and cross-session 53. agy 1.5.29 also shows "You are
-currently not signed in" with a "Signing in..." spinner for a moment before its file login
-loads, and `rex up --agents claude,codex,agy` stops on it as a rejected login. The Herdr
-checklist reads the same screen as fatal but did not meet it in four runs that day; an `agy
-ready + first prompt` failure naming the login can be this flash too. Until `testbed/` handles
-both, a `rex up` or driver failure that names Codex's SessionStart hook, Codex finishing its
-turn, or agy's login is this, not the change under test.
+Codex 0.175 keeps a prompt unsent when Enter follows the text at once, so every Rex driver
+types a prompt, waits until it shows, then presses Enter. agy 1.5.29 shows "You are currently
+not signed in" with a "Signing in..." spinner for a moment while its file login loads; both
+lanes wait out up to three seconds of it before calling it a rejected login. After the
+`rex-first` handoff from Rex to Herdr, Codex 0.175 reports `Hook failed: plugin contents
+changed; hook approval required` until its hooks are approved again, so that scenario fails
+today.
 
 ## Read the result
 
@@ -367,8 +362,11 @@ The harness covers the happy path. Probe around the change at the same surface:
   one that is, opens with a name, or opens with the asker's own name. It checks that each answer arrives as a reply to the asker
   alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
   and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
-  rewords the answer fails the body check although the routing is right; on 2026-12-11 Codex
-  reworded three of its four. The check adds `the agent settled it with its own command` when
+  rewords the answer fails the body check although the routing is right. The lines are neutral
+  ("@ghost tag <word>"), because Claude Code declines to put words in an absent agent's mouth;
+  with them it passed 8/8 in under a minute on 2026-12-11. If a typed ask never arrives, the probe
+  presses Enter once more, and it clears Codex's input only when that input still holds the ask.
+  The check adds `the agent settled it with its own command` when
   the agent settled an armed delivery itself, and `no final-message claim was armed, so it kept its
   bound commands` when Namedrop never armed it, as with leftover input in the composer. `HELPER CASE` arguments run one case: HELPER is `claude` or `codex` and CASE
   is `relayed`, `real`, `opens` or `asker`, as in `codex real`; any other pair exits 1. It

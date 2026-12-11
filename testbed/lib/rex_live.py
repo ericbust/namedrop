@@ -300,6 +300,10 @@ def start_agent(lane, session, blocks, agent):
     return blocks[agent]
 
 
+def agy_turns(profile):
+    return sorted((state_directory(profile) / "turn-phase").glob("*.antigravity"))
+
+
 def hook_ran(profile, agent, before):
     """How this agent's Namedrop SessionStart hook is known to have run, from a script baked to
     the profile's state directory, or None while it has not."""
@@ -317,6 +321,14 @@ def hook_ran(profile, agent, before):
                 if baked not in script.read_text():
                     testbed.fail("agy hook is not baked to the scratch state directory")
                 return "SYSTEM_MESSAGE/SYSTEM_SDK policy in " + str(path)
+        # A Rex session nobody activated gets no policy; agy's hooks still record each turn.
+        for path in agy_turns(profile):
+            if before.get("agy_turns", {}).get(str(path)) != path.stat().st_mtime_ns:
+                script = profile.dir / "home/.gemini/config/skills/namedrop/scripts/user-prompt-submit"
+                baked = "--state-directory '{}'".format(state_directory(profile))
+                if baked not in script.read_text():
+                    testbed.fail("agy hook is not baked to the scratch state directory")
+                return "an Antigravity turn record in " + str(path.parent)
         return None
     if agent == "codex":
         roots = [root for name, root in hook_runs(profile).items()
@@ -338,12 +350,28 @@ def hook_ran(profile, agent, before):
     return evidence
 
 
+def type_prompt(rex, session, block, text):
+    rex("send", "-s", session, "-b", block, text)
+    deadline = time.monotonic() + 5
+    time.sleep(1)
+    while True:
+        compact = "".join(rex("capture", "-s", session, "-b", block, "--trim").stdout.split())
+        if any(glyph + "".join(text.split()) in compact for glyph in ("\u203a", "\u276f", ">")):
+            break
+        if time.monotonic() >= deadline:
+            time.sleep(1)
+            break
+        time.sleep(0.1)
+    rex("send-key", "-s", session, "-b", block, "enter")
+
+
 def first_run(lane, session, blocks, agent, before):
     """Answers the agent's first-run prompts as the Herdr lane's screen table names them, until its
     Namedrop SessionStart hook has run. A Codex that just trusted its hooks runs none of them in
     that session, so it starts again in a new block, as the Herdr lane restarts it. Codex runs
     SessionStart only with its first prompt, so a ready Codex gets the Herdr lane's warm-up."""
     rows = livetest.screens_for(agent)
+    screens = livetest.ScreenWatch()
     block = blocks[agent]
     answered = []
     deadline = time.monotonic() + FIRST_RUN_SECONDS
@@ -353,7 +381,7 @@ def first_run(lane, session, blocks, agent, before):
         if evidence:
             return answered, evidence
         text = lane.rex("capture", "-s", session, "-b", block, "--trim").stdout
-        row = livetest.classify(text, rows)
+        row = screens.classify(text, rows)
         if row and row.outcome == livetest.ANSWER:
             lane.rex("send-key", "-s", session, "-b", block, *[KEYS[key] for key in row.keys])
             answered.append(row.name)
@@ -365,8 +393,7 @@ def first_run(lane, session, blocks, agent, before):
                 answered.append("restarted in " + block)
             continue
         if row and row.outcome == livetest.READY and agent in ("codex", "agy") and "warm-up" not in answered:
-            lane.rex("send", "-s", session, "-b", block, livetest.WARM_UP_PROMPT)
-            lane.rex("send-key", "-s", session, "-b", block, "enter")
+            type_prompt(lane.rex, session, block, livetest.WARM_UP_PROMPT)
             answered.append("warm-up")
         if row and row.outcome in (livetest.FATAL, livetest.EXITED):
             testbed.fail("{} in Rex block {}: {}\n{}".format(
@@ -396,6 +423,7 @@ def up(profile, request, agents):
                 before["agy_transcripts"] = {str(path): path.stat().st_mtime_ns for path in
                     (profile.dir / "home/.gemini/antigravity-cli/brain").glob(
                         "*/.system_generated/logs/transcript_full.jsonl")}
+                before["agy_turns"] = {str(path): path.stat().st_mtime_ns for path in agy_turns(profile)}
             start_agent(lane, session, blocks, agent)
             answered, evidence = first_run(lane, session, blocks, agent, before)
             testbed.say("{} runs in Rex block {}; answered {}; {}".format(

@@ -73,10 +73,12 @@ def clear_claude_input():
 
 def clear_codex_input():
     """Codex can keep a typed mention in its composer too, and the next typed mention
-    then merges with it into one prompt that no hook reads as a mention."""
-    screen = herdr('pane', 'read', panes['codex'], '--source', 'visible').stdout
-    composer = [row for row in screen.splitlines() if row.startswith('\u203a ')]
-    if composer and 'Ask Codex to do anything' not in composer[-1]:
+    then merges with it into one prompt that no hook reads as a mention. Ctrl-C only when
+    the composer holds this ask: on an empty composer a second Ctrl-C quits Codex."""
+    lines = herdr('pane', 'read', panes['codex'], '--source', 'visible').stdout.splitlines()
+    rules = [i for i, row in enumerate(lines) if row.startswith('\u2500\u2500\u2500')]
+    composer = ' '.join(lines[rules[-2] + 1:rules[-1]]) if len(rules) >= 2 else ''
+    if 'Run no tools' in composer:
         herdr('agent', 'send-keys', panes['codex'], 'c-c')
         time.sleep(1)
 
@@ -102,10 +104,15 @@ def exchange(asker, helper, token, line):
           f'copied character for character with no backslash and no backticks: {line}',
           '--wait', '--until', 'idle', '--until', 'done', '--timeout', '120000')
     # Clearing before the ask has a row would wipe an ask still waiting to submit.
-    deadline = time.time() + 20
-    while time.time() < deadline and not rows(
-            "select 1 from collaboration_messages where body like :t", t=f'%{token}%'):
-        time.sleep(1)
+    asked = lambda: rows("select 1 from collaboration_messages where body like :t", t=f'%{token}%')
+    for attempt in range(2):
+        deadline = time.time() + 20
+        while time.time() < deadline and not asked():
+            time.sleep(1)
+        if asked() or attempt:
+            break
+        # Codex can keep a pasted prompt unsent; one more Enter submits it.
+        herdr('agent', 'send-keys', panes[asker], 'enter')
     clear_claude_input() if asker == 'claude' else clear_codex_input()
     deadline = time.time() + ANSWER_S
     while time.time() < deadline:
@@ -136,13 +143,12 @@ def exchange(asker, helper, token, line):
 
 stamp = int(time.time())
 CASES = [
-    ('names an agent that is not here', 'relayed', '{token} from @ghost', '{token} from @ghost'),
+    ('names an agent that is not here', 'relayed', '{token} tag @ghost', '{token} tag @ghost'),
     # Not last in the line: Codex's composer offers a completion for a name the cursor is on,
     # and Enter then accepts that instead of submitting.
     ('names an agent that is here', 'real', '{token} for @claude today', '{token} for @claude today'),
-    ('opens with a name', 'opens', '@ghost said {token}', '\\@ghost said {token}'),
-    ('opens with the asker\'s name', 'asker', '@{asker} is wrong about {token}',
-     '\\@{asker} is wrong about {token}'),
+    ('opens with a name', 'opens', '@ghost tag {token}', '\\@ghost tag {token}'),
+    ('opens with the asker\'s name', 'asker', '@{asker} tag {token}', '\\@{asker} tag {token}'),
 ]
 for asker, helper in (('claude', 'codex'), ('codex', 'claude')):
     for label, slug, line, stored in CASES:

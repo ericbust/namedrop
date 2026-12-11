@@ -5,7 +5,7 @@ usage: python3 -I testbed/rex-cross-session-live.py --profile rex-NAME --out DIR
 
 Run it on a lane that `./testbed rex up --fresh` just installed. It runs step 6's palette
 checks for the lane's session when nothing is named yet, so that session, A, has @claude and
-@codex. It then:
+@codex, plus @agy when configured in the profile. It then:
 
 1. Renames A to `alpha` and starts session B, labelled `beta`, on the same lane server: its own
    Git directory, a shell block, Claude Code as PROFILE/bin/claude and `codex --no-daemon`,
@@ -91,6 +91,7 @@ def all_settled_once(rows):
 def lane_for(a, session, blocks):
     other = copy.copy(a)
     other.session, other.blocks = session, dict(blocks)
+    other.agents = tuple(agent for agent in a.agents if agent in blocks)
     return other
 
 
@@ -186,6 +187,9 @@ def type_prompt(run, lane, block, text, landed, what):
         return wait(landed, bool, what, 45, 0.5)
     except Failed:
         screen = lane.screen(block)
+        compact = "".join(screen.split())
+        if not any(arrow + "".join(text.split()) in compact for arrow in ("›", "❯")):
+            raise
         run.observe("retry: {} not seen in 45 s; screen".format(what), screen[-2000:])
         lane.key(block, "enter")
         return wait(landed, bool, what + " after one retried Enter", 90, 0.5)
@@ -499,13 +503,14 @@ def hook_ran_b(profile, agent, before):
 def first_run_b(run, a, session, blocks, agent, repo, before):
     """rex_live.first_run for B's blocks, which the profile's state does not hold."""
     rows, answered, text = livetest.screens_for(agent), [], ""
+    screens = livetest.ScreenWatch()
     until = time.monotonic() + rex_live.FIRST_RUN_SECONDS
     while time.monotonic() < until:
         evidence = hook_ran_b(a.profile, agent, before)
         if evidence:
             return answered, evidence
         text = a.rex("capture", "-s", session, "-b", blocks[agent], "--trim", ok=False).stdout
-        row = livetest.classify(text, rows)
+        row = screens.classify(text, rows)
         if row and row.outcome == livetest.ANSWER:
             a.rex("send-key", "-s", session, "-b", blocks[agent],
                   *[rex_live.KEYS[key] for key in row.keys])
@@ -518,8 +523,7 @@ def first_run_b(run, a, session, blocks, agent, repo, before):
             continue
         if row and row.outcome == livetest.READY and agent == "codex" and \
                 "warm-up" not in answered:
-            a.rex("send", "-s", session, "-b", blocks[agent], livetest.WARM_UP_PROMPT)
-            a.rex("send-key", "-s", session, "-b", blocks[agent], "enter")
+            rex_live.type_prompt(a.rex, session, blocks[agent], livetest.WARM_UP_PROMPT)
             answered.append("warm-up")
         if row and row.outcome in (livetest.FATAL, livetest.EXITED):
             raise Failed("{} in B: {}\n{}".format(agent, row.name, text[-1500:]))
@@ -567,10 +571,7 @@ def agent_sessions(a, session):
 
 
 def transcript_files(profile, agent, session_id):
-    if agent == "claude":
-        return sorted((profile.dir / "home/.claude/projects").glob("*/{}.jsonl".format(session_id)))
-    return sorted(path for path in (profile.dir / "codex/sessions").rglob("*.jsonl")
-                  if session_id in path.name)
+    return step6.transcript_files(profile, agent, session_id)
 
 
 def other_sessions_lines(profile, agent, session_id):
@@ -814,20 +815,23 @@ def main():
         version = a.rex("version").stdout.splitlines()
         print("Rex {} on {}, session A {}".format(version[0] if version else "?", a.lane.server,
                                                   a.session), flush=True)
-        if named(a) != {"claude", "codex"}:
+        if not named(a):
             run.prefix = "A: "
             step6.check_install(run, a)
             step6.activate(run, a)
-            for agent in ("claude", "codex"):
-                step6.name_from_palette(run, a, agent)
             run.prefix = ""
+        for agent in a.agents:
+            if agent not in named(a):
+                run.prefix = "A: "
+                step6.name_from_palette(run, a, agent)
+        run.prefix = ""
         a.rex("session", "rename", a.session, ALPHA)
         session_b, blocks_b = start_beta(run, a)
         b = lane_for(a, session_b, blocks_b)
-        if named(b) != {"claude", "codex"}:
+        if named(b) != set(b.agents):
             run.prefix = "B: "
             step6.activate(run, b)
-            for agent in ("claude", "codex"):
+            for agent in b.agents:
                 step6.name_from_palette(run, b, agent)
             run.prefix = ""
         labels = {row["session_id"]: row.get("label")
@@ -836,10 +840,10 @@ def main():
                                  "B": [b.session, b.blocks]})
         run.check("A is labelled alpha and B beta, both activated, each with @claude and @codex",
                   labels.get(a.session) == ALPHA and labels.get(b.session) == BETA and
-                  named(a) == named(b) == {"claude", "codex"}, labels)
+                  named(a) == set(a.agents) and named(b) == set(b.agents), labels)
         spaces = {a.session: ALPHA, b.session: BETA}
         lanes = {ALPHA: a, BETA: b}
-        every = [(lane, lane.blocks[agent]) for lane in (a, b) for agent in ("claude", "codex")]
+        every = [(lane, lane.blocks[agent]) for lane in (a, b) for agent in lane.agents]
 
         def others(*keep):
             return [(lane, block) for lane, block in every
@@ -856,8 +860,8 @@ def main():
                                        others((ALPHA, "codex"), (ALPHA, "claude"),
                                               (BETA, "claude")))),
             ("bare @codex", lambda: stays_local(run, a, spaces, (b, BETA, "claude"), "codex",
-                                                word(7), [(a, a.blocks["claude"]),
-                                                          (a, a.blocks["codex"])])),
+                                                word(7), [(a, a.blocks[agent])
+                                                          for agent in a.agents])),
         ]
         for name, step in steps:
             try:
@@ -908,7 +912,7 @@ def main():
                           "workspaces") or []}
         except (ValueError, AttributeError):
             listed = {}
-        wanted = {space: {(agent, lane.blocks[agent]) for agent in ("claude", "codex")}
+        wanted = {space: {(agent, lane.blocks[agent]) for agent in lane.agents}
                   for space, lane in lanes.items()}
         run.check("address list from A's @claude names #alpha and #beta, each with its own "
                   "@claude and @codex blocks", listed == wanted,

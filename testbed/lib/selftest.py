@@ -343,6 +343,22 @@ def check_rex_live_hooks(scratch):
     except RuntimeError as error:
         assert "does not pass --state-directory" in str(error), error
     assert state == profile.dir / "state/namedrop", state
+    assert rex_live.hook_ran(profile, "agy", {}) is None
+    turn = state / "turn-phase/session.antigravity"
+    turn.parent.mkdir(parents=True)
+    turn.write_text("")
+    seen = {"agy_turns": {str(turn): turn.stat().st_mtime_ns}}
+    assert rex_live.hook_ran(profile, "agy", seen) is None
+    prompt_hook = profile.dir / "home/.gemini/config/skills/namedrop/scripts/user-prompt-submit"
+    prompt_hook.parent.mkdir(parents=True)
+    prompt_hook.write_text(baked.replace(str(state), "/elsewhere"))
+    try:
+        rex_live.hook_ran(profile, "agy", {})
+        raise AssertionError("an agy hook baked to another state directory passed")
+    except RuntimeError as error:
+        assert "not baked to the scratch state directory" in str(error), error
+    prompt_hook.write_text(baked)
+    assert "Antigravity turn record" in rex_live.hook_ran(profile, "agy", {})
     host = scratch / "rex-live-host"
     (host / "with").mkdir(parents=True)
     (host / "without").mkdir()
@@ -1703,6 +1719,64 @@ def check_token_redirect(scratch):
     return "token lookup: a redirect stops the run, and the token never reaches the host it names"
 
 
+def check_rex_prompt():
+    prompt = "Please reply with ready."
+    for visible_after in (0, 2, None):
+        clock, events = [0.0], []
+        def sleep(seconds):
+            clock[0] += seconds
+        def rex(*args):
+            events.append((args, clock[0]))
+            if args[0] == "capture":
+                visible = visible_after is not None and clock[0] >= visible_after
+                return SimpleNamespace(stdout="› Please reply\nwith ready." if visible else "›")
+        with patch.object(rex_live.time, "monotonic", lambda: clock[0]), \
+                patch.object(rex_live.time, "sleep", sleep):
+            rex_live.type_prompt(rex, "session", "block", prompt)
+        assert events[0][0] == ("send", "-s", "session", "-b", "block", prompt)
+        assert events[-1][0] == ("send-key", "-s", "session", "-b", "block", "enter")
+        assert sum(args[0] == "send-key" for args, _ in events) == 1
+        assert all(args[1:5] == ("-s", "session", "-b", "block") for args, _ in events)
+        assert events[-1][1] >= (max(1, visible_after) if visible_after is not None else 6)
+        assert events[-1][1] < 6.2, "missing capture must not wait forever"
+    clock, events = [0.0], []
+    empty = "\u203a Ask Codex to do anything\n  GPT-6-Sol high"
+    with patch.object(rex_live.time, "monotonic", lambda: clock[0]), \
+            patch.object(rex_live.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+        rex_live.type_prompt(lambda *args: events.append((args, clock[0])) or
+                             SimpleNamespace(stdout=empty), "session", "block", "hi")
+    assert events[-1][1] >= 6, "an empty Codex composer must not count as the typed prompt"
+    return "Rex prompts: visible and wrapped text precede Enter, one-second input delay, bounded missing-text fallback, no resubmission"
+
+
+def check_test_refusals(scratch):
+    with testbed_home(scratch / "test-refusals"):
+        profile = testbed.Profile("test-preserved")
+        profile.create()
+        sentinel = profile.dir / "keep"
+        sentinel.write_text("existing profile")
+        cases = [({"daily_use": True, "agents": "claude,codex,agy"}, "agy is supported"),
+                 ({"upgrade_check": True, "agents": "claude,codex,agy"}, "agy is supported"),
+                 ({"agents": "codex,agy"}, "test needs claude,codex"),
+                 ({"agents": "claude"}, "test needs claude,codex"),
+                 ({"agents": "unknown"}, "--agents takes"),
+                 ({"daily_use": True, "codex": "plain"}, "--no-daemon"),
+                 ({"upgrade_from": "v1"}, "--upgrade-from needs"),
+                 ({"upgrade_check": True, "link": None}, "--upgrade-check needs")]
+        for changes, wanted in cases:
+            args = SimpleNamespace(profile=profile.name, fresh=True, yes=True, repo=REPO,
+                ref=None, pr=None, link=str(testbed.KIT.parent), agents=None, codex=None,
+                daily_use=False, upgrade_check=False, upgrade_from=None,
+                claude_default_login=False, claude_org=None, inside_rex=False, keep=False)
+            args.__dict__.update(changes)
+            with patch.object(testbed, "destroy", side_effect=AssertionError("profile destroyed")):
+                assert wanted in refusal(lambda: testbed.cmd_test(args))
+            assert sentinel.read_text() == "existing profile" and profile.marker.exists()
+        args.agents, args.daily_use, args.upgrade_check = None, True, False
+        assert "agy is supported" in refusal(lambda: testbed.test_agents(args, ("claude", "codex", "agy")))
+    return "test refusals: --fresh preserves an existing profile for invalid agents and lane options; saved agy selection is still checked"
+
+
 def check_rex_up_lines(scratch):
     def up(profile, request, agents):
         profile.state.update(source={"kind": "ref", "repo": REPO, "ref": "main"},
@@ -1805,6 +1879,8 @@ def run(kit, offline=False):
                   ("profile safety", lambda: check_profile_safety(base)),
                   ("Claude login", lambda: check_claude_login(base)),
                   ("token redirect", lambda: check_token_redirect(base)),
+                  ("test refusals", lambda: check_test_refusals(base)),
+                  ("Rex prompts", check_rex_prompt),
                   ("rex up lines", lambda: check_rex_up_lines(base)),
                   ("verify probes", lambda: check_probe_launches(kit, base)),
                   ("Rex lane", lambda: check_rex_lane(base)),
