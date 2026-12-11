@@ -606,12 +606,16 @@ No Gemini configuration or keychain is linked. The refreshed token returns
 atomically with mode 0600 after shutdown, on a pass, failure, interrupt, or
 `hc down`. A copy-back failure fails cleanup and preserves the report.
 Stop a kept `hc up` profile before reusing its login elsewhere.
-The real `~/.gemini` is protected: any change fails safety, and snapshots
-retain hashes and metadata without credential contents.
+The real `~/.gemini` is snapshotted. Any change to its `config` directory,
+`antigravity-cli/settings.json` or `antigravity-cli/antigravity-oauth-token`
+fails safety, as does a lane marker anywhere in it. Logs and other files that
+your own running agy writes are reported as information. Snapshots retain
+hashes and metadata without credential contents. Every agy lane sets
+`AGY_CLI_DISABLE_AUTO_UPDATE=1`, so agy never updates the shared executable in
+`~/.local/bin` during a run.
 
-The driver types prompt keys, waits until the text is visible in the
-composer, then sends one Enter. It never retries submission. This also avoids
-Codex 0.175 dropping Enter when text and Enter arrive together.
+The driver submits each prompt with the app's `terminal.send`, the call
+Namedrop's own Herdr app delivery uses.
 
 `test` names every selected agent with `namedrop name` and immediately fails on any open
 `attention-integration-package-*` item, printing its summary and saving `integration-attention.json`.

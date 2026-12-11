@@ -848,7 +848,8 @@ def attribute_changes(before, after, markers):
     always = [hc_lane.REAL_HOME / name for name in
               ('.config/herdr-app', '.local/state/herdr-core', '.config/herdr-core', '.local/bin',
                '.local/state/herdr/plugins/namedrop/runtime', '.config/herdr/plugins.json',
-               '.local/state/herdr/plugins.json', '.gemini', '.claude/settings.json', '.codex/config.toml',
+               '.local/state/herdr/plugins.json', '.gemini/config', '.gemini/antigravity-cli/settings.json',
+               '.gemini/antigravity-cli/antigravity-oauth-token', '.claude/settings.json', '.codex/config.toml',
                '.config/agent-accounts/codex-personal/config.toml')]
     always += [path for path in hc_lane.protected_paths() if path.name == 'default.sock'
                or path.name.startswith('default.holder.')]

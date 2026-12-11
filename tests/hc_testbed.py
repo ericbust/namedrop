@@ -2185,5 +2185,14 @@ class AntigravityAttribution(unittest.TestCase):
             self.assertIn({'path': str(path), 'reason': 'protected path changed'}, report['attributable'])
             self.assertNotIn('fake-secret', (self.root / 'safety-after.json').read_text())
 
+    def test_personal_agy_logs_are_information_unless_they_carry_lane_markers(self):
+        path = self.write('.gemini/antigravity-cli/log/cli-personal.log', 'a person\'s own agy session')
+        report = self.check()
+        self.assertNotIn(str(path), [item['path'] for item in report['attributable']])
+        self.assertIn(str(path), report['other_changed'])
+        path = self.write('.gemini/antigravity-cli/log/cli-personal.log', 'saw ' + str(self.root))
+        self.assertIn({'path': str(path), 'reason': 'lane marker in changed content'},
+                      self.check(fail=True)['attributable'])
+
 if __name__ == '__main__':
     unittest.main()
