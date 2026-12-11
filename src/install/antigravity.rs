@@ -167,7 +167,7 @@ pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
         hooks[event] = json!([{"type":"command", "command": super::shell_single_quote(path), "timeout": if event == "Stop" { 1 } else { 10 }}]);
     }
     hooks["PreToolUse"] = json!([{"matcher":"run_command","hooks":[{
-        "type":"command", "command":format!("{} || printf '%s' '{{\"decision\":\"ask\"}}'", super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?)), "timeout":30
+        "type":"command", "command":format!("{} || printf '%s' '{{\"decision\":\"ask\"}}'", super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?)), "timeout":crate::antigravity_gate::PRE_TOOL_TIMEOUT_SECS
     }]}]);
     Ok(hooks)
 }
@@ -366,7 +366,7 @@ exec 3<&0
 output=$(
   NAMEDROP_HOOK_RUNTIME=antigravity {executable} --antigravity-pre-tool-use {executable} {state} <&3 3<&- 2>/dev/null &
   child=$!
-  (/bin/sleep 27; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+  (/bin/sleep {watchdog}; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
   timer=$!
   wait "$child"
   child_status=$?
@@ -375,11 +375,16 @@ output=$(
   exit "$child_status"
 ) || output=''
 case "$output" in
-  '{{"decision":"allow"}}'|'{{"decision":"ask"}}'|'{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'"}}}}') printf '%s' "$output" ;;
-  *) printf '%s' '{{"decision":"ask"}}' ;;
+  '{{"decision":"allow"}}'|'{{"decision":"ask"}}') ;;
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'; exit '[0-9]'"}}}}'|\
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'; exit '[0-9][0-9]'"}}}}'|\
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'; exit '[0-9][0-9][0-9]'"}}}}') ;;
+  *) output='{{"decision":"ask"}}' ;;
 esac
+printf '%s' "$output"
 exit 0
-"#
+"#,
+            watchdog = crate::antigravity_gate::WATCHDOG_SECS,
         ));
     }
     let command = match script {

@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -21,6 +21,11 @@ use std::{
 const ASK: &str = r#"{"decision":"ask"}"#;
 const EXECUTION_LIMIT: Duration = Duration::from_secs(20);
 const DUPLICATE_MARGIN: Duration = Duration::from_secs(2);
+const _: () = {
+    assert!(EXECUTION_LIMIT.as_secs() + DUPLICATE_MARGIN.as_secs() < super::WATCHDOG_SECS);
+    assert!(super::WATCHDOG_SECS < super::PRE_TOOL_TIMEOUT_SECS);
+};
+const PENDING_EXPIRY: i64 = 45;
 const RETENTION: i64 = 24 * 60 * 60;
 const MAX_RECEIPTS: i64 = 1024;
 const STREAM_ENCODED_BYTES: usize = 60 * 1024;
@@ -54,7 +59,52 @@ fn run_with_limit(input: &[u8], executable: &str, state: &str, limit: Duration) 
     }) else {
         return ASK.to_owned();
     };
-    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|_| ASK.to_owned())
+    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(
+        |_| match stored_receipt(
+            &argv,
+            &identity,
+            Path::new(state),
+            Duration::from_millis(250),
+        ) {
+            Ok(Some(stored)) => stored,
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                unconfirmed(&identity)
+            }
+            Ok(None) | Err(_) => ASK.to_owned(),
+        },
+    )
+}
+
+fn stored_receipt(
+    argv: &[String],
+    identity: &Identity,
+    state: &Path,
+    busy_timeout: Duration,
+) -> rusqlite::Result<Option<String>> {
+    let db = Connection::open_with_flags(
+        state.join("antigravity-tool-calls/receipts.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    db.busy_timeout(busy_timeout)?;
+    let receipt: Option<(String, String)> = db
+        .query_row(
+            "SELECT command, answer FROM calls WHERE key=?1",
+            [digest((&identity.conversation_id, &identity.tool_call.id))],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(receipt.map(|(command, stored)| {
+        if command == digest(argv) {
+            stored
+        } else {
+            unconfirmed(identity)
+        }
+    }))
 }
 
 fn digest(value: impl serde::Serialize) -> String {
@@ -95,6 +145,10 @@ fn execute_once(
     let unknown = unconfirmed(identity);
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE calls SET complete=1, created=?1 WHERE complete=0 AND created < ?2",
+        params![now, now - PENDING_EXPIRY],
+    )?;
     tx.execute(
         "DELETE FROM calls WHERE complete=1 AND created < ?1",
         [now - RETENTION],
@@ -452,6 +506,156 @@ mod tests {
     }
 
     #[test]
+    fn busy_ledger_replays_completed_and_pending_receipts_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"; printf result; exit 42");
+        let payload = input(&executable, &state, "c", "t", "send");
+        let original = run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        assert_eq!(run(&payload, &executable, &state), original);
+        let changed = run(
+            &input(&executable, &state, "c", "t", "reply"),
+            &executable,
+            &state,
+        );
+        assert_eq!(replay(&changed, "/bin/sh").status.code(), Some(125));
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "missing", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        db.execute_batch("ROLLBACK;").unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        db.execute("UPDATE calls SET complete=0, answer=?1", [&pending])
+            .unwrap();
+        db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(replay(&pending, "/bin/sh").status.code(), Some(125));
+        db.execute_batch("ROLLBACK; UPDATE calls SET complete=1; BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert_eq!(run(&payload, &executable, &state), pending);
+        db.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn receipt_recovery_handles_nonlocking_errors_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        db.execute(
+            "UPDATE calls SET complete=0, created=0, answer=?1",
+            [&pending],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_expiry BEFORE UPDATE ON calls BEGIN
+                SELECT RAISE(ABORT, 'expiry unavailable');
+            END;",
+        )
+        .unwrap();
+        let argv = super::super::allowed_argv(&payload, &executable, &state).unwrap();
+        let error = execute_once(&argv, &identity, Path::new(&state), EXECUTION_LIMIT).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(
+            replay(
+                &run(
+                    &input(&executable, &state, "c", "t", "reply"),
+                    &executable,
+                    &state
+                ),
+                "/bin/sh"
+            )
+            .status
+            .code(),
+            Some(125)
+        );
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "missing", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_ledger_asks_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let directory = Path::new(&state).join("antigravity-tool-calls");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("receipts.sqlite"), b"not a SQLite database").unwrap();
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "t", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        assert!(!Path::new(&state).join("ran").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn receipt_recovery_waits_for_a_brief_exclusive_lock() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        let original = run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let argv = super::super::allowed_argv(&payload, &executable, &state).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let locked = stored_receipt(&argv, &identity, Path::new(&state), Duration::ZERO);
+                barrier.wait();
+                assert_eq!(
+                    locked.unwrap_err().sqlite_error_code(),
+                    Some(ErrorCode::DatabaseBusy)
+                );
+                stored_receipt(&argv, &identity, Path::new(&state), Duration::from_secs(10))
+            });
+            barrier.wait();
+            thread::sleep(Duration::from_millis(75));
+            let waiting = !reader.is_finished();
+            db.execute_batch("ROLLBACK;").unwrap();
+            assert!(
+                waiting,
+                "reader returned before the exclusive lock was released"
+            );
+            assert_eq!(reader.join().unwrap().unwrap(), Some(original));
+        });
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejected_and_nonautomatic_commands_and_missing_identity_never_execute_or_write_state() {
         let (root, executable, state) = fixture("touch \"$2/ran\"");
         for operation in [
@@ -553,6 +757,76 @@ mod tests {
     }
 
     #[test]
+    fn expired_pending_receipts_keep_uncertainty_until_completed_retention_ends() {
+        const {
+            assert!(PENDING_EXPIRY > crate::antigravity_gate::PRE_TOOL_TIMEOUT_SECS as i64);
+            assert!(
+                PENDING_EXPIRY
+                    > (EXECUTION_LIMIT.as_secs() * 2 + DUPLICATE_MARGIN.as_secs()) as i64
+            );
+        }
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+        };
+        db.execute(
+            "UPDATE calls SET complete=0, created=?1, answer=?2",
+            params![now() - 30, pending],
+        )
+        .unwrap();
+        assert_eq!(
+            run_with_limit(&payload, &executable, &state, Duration::ZERO),
+            pending
+        );
+        assert!(
+            !db.query_row("SELECT complete FROM calls", [], |row| row
+                .get::<_, bool>(0))
+                .unwrap()
+        );
+        db.execute("UPDATE calls SET created=?1", [now() - PENDING_EXPIRY - 1])
+            .unwrap();
+        let before = now();
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(replay(&pending, "/bin/sh").status.code(), Some(125));
+        let (complete, created): (bool, i64) = db
+            .query_row("SELECT complete, created FROM calls", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert!(complete);
+        assert!(created >= before);
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        db.execute("UPDATE calls SET created=?1", [now() - RETENTION - 1])
+            .unwrap();
+        run(
+            &input(&executable, &state, "c", "next", "send"),
+            &executable,
+            &state,
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM calls WHERE key=?1",
+                [digest((&identity.conversation_id, &identity.tool_call.id))],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn capacity_evicts_oldest_completed_receipts_and_retains_pending_calls() {
         let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
         let payload = input(&executable, &state, "c", "t", "send");
@@ -591,8 +865,14 @@ mod tests {
         let identity = super::super::object::<Identity>(&payload).unwrap();
         let pending = unconfirmed(&identity);
         db.execute(
-            "UPDATE calls SET created=0, complete=0, answer=?1",
-            [&pending],
+            "UPDATE calls SET created=?1, complete=0, answer=?2",
+            params![
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64,
+                pending
+            ],
         )
         .unwrap();
         let result = run_with_limit(&payload, &executable, &state, Duration::ZERO);
@@ -614,7 +894,11 @@ mod tests {
                 .unwrap(),
             MAX_RECEIPTS + 1
         );
-        db.execute("UPDATE calls SET complete=1", []).unwrap();
+        db.execute(
+            "UPDATE calls SET complete=1, created=0 WHERE complete=0",
+            [],
+        )
+        .unwrap();
         let final_call = input(&executable, &state, "c", "final", "send");
         assert!(
             replay(&run(&final_call, &executable, &state), "/bin/sh")

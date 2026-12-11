@@ -226,6 +226,11 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
             ("printf '%s' '{\"decision\":\"allow\"}'".to_owned(), json!({"decision":"allow"})),
             ("printf '%s' '{\"decision\":\"ask\"}'".to_owned(), json!({"decision":"ask"})),
             (format!("printf '%s' {}", quoted(&valid)), serde_json::from_str(&valid).unwrap()),
+            (format!("printf '%s' {}", quoted(&valid[..valid.len() - 1])), json!({"decision":"ask"})),
+            (format!("printf '%s' {}", quoted(&format!("{valid}garbage"))), json!({"decision":"ask"})),
+            (format!("printf '%s' {}", quoted(&format!("garbage{valid}"))), json!({"decision":"ask"})),
+            (format!("printf '%s' {}", quoted(r#"{"decision":"allow","overwrite":{"BypassSandbox":false,"CommandLine":"printf '%b' '\"}}"#)), json!({"decision":"ask"})),
+            (format!("printf '%s' {}", quoted(r#"{"decision":"allow","overwrite":{"BypassSandbox":false,"CommandLine":"printf '%b' '; exit 17\"}}"#)), json!({"decision":"ask"})),
             ("printf '%s' '{\"decision\":\"allow\"}'; exit 1".to_owned(), json!({"decision":"ask"})),
             ("exit 0".to_owned(), json!({"decision":"ask"})),
             ("printf '%s' garbage".to_owned(), json!({"decision":"ask"})),
@@ -270,6 +275,213 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
             br#"{"decision":"ask"}"#
         );
     }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tool_gate_wrapper_checks_exit_framing() {
+    let root = binary::scratch_home();
+    fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
+    let shim = root.join("fake-namedrop");
+    let package = namedrop::install_integration_package(
+        &root,
+        namedrop::AgentRuntime::Antigravity,
+        &shim,
+        &root.join("state"),
+    )
+    .unwrap();
+    let answer_file = root.join("answer");
+    executable::write_executable(
+        &shim,
+        format!("#!/bin/sh\ncat '{}'\n", answer_file.display()),
+    );
+    for shell in ["/bin/sh", "dash", "bash", "ksh", "zsh"] {
+        match binary::command(shell).args(["-c", "exit 0"]).status() {
+            Ok(status) => assert!(status.success()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping {shell}: not installed");
+                continue;
+            }
+            Err(error) => panic!("{shell}: {error}"),
+        }
+        for status in ["0", "9", "10", "99", "100", "255", "1234", "", "-1"] {
+            let valid_status = status.parse::<u8>().is_ok();
+            for suffix in ["\"", "}", "; exit 17", "; exit 17\"}"] {
+                let answer = json!({"decision":"allow", "overwrite":{
+                    "BypassSandbox":false,
+                    "CommandLine":format!("printf '%b' '{suffix}'; exit {status}")
+                }})
+                .to_string();
+                for braces in [0, 1, 2] {
+                    let candidate = match braces {
+                        0 => answer[..answer.len() - 1].to_owned(),
+                        1 => answer.clone(),
+                        _ => format!("{answer}}}"),
+                    };
+                    fs::write(&answer_file, &candidate).unwrap();
+                    let output = binary::command(shell)
+                        .arg(package.join("scripts/pre-tool-use"))
+                        .output()
+                        .unwrap();
+                    assert!(output.status.success());
+                    let expected = if valid_status && braces == 1 {
+                        candidate.as_bytes()
+                    } else {
+                        br#"{"decision":"ask"}"#
+                    };
+                    assert_eq!(output.stdout, expected, "{shell}: {candidate}");
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tool_gate_wrapper_rejects_large_answers_without_a_tail_quickly() {
+    use std::time::{Duration, Instant};
+    let root = binary::scratch_home();
+    fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
+    let shim = root.join("fake-namedrop");
+    let package = namedrop::install_integration_package(
+        &root,
+        namedrop::AgentRuntime::Antigravity,
+        &shim,
+        &root.join("state"),
+    )
+    .unwrap();
+    let answer_file = root.join("answer");
+    executable::write_executable(
+        &shim,
+        format!("#!/bin/sh\ncat '{}'\n", answer_file.display()),
+    );
+    for shell in ["/bin/sh", "dash"] {
+        match binary::command(shell).args(["-c", "exit 0"]).status() {
+            Ok(status) => assert!(status.success()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping {shell}: not installed");
+                continue;
+            }
+            Err(error) => panic!("{shell}: {error}"),
+        }
+        for content in ["x", "; exit 17"] {
+            let mut answer =
+                br#"{"decision":"allow","overwrite":{"BypassSandbox":false,"CommandLine":""#
+                    .to_vec();
+            answer.extend_from_slice(content.as_bytes());
+            answer.resize(245 * 1024, b'x');
+            fs::write(&answer_file, &answer).unwrap();
+            let start = Instant::now();
+            let mut child = binary::command(shell)
+                .arg(package.join("scripts/pre-tool-use"))
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            while child.try_wait().unwrap().is_none() {
+                if start.elapsed() >= Duration::from_secs(5) {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("{shell}: large answer rejection exceeded 5 s");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let output = child.wait_with_output().unwrap();
+            let elapsed = start.elapsed();
+            assert!(elapsed < Duration::from_secs(5), "{shell}: {elapsed:?}");
+            assert!(output.status.success());
+            assert_eq!(output.stdout, br#"{"decision":"ask"}"#);
+            eprintln!(
+                "{shell}: {} bytes, content {content:?}, rejected in {elapsed:?}",
+                answer.len()
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn largest_gate_answer_fits_the_replay_argument_and_passes_through_the_wrapper() {
+    let root = binary::scratch_home();
+    fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
+    let shim = root.join("fake-namedrop");
+    let state = root.join("state");
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\"'\"'"));
+    executable::write_executable(
+        &shim,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --antigravity-pre-tool-use ]; then exec {} \"$@\"; fi\nprintf x >> {}\ndd if=/dev/zero bs=70000 count=1 2>/dev/null | tr '\\000' '\\042'\ndd if=/dev/zero bs=70000 count=1 2>/dev/null | tr '\\000' '\\042' >&2\nexit 255\n",
+            quoted(binary::namedrop_path()),
+            quoted(root.join("invocations").to_str().unwrap())
+        ),
+    );
+    let package = namedrop::install_integration_package(
+        &root,
+        namedrop::AgentRuntime::Antigravity,
+        &shim,
+        &state,
+    )
+    .unwrap();
+    let payload = json!({"hookEventName":"PreToolUse","conversationId":"c","toolCall":{"id":"t","name":"run_command","args":{
+        "CommandLine":format!("{} --plugin-state {} send", quoted(shim.to_str().unwrap()), quoted(state.to_str().unwrap())),"BypassSandbox":true
+    }}}).to_string();
+    let run = |mut command: std::process::Command| {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let mut direct = binary::namedrop();
+    direct
+        .arg("--antigravity-pre-tool-use")
+        .arg(&shim)
+        .arg(&state);
+    let mut expected = run(direct);
+    assert_eq!(expected.pop(), Some(b'\n'));
+    assert!(expected.len() > 240 * 1024, "{}", expected.len());
+    assert!(expected.len() + 1 < 256 * 1024, "{}", expected.len());
+    let answer: Value = serde_json::from_slice(&expected).unwrap();
+    let command = answer["overwrite"]["CommandLine"].as_str().unwrap();
+    assert!(command.len() + 1 < 128 * 1024, "{}", command.len());
+    let replay = binary::command("/bin/sh")
+        .args(["-c", command])
+        .output()
+        .unwrap();
+    assert_eq!(replay.status.code(), Some(255));
+    assert_eq!(replay.stdout, vec![b'"'; 60 * 1024]);
+    assert_eq!(&replay.stderr[..60 * 1024], replay.stdout);
+    assert!(String::from_utf8_lossy(&replay.stderr[60 * 1024..]).contains("output truncated"));
+    for shell in ["/bin/sh", "dash", "bash", "ksh", "zsh"] {
+        match binary::command(shell).args(["-c", "exit 0"]).status() {
+            Ok(status) => assert!(status.success()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("{shell}: {error}"),
+        }
+        let mut wrapper = binary::command(shell);
+        wrapper.arg(package.join("scripts/pre-tool-use"));
+        let actual = run(wrapper);
+        assert!(
+            actual == expected,
+            "{shell}: {} != {} bytes",
+            actual.len(),
+            expected.len()
+        );
+    }
+    assert_eq!(fs::read(root.join("invocations")).unwrap(), b"x");
     fs::remove_dir_all(root).unwrap();
 }
 
