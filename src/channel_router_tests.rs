@@ -616,6 +616,7 @@ int main(int argc, char **argv) {
     for (char **entry = environ; *entry; entry++) {
         if (!strncmp(*entry, "HERDR_", 6) || !strncmp(*entry, "NAMEDROP_", 9) ||
             !strncmp(*entry, "CLAUDE_CODE_SESSION_ID=", 23) || !strncmp(*entry, "CODEX_THREAD_ID=", 16) ||
+            !strncmp(*entry, "ANTIGRAVITY_CONVERSATION_ID=", 28) ||
             !strncmp(*entry, "AI_AGENT=", 9) || !strncmp(*entry, "CLAUDE_CODE_MESSAGING_TOKEN=", 28))
             fprintf(record, "LEAKED<%s>\n", *entry);
     }
@@ -675,6 +676,7 @@ fn run_fake_case(case: &str, directory: &Path) {
             .env("HERDR_UNKNOWN_FUTURE_MARKER", "synthetic-secret")
             .env("NAMEDROP_UNKNOWN_FUTURE_MARKER", "synthetic-secret")
             .env("CLAUDE_CODE_SESSION_ID", "synthetic-secret")
+            .env("ANTIGRAVITY_CONVERSATION_ID", "synthetic-secret")
             .env("CODEX_THREAD_ID", "synthetic-secret")
             .env("AI_AGENT", "synthetic-secret")
             .env("CLAUDE_CODE_MESSAGING_TOKEN", "synthetic-secret")
@@ -1069,4 +1071,19 @@ fn router_recap_leaves_progress_notes_out_and_keeps_the_answer() {
         lines.iter().any(|line| line.contains("ANSWER_SENTINEL")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn antigravity_is_never_selected_as_a_model_worker() {
+    let rows = rows();
+    let members = candidates(&rows);
+    assert!(matches!(
+        build_input(RouterRequest {
+            host: Some(AgentRuntime::Antigravity),
+            rows: &rows,
+            source: "ask @claude",
+            candidates: &members,
+        }),
+        Err(InputError::Unavailable)
+    ));
 }

@@ -373,7 +373,7 @@ pub(super) fn install_packages(
 ) -> Result<Value, String> {
     let shell = crate::install::install_shell_command(lease, home, launcher, state)?;
     crate::install::codex_sandbox::activate(lease, &config.codex(home), state)?;
-    for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+    for agent in AgentRuntime::PACKAGED.iter().copied() {
         crate::install::install_integration_package_with_config(
             lease, home, agent, launcher, state, config,
         )?;
@@ -383,9 +383,12 @@ pub(super) fn install_packages(
 
 fn package_report(home: &Path) -> Value {
     let mut report = json!({});
-    for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
-        report[agent.as_str()] =
-            json!({"installed":true,"path":crate::package_directory(home,agent)});
+    for agent in AgentRuntime::PACKAGED.iter().copied() {
+        let path = crate::package_directory(home, agent);
+        if !crate::hook_adapter::HookAdapter::for_runtime(agent).reports_package(Some(&path)) {
+            continue;
+        }
+        report[agent.as_str()] = json!({"installed":true,"path":path});
     }
     report
 }

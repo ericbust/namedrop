@@ -333,6 +333,7 @@ fn build_input(request: RouterRequest<'_>) -> Result<RouterInput, InputError> {
     let host = match host.ok_or(InputError::Unavailable)? {
         AgentRuntime::ClaudeCode => "claude",
         AgentRuntime::Codex => "codex",
+        AgentRuntime::Antigravity => return Err(InputError::Unavailable),
     };
     if candidates.len() > MAX_ROSTER {
         return Err(InputError::TooLarge);

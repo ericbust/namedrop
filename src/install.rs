@@ -15,6 +15,10 @@ use std::{
 };
 use toml_edit::{DocumentMut, Item};
 
+mod antigravity;
+mod format;
+mod object;
+use crate::hook_adapter::HookAdapter;
 mod claude_permissions;
 pub(crate) mod codex_sandbox;
 mod command;
@@ -35,6 +39,7 @@ const REVISION_SLOT: &str = "<namedrop-package-revision>";
 const HOOK_SCRIPT_FILE: &str = "scripts/user-prompt-submit";
 const STOP_SCRIPT_FILE: &str = "scripts/stop";
 const SESSION_START_SCRIPT_FILE: &str = "scripts/session-start";
+const PRE_TOOL_SCRIPT_FILE: &str = "scripts/pre-tool-use";
 const SUBAGENT_SCRIPT_FILE: &str = "scripts/subagent";
 const SUBAGENT_OWNERSHIP_FILE: &str = ".namedrop-subagent-hook.json";
 
@@ -44,6 +49,7 @@ enum HookScript {
     Session,
     Subagent,
     Stop,
+    PreTool,
 }
 impl HookScript {
     fn file(self) -> &'static str {
@@ -52,6 +58,7 @@ impl HookScript {
             Self::Session => SESSION_START_SCRIPT_FILE,
             Self::Subagent => SUBAGENT_SCRIPT_FILE,
             Self::Stop => STOP_SCRIPT_FILE,
+            Self::PreTool => PRE_TOOL_SCRIPT_FILE,
         }
     }
     fn render(
@@ -61,12 +68,7 @@ impl HookScript {
         state: &Path,
         hosts: crate::installed_runtime::packages::Hosts,
     ) -> Result<String, String> {
-        match self {
-            Self::Prompt => hook_script(runtime, executable, state),
-            Self::Session => session_start_script(runtime, executable, state, hosts.hc),
-            Self::Subagent => subagent_script(runtime, executable, state),
-            Self::Stop => stop_script(executable, state),
-        }
+        HookAdapter::for_runtime(runtime).script(self, runtime, executable, state, hosts)
     }
 }
 const HOOK_SCRIPTS: [HookScript; 4] = [
@@ -175,25 +177,30 @@ enum CodexMarketplaceConfiguration {
 /// The path components each supported runtime already discovers skills under,
 /// relative to an installation root: the user's home directory in production and
 /// an isolated root in tests.
-fn package_components(runtime: AgentRuntime) -> [&'static str; 3] {
-    match runtime {
-        AgentRuntime::Codex => [".agents", "skills", "namedrop"],
-        AgentRuntime::ClaudeCode => [".claude", "skills", "namedrop"],
-    }
+fn package_components(runtime: AgentRuntime) -> &'static [&'static str] {
+    HookAdapter::components(runtime)
 }
 
-/// The dedicated package directory for one runtime under an installation root.
+/// The dedicated package directory for a packaged runtime under an installation root.
 pub fn package_directory(root: &Path, runtime: AgentRuntime) -> PathBuf {
     package_components(runtime)
         .iter()
         .fold(root.to_path_buf(), |path, component| path.join(component))
 }
 
-/// The two shared user-level package directories, in the order the activation
+pub(crate) fn package_present(directory: &Path) -> bool {
+    verify_ownership(directory).is_ok() && directory.join(INSTRUCTIONS_FILE).is_file()
+}
+
+/// The shared user-level package directories, in the order the activation
 /// confirmation discloses them.
-fn user_package_directories(home_directory: &Path) -> [(AgentRuntime, PathBuf); 2] {
-    [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
+fn user_package_directories(home_directory: &Path) -> Vec<(AgentRuntime, PathBuf)> {
+    AgentRuntime::PACKAGED
+        .iter()
+        .copied()
+        .filter(|runtime| HookAdapter::for_runtime(*runtime).available_on(home_directory))
         .map(|runtime| (runtime, package_directory(home_directory, runtime)))
+        .collect()
 }
 
 /// The disclosure the first Worktree activation must show before anything is
@@ -213,8 +220,16 @@ pub fn disclosed_user_package_targets(
     let codex_home = config.codex(home_directory);
     let claude_settings = claude_permissions::settings_path(&config.claude(home_directory))
         .unwrap_or_else(|_| home_directory.join(".claude/settings.json"));
+    let antigravity = if HookAdapter::Antigravity.available_on(home_directory) {
+        format!(
+            ", Antigravity hooks and permissions under {}",
+            home_directory.join(".gemini").display()
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{packages}, Claude collaboration permissions: {}, Codex collaboration permissions: {}, Codex deferred-command writable root in {}, shell command: {}, PATH entries in zsh/bash startup files",
+        "{packages}, Claude collaboration permissions: {}, Codex collaboration permissions: {}, Codex deferred-command writable root in {}, shell command: {}, PATH entries in zsh/bash startup files{antigravity}",
         claude_settings.display(),
         codex_home.join("rules/namedrop.rules").display(),
         codex_home.join("config.toml").display(),
@@ -238,6 +253,7 @@ pub(crate) fn package_targets(
             match runtime {
                 AgentRuntime::Codex => "Codex package",
                 AgentRuntime::ClaudeCode => "Claude Code package",
+                AgentRuntime::Antigravity => "Antigravity CLI package",
             },
             directory,
         ));
@@ -246,6 +262,13 @@ pub(crate) fn package_targets(
         targets.push(("Claude Code permissions", settings));
     }
     targets.push(("Codex rules, sandbox root and plugin", config.codex(home)));
+    if HookAdapter::Antigravity.available_on(home) {
+        targets.push(("Antigravity hooks", home.join(".gemini/config/hooks.json")));
+        targets.push((
+            "Antigravity permissions",
+            home.join(".gemini/antigravity-cli/settings.json"),
+        ));
+    }
     targets.push((
         "Install records",
         crate::locator::install_record(home)
@@ -307,6 +330,13 @@ pub(crate) fn user_hook_activation_guidance(
             "steps": ["Start a new Claude Code session or run /reload-plugins. Verify a request and reply; doctor alone cannot verify hooks."]
         }
     });
+    guidance["antigravity"] = json!({
+        "status": "loads_next_session",
+        "steps": match kind {
+            MuxKind::Herdr => vec!["Install the Herdr native integration with herdr integration install antigravity-cli.", "Start a new Antigravity session, then type a first prompt so the session binds."],
+            MuxKind::Rex | MuxKind::Hc => vec!["Start a new Antigravity session, then type a first prompt so the session binds."]
+        }
+    });
     if let Some(advice) = crate::codex_app_server::observe(home_directory, config).advice(kind) {
         guidance["codex"]["app_server"] = advice;
     }
@@ -326,10 +356,14 @@ pub(crate) fn native_session_setup(runtime: AgentRuntime, kind: crate::mux::MuxK
     let host_runtime = match runtime {
         AgentRuntime::Codex => "codex",
         AgentRuntime::ClaudeCode => "claude",
+        AgentRuntime::Antigravity => "antigravity-cli",
     };
     let explanation = match runtime {
         AgentRuntime::Codex => {
             "Herdr has not reported a native agent session identity. A fresh Codex can show its composer before running SessionStart; submit your first prompt in that pane, then check registration. Mentions stay queued until the real session is registered. If identity is still missing after a turn, install/update the Herdr native integration, restart Codex and approve its native hooks if requested."
+        }
+        AgentRuntime::Antigravity => {
+            "Antigravity binds its session when the first prompt is typed. Install the Herdr native integration with herdr integration install antigravity-cli, start a new session, then type a first prompt so the session binds."
         }
         AgentRuntime::ClaudeCode => {
             "Herdr has not reported a native agent session identity. For a new setup, install the Herdr native integration, then restart the agent and approve its native hooks if requested."
@@ -495,11 +529,38 @@ pub(crate) fn install_integration_package_with_config(
     state_directory: &Path,
     config: AgentConfigDirectories<'_>,
 ) -> Result<PathBuf, String> {
+    if runtime == AgentRuntime::Antigravity {
+        let directory = package_directory(root, runtime);
+        if !antigravity::installed(root) {
+            return Ok(directory);
+        }
+        return match install_package(lease, root, runtime, executable, state_directory, config) {
+            Ok(path) => Ok(path),
+            Err(error) => {
+                eprintln!(
+                    "Namedrop skipped Antigravity integration: {error}; activate Namedrop again, then check Doctor."
+                );
+                Ok(directory)
+            }
+        };
+    }
+    install_package(lease, root, runtime, executable, state_directory, config)
+}
+
+fn install_package(
+    lease: &PackageLease,
+    root: &Path,
+    runtime: AgentRuntime,
+    executable: &Path,
+    state_directory: &Path,
+    config: AgentConfigDirectories<'_>,
+) -> Result<PathBuf, String> {
     lease.require_write()?;
     let PreparedPackage {
         directory,
         files,
         codex_policy,
+        antigravity_config,
     } = prepare_integration_package(root, runtime, executable, state_directory, config)?;
     fs::create_dir_all(&directory)
         .map_err(|error| conflict(&directory, &format!("cannot be created: {error}")))?;
@@ -523,6 +584,9 @@ pub(crate) fn install_integration_package_with_config(
         fs::create_dir_all(path.parent().expect("policy has a parent"))
             .map_err(|error| conflict(&path, &format!("cannot create rules directory: {error}")))?;
         replace_if_changed(lease, &path, &contents, Some(0o600))?;
+    }
+    if let Some(prepared) = antigravity_config {
+        prepared.install(lease, &directory)?;
     }
     if runtime == AgentRuntime::ClaudeCode
         && let Err(error) = claude_permissions::refresh(
@@ -554,6 +618,7 @@ struct PreparedPackage {
     directory: PathBuf,
     files: Vec<(&'static str, String, Option<u32>)>,
     codex_policy: Option<(PathBuf, String)>,
+    antigravity_config: Option<antigravity::Prepared>,
 }
 
 /// The same ownership, content and permission contract feeds installation and
@@ -596,9 +661,12 @@ fn prepare_integration_package(
         hosts,
     )?;
     let descriptor = crate::integration::catalog_prose_for(kind, package.tool_descriptor);
-    let hooks = hooks_manifest(&directory)?;
-    let scripts = HOOK_SCRIPTS
-        .into_iter()
+    let adapter = HookAdapter::for_runtime(runtime);
+    let hooks = adapter.hooks(&directory)?;
+    let scripts = adapter
+        .scripts()
+        .iter()
+        .copied()
         .map(|script| {
             Ok((
                 script.file(),
@@ -611,24 +679,10 @@ fn prepare_integration_package(
         (OWNERSHIP_MARKER_FILE, ownership_marker(), None),
         (INSTRUCTIONS_FILE, instructions, None),
         (DESCRIPTOR_FILE, descriptor, None),
-        (CODEX_MANIFEST_FILE, codex_manifest(REVISION_SLOT), None),
-        (CLAUDE_MANIFEST_FILE, claude_manifest(REVISION_SLOT), None),
         (HOOKS_FILE, hooks, None),
-        (MARKETPLACE_FILE, marketplace_manifest(), None),
     ];
     files.extend(scripts);
-    let subagent = files
-        .iter()
-        .find(|(name, _, _)| *name == SUBAGENT_SCRIPT_FILE)
-        .expect("registered script");
-    files.push((
-        SUBAGENT_OWNERSHIP_FILE,
-        format!(
-            "{}\n",
-            json!({"sha256": crate::lower_hex(&Sha256::digest(subagent.1.as_bytes()))})
-        ),
-        Some(0o600),
-    ));
+    adapter.metadata(&mut files);
     let revision = package_revision(
         &files
             .iter()
@@ -648,10 +702,13 @@ fn prepare_integration_package(
     } else {
         None
     };
+    let antigravity_config =
+        adapter.configuration(root, &directory, executable, state_directory)?;
     Ok(PreparedPackage {
         directory,
         files,
         codex_policy,
+        antigravity_config,
     })
 }
 
@@ -668,6 +725,9 @@ pub(crate) fn inspect_integration_package(
         codex_sandbox::check_worktree(state, worktree)?;
     }
     let home = home.ok_or("no absolute user home directory is available")?;
+    if runtime == AgentRuntime::Antigravity && !antigravity::installed(home) {
+        return Ok(());
+    }
     let executable = PathBuf::from(crate::collaboration_executable()?);
     let prepared = prepare_integration_package(home, runtime, &executable, state, config)?;
     for (name, contents, mode) in prepared.files {
@@ -679,6 +739,12 @@ pub(crate) fn inspect_integration_package(
     if runtime == AgentRuntime::Codex {
         codex_sandbox::inspect(&config.codex(home), state)?;
     }
+    HookAdapter::for_runtime(runtime).inspect_configuration(
+        home,
+        &prepared.directory,
+        &executable,
+        state,
+    )?;
     if runtime == AgentRuntime::ClaudeCode {
         claude_permissions::inspect(home, &config.claude(home), &executable, state)?;
     }
@@ -706,8 +772,9 @@ pub(crate) fn packages_bake_another_state(home: &Path, state: &Path) -> bool {
     else {
         return false;
     };
-    [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
-        .into_iter()
+    AgentRuntime::PACKAGED
+        .iter()
+        .copied()
         .filter_map(|runtime| {
             fs::read_to_string(package_directory(home, runtime).join(SESSION_START_SCRIPT_FILE))
                 .ok()
@@ -719,8 +786,9 @@ pub(crate) fn packages_bake_another_state(home: &Path, state: &Path) -> bool {
 /// `NAMEDROP_HOOK_RUNTIME`, as one installed before it existed. Its hooks
 /// never bind a session in a Rex block, so Doctor names them there.
 pub(crate) fn wrappers_without_runtime(home: &Path) -> Vec<PathBuf> {
-    [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
-        .into_iter()
+    AgentRuntime::PACKAGED
+        .iter()
+        .copied()
         .flat_map(|runtime| {
             [SESSION_START_SCRIPT_FILE, HOOK_SCRIPT_FILE]
                 .map(|file| package_directory(home, runtime).join(file))
@@ -775,7 +843,10 @@ fn collaboration_permission_operations() -> impl Iterator<Item = Vec<String>> {
 }
 
 /// Complete argv prefixes are the shared data shape for host permission rules.
-fn collaboration_permission_patterns(executable: &Path, state: &Path) -> Vec<Vec<String>> {
+pub(crate) fn collaboration_permission_patterns(
+    executable: &Path,
+    state: &Path,
+) -> Vec<Vec<String>> {
     collaboration_permission_operations()
         .map(|argv| {
             let mut pattern = vec![
@@ -966,7 +1037,10 @@ fn installed_instructions(
     } else {
         kind.text("Herdr", "Rex", "the Herdr app")
     };
-    if runtime != AgentRuntime::ClaudeCode {
+    if let Some(note) = HookAdapter::for_runtime(runtime).skill_note() {
+        return Ok(format!("{frontmatter}\n---\n{body}\n{note}\n"));
+    }
+    if runtime == AgentRuntime::Codex {
         return Ok(format!(
             "{frontmatter}\n---\n{body}\nCodex: Activation adds only Namedrop's deferred-commands directory to the writable roots; its runtime and database remain outside that grant. Use normal sandbox execution for send, reply, ack, complete, and the current-workspace address list. If the sandbox blocks {transport}, Namedrop queues these commands for its outside worker. A pending result has unknown commit status. Retry the exact command to recover its result. Start a new Codex session after activation to load the grant.\n"
         ));
@@ -1004,6 +1078,11 @@ impl IntegrationPackageInstallation {
     ) -> Value {
         let mut report = serde_json::Map::new();
         for (runtime, outcome) in &self.outcomes {
+            if !HookAdapter::for_runtime(*runtime)
+                .reports_package(outcome.as_ref().ok().map(PathBuf::as_path))
+            {
+                continue;
+            }
             let permissions = if *runtime == AgentRuntime::ClaudeCode {
                 let inspection = home_directory
                     .ok_or_else(|| "no user home directory is available".to_owned())
@@ -1078,30 +1157,34 @@ where
         eprintln!("{refusal}");
     }
     let executable = crate::collaboration_executable().map(PathBuf::from);
-    let outcomes = [AgentRuntime::Codex, AgentRuntime::ClaudeCode].map(|agent_runtime| {
-        let outcome = match (runtime.home_directory, &executable, &current) {
-            (_, _, Err(refusal)) => Err(refusal.clone()),
-            (Some(home_directory), _, Ok(false)) => {
-                verified_package_directory(home_directory, agent_runtime)
-            }
-            (Some(home_directory), Ok(executable), Ok(true)) => {
-                install_integration_package_with_config(
-                    &lease,
-                    home_directory,
-                    agent_runtime,
-                    executable,
-                    runtime.state_directory,
-                    runtime.agent_config,
-                )
-            }
-            (None, _, _) => Err(
-                "no user home directory is available for the shared Agent Integration package"
-                    .to_owned(),
-            ),
-            (_, Err(error), _) => Err(error.clone()),
-        };
-        (agent_runtime, outcome)
-    });
+    let outcomes = AgentRuntime::PACKAGED
+        .iter()
+        .copied()
+        .map(|agent_runtime| {
+            let outcome = match (runtime.home_directory, &executable, &current) {
+                (_, _, Err(refusal)) => Err(refusal.clone()),
+                (Some(home_directory), _, Ok(false)) => {
+                    verified_package_directory(home_directory, agent_runtime)
+                }
+                (Some(home_directory), Ok(executable), Ok(true)) => {
+                    install_integration_package_with_config(
+                        &lease,
+                        home_directory,
+                        agent_runtime,
+                        executable,
+                        runtime.state_directory,
+                        runtime.agent_config,
+                    )
+                }
+                (None, _, _) => Err(
+                    "no user home directory is available for the shared Agent Integration package"
+                        .to_owned(),
+                ),
+                (_, Err(error), _) => Err(error.clone()),
+            };
+            (agent_runtime, outcome)
+        })
+        .collect::<Vec<_>>();
     let module = match (&current, runtime.home_directory, &executable) {
         (Ok(true), Some(home), Ok(executable)) => {
             crate::rex_ui::refresh(&lease, home, executable, runtime.state_directory).err()
@@ -1149,10 +1232,7 @@ where
             Ok(())
         })
         .map_err(|error| error.to_string())?;
-    Ok(IntegrationPackageInstallation {
-        outcomes: outcomes.into_iter().collect(),
-        module,
-    })
+    Ok(IntegrationPackageInstallation { outcomes, module })
 }
 
 /// The durable per-runtime readiness record a failed refresh opens and a
@@ -1303,6 +1383,16 @@ pub(crate) fn remove_all(
     config: AgentConfigDirectories<'_>,
 ) -> Result<(), String> {
     lease.require_write()?;
+    let antigravity_removal = antigravity::remove(
+        lease,
+        home,
+        &package_directory(home, AgentRuntime::Antigravity),
+    );
+    if let Err(error) = &antigravity_removal {
+        eprintln!(
+            "Namedrop skipped Antigravity removal: {error}; check Doctor before retrying removal."
+        );
+    }
     remove_claude_permissions(lease, Some(home), state)?;
     codex_sandbox::remove(lease, state)?;
     let codex = config.codex(home);
@@ -1331,32 +1421,49 @@ pub(crate) fn remove_all(
             replace_if_changed(lease, &path, &doc.to_string(), None)?;
         }
     }
-    for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
-        let directory = package_directory(home, agent);
-        if directory.exists() {
-            if fs::read_dir(&directory)
-                .map_err(|e| e.to_string())?
-                .next()
-                .is_some()
-            {
-                verified_package_directory(home, agent)?;
-                for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    if entry.file_name() == OWNERSHIP_MARKER_FILE {
-                        continue;
+    for agent in AgentRuntime::PACKAGED.iter().copied() {
+        if agent == AgentRuntime::Antigravity && antigravity_removal.is_err() {
+            continue;
+        }
+        let result: Result<(), String> = (|| {
+            let directory = if agent == AgentRuntime::Antigravity {
+                antigravity::resolved(home, &package_directory(home, agent))?
+            } else {
+                package_directory(home, agent)
+            };
+            if directory.exists() {
+                if fs::read_dir(&directory)
+                    .map_err(|e| e.to_string())?
+                    .next()
+                    .is_some()
+                {
+                    verified_package_directory(home, agent)?;
+                    for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+                        let entry = entry.map_err(|e| e.to_string())?;
+                        if entry.file_name() == OWNERSHIP_MARKER_FILE {
+                            continue;
+                        }
+                        let kind = entry.file_type().map_err(|e| e.to_string())?;
+                        if kind.is_dir() {
+                            fs::remove_dir_all(entry.path())
+                        } else {
+                            fs::remove_file(entry.path())
+                        }
+                        .map_err(|e| e.to_string())?;
                     }
-                    let kind = entry.file_type().map_err(|e| e.to_string())?;
-                    if kind.is_dir() {
-                        fs::remove_dir_all(entry.path())
-                    } else {
-                        fs::remove_file(entry.path())
-                    }
-                    .map_err(|e| e.to_string())?;
+                    fs::remove_file(directory.join(OWNERSHIP_MARKER_FILE))
+                        .map_err(|e| e.to_string())?;
                 }
-                fs::remove_file(directory.join(OWNERSHIP_MARKER_FILE))
-                    .map_err(|e| e.to_string())?;
+                fs::remove_dir(directory).map_err(|e| e.to_string())?;
             }
-            fs::remove_dir(directory).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if agent == AgentRuntime::Antigravity {
+            if let Err(error) = result {
+                eprintln!("Namedrop skipped Antigravity package removal: {error}");
+            }
+        } else {
+            result?;
         }
     }
     command::remove_shell_command(lease, home, state)?;
@@ -1387,7 +1494,12 @@ pub(crate) fn remove_subagent_hooks(
     }
     let Some(home) = home else { return Ok(0) };
     let mut removed = 0;
-    for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+    for runtime in AgentRuntime::PACKAGED.iter().copied().filter(|runtime| {
+        HookAdapter::for_runtime(*runtime)
+            .scripts()
+            .iter()
+            .any(|script| matches!(script, HookScript::Subagent))
+    }) {
         let directory = verified_package_directory(home, runtime)?;
         let path = directory.join(HOOKS_FILE);
         if !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
@@ -1561,7 +1673,7 @@ fn session_start_script(
                 )
             })
             .concat(),
-        AgentRuntime::ClaudeCode => String::new(),
+        AgentRuntime::ClaudeCode | AgentRuntime::Antigravity => String::new(),
     };
     let app_server_notice = if hc && runtime == AgentRuntime::Codex {
         format!(
@@ -1706,8 +1818,12 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
         ));
     }
     let mut path = root.to_path_buf();
-    for component in package_components(runtime) {
+    let components = package_components(runtime);
+    for component in components {
         path.push(component);
+        if runtime == AgentRuntime::Antigravity {
+            path = antigravity::resolved(root, &path)?;
+        }
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_symlink() => {
                 return Err(conflict(&path, "is a symbolic link"));
@@ -1720,7 +1836,11 @@ fn verified_package_directory(root: &Path, runtime: AgentRuntime) -> Result<Path
             Err(error) => return Err(conflict(&path, &format!("cannot be inspected: {error}"))),
         }
     }
-    let directory = package_directory(root, runtime);
+    let directory = if runtime == AgentRuntime::Antigravity {
+        antigravity::resolved(root, &package_directory(root, runtime))?
+    } else {
+        package_directory(root, runtime)
+    };
     if fs::symlink_metadata(&directory).is_ok() {
         verify_ownership(&directory)?;
     }
@@ -1877,6 +1997,243 @@ mod permission_tests {
     use crate::StateNamespace;
 
     #[test]
+    fn antigravity_gate_accepts_skill_prefix_registration_and_rendered_bound_lines() {
+        let exe = Path::new("/Users/A B/name'drop");
+        let state = Path::new("/state path");
+        let check = |command: &str| {
+            let input = json!({"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":command}}});
+            assert_eq!(
+                crate::antigravity_gate::decision(
+                    input.to_string().as_bytes(),
+                    exe.to_str().unwrap(),
+                    state.to_str().unwrap()
+                ),
+                r#"{"decision":"allow"}"#,
+                "{command}"
+            );
+        };
+        let instructions = installed_instructions(
+            integration_package(AgentRuntime::Antigravity).instructions,
+            AgentRuntime::Antigravity,
+            exe,
+            state,
+            MuxKind::Herdr,
+            Default::default(),
+        )
+        .unwrap();
+        let prefix = instructions
+            .split("Use this exact installed command prefix")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .nth(3)
+            .unwrap();
+        let descriptor = crate::integration::catalog_prose_for(
+            MuxKind::Herdr,
+            integration_package(AgentRuntime::Antigravity).tool_descriptor,
+        );
+        let catalog: crate::integration::OperationCatalog =
+            serde_json::from_str(&descriptor).unwrap();
+        let describe = instructions
+            .split('`')
+            .find(|text| *text == "namedrop describe <operation-token>")
+            .unwrap();
+        for operation in catalog
+            .operations
+            .iter()
+            .chain(&catalog.management_operations)
+        {
+            check(
+                &describe
+                    .replace("namedrop", prefix)
+                    .replace("<operation-token>", &operation.token),
+            );
+            let command = format!("{prefix} {}", operation.argv.join(" "));
+            if catalog.operations.contains(operation) || operation.automatic_permission {
+                check(&command);
+                check(&format!(
+                    "{command} --input-json-file '/tmp/input file.json'"
+                ));
+                let control = json!({"tool":{"executable":exe,"environment":{"HERDR_PLUGIN_STATE_DIR":state},"input_flag":catalog.input_transport.flag,"operations":[{"token":operation.token,"argv":operation.argv,"input":operation.examples[0].input}]}});
+                if let Some(line) = crate::integration::rendered_line(&control, &operation.token) {
+                    check(
+                        line.strip_prefix(&format!("{}: ", operation.token))
+                            .unwrap(),
+                    );
+                }
+            } else {
+                for suffix in ["", " --input-json '{}'"] {
+                    let input = json!({"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":format!("{command}{suffix}")}}});
+                    assert_eq!(
+                        crate::antigravity_gate::decision(
+                            input.to_string().as_bytes(),
+                            exe.to_str().unwrap(),
+                            state.to_str().unwrap()
+                        ),
+                        r#"{"decision":"ask"}"#,
+                        "{command}{suffix}"
+                    );
+                }
+            }
+        }
+        assert!(instructions.contains("run `doctor` with the installed prefix above and no input"));
+        check(&format!("{prefix} doctor"));
+        for endpoint in ["/tmp/herdr.sock", "rex:/tmp/rex.sock", "hc:/tmp/hc.sock"] {
+            check(
+                &crate::integration::registration_command(
+                    state,
+                    endpoint,
+                    "space",
+                    "pane",
+                    exe,
+                    AgentRuntime::Antigravity,
+                    "nonce",
+                )
+                .unwrap(),
+            );
+        }
+        for environment in [
+            json!({"HERDR_PLUGIN_STATE_DIR":state,"HERDR_SOCKET_PATH":"/tmp/s","HERDR_WORKSPACE_ID":"w","HERDR_PANE_ID":"p"}),
+            json!({"NAMEDROP_STATE_DIR":state,"NAMEDROP_ENDPOINT":"rex:/tmp/s","NAMEDROP_SPACE_ID":"w","NAMEDROP_PANE_ID":"p"}),
+        ] {
+            let control = json!({"tool":{"executable":exe,"environment":environment,"input_flag":"--input-json","operations":[{"token":"send","argv":["send"],"input":{"body":"; | > $( ) ` ' \""}}]}});
+            let line = crate::integration::rendered_line(&control, "send").unwrap();
+            check(line.strip_prefix("send: ").unwrap());
+        }
+    }
+
+    #[test]
+    fn antigravity_package_merges_preserves_inspects_refreshes_and_removes() {
+        let root =
+            std::env::temp_dir().join(format!("namedrop-agy-package-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let agy = home.join(".gemini/config");
+        fs::create_dir_all(&agy).unwrap();
+        let herdr = r#"{ "enabled": true, "SessionStart": [{"type": "command", "command": "herdr-hook"}] }"#;
+        fs::write(agy.join("hooks.json"), format!(r#"{{"herdr":{herdr}}}"#)).unwrap();
+        let settings = home.join(".gemini/antigravity-cli/settings.json");
+        fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let original = json!({"model":"keep", "trustedWorkspaces":["/work"], "permissions":{"allow":["command(/other)"],"deny":["command(rm)"]}});
+        fs::write(&settings, original.to_string()).unwrap();
+        let executable = Path::new("/test/namedrop");
+        let package =
+            install_integration_package(&home, AgentRuntime::Antigravity, executable, &root)
+                .unwrap();
+        let installed_hooks = fs::read_to_string(agy.join("hooks.json")).unwrap();
+        let herdr_pretty = "\"herdr\": {\n    \"enabled\": true,\n    \"SessionStart\": [\n      {\n        \"type\": \"command\",\n        \"command\": \"herdr-hook\"\n      }\n    ]\n  }";
+        assert!(installed_hooks.contains(herdr_pretty), "{installed_hooks}");
+        let hooks: Value = serde_json::from_str(&installed_hooks).unwrap();
+        assert_eq!(
+            hooks["namedrop"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "PreInvocation",
+                "PreToolUse",
+                "SessionStart",
+                "Stop",
+                "enabled"
+            ]
+        );
+        assert_eq!(hooks["namedrop"]["PreToolUse"][0]["matcher"], "run_command");
+        assert_eq!(
+            hooks["namedrop"]["PreToolUse"][0]["hooks"][0]["timeout"],
+            30
+        );
+        assert!(package.join(PRE_TOOL_SCRIPT_FILE).is_file());
+        assert!(!package.join(SUBAGENT_SCRIPT_FILE).exists());
+        assert!(!package.join(SUBAGENT_OWNERSHIP_FILE).exists());
+        let instructions = fs::read_to_string(package.join(INSTRUCTIONS_FILE)).unwrap();
+        assert!(instructions.contains(crate::hook_adapter::SANDBOX_NOTE));
+        assert!(!instructions.contains("Codex: Activation"));
+        assert!(
+            fs::read_to_string(package.join(STOP_SCRIPT_FILE))
+                .unwrap()
+                .contains("NAMEDROP_HOOK_RUNTIME=antigravity")
+        );
+        let installed: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(installed["model"], original["model"]);
+        assert_eq!(
+            installed["trustedWorkspaces"],
+            original["trustedWorkspaces"]
+        );
+        assert_eq!(
+            installed["permissions"]["deny"],
+            original["permissions"]["deny"]
+        );
+        assert_eq!(installed, original);
+        antigravity::inspect(&home, &package, executable, &root).unwrap();
+        let version = fs::read(package.join("version.json")).unwrap();
+        let hook_modified = fs::metadata(agy.join("hooks.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let permission_modified = fs::metadata(&settings).unwrap().modified().unwrap();
+        install_integration_package(&home, AgentRuntime::Antigravity, executable, &root).unwrap();
+        assert_eq!(fs::read(package.join("version.json")).unwrap(), version);
+        assert_eq!(
+            fs::metadata(agy.join("hooks.json"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            hook_modified
+        );
+        assert_eq!(
+            fs::metadata(&settings).unwrap().modified().unwrap(),
+            permission_modified
+        );
+        let prepared = prepare_integration_package(
+            &home,
+            AgentRuntime::Antigravity,
+            executable,
+            &root,
+            AgentConfigDirectories::default(),
+        )
+        .unwrap();
+        for (name, contents, mode) in &prepared.files {
+            inspect_installed_file(&package.join(name), contents, *mode).unwrap();
+        }
+        let mut missing_gate = hooks.clone();
+        missing_gate["namedrop"]
+            .as_object_mut()
+            .unwrap()
+            .remove("PreToolUse");
+        fs::write(agy.join("hooks.json"), missing_gate.to_string()).unwrap();
+        assert!(antigravity::inspect(&home, &package, executable, &root).is_err());
+        fs::write(agy.join("hooks.json"), format!(r#"{{"herdr":{herdr}}}"#)).unwrap();
+        assert!(antigravity::inspect(&home, &package, executable, &root).is_err());
+        install_integration_package(
+            &home,
+            AgentRuntime::Antigravity,
+            Path::new("/new/namedrop"),
+            &root,
+        )
+        .unwrap();
+        assert_ne!(fs::read(package.join("version.json")).unwrap(), version);
+        let installed: Value = serde_json::from_slice(&fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(installed, original);
+        remove_all(
+            &crate::installed_runtime::test_package_lease(),
+            &home,
+            &root,
+            AgentConfigDirectories::default(),
+        )
+        .unwrap();
+        assert!(!package.exists());
+        assert_eq!(
+            fs::read_to_string(agy.join("hooks.json")).unwrap(),
+            format!("{{\n  {herdr_pretty}\n}}\n")
+        );
+        let restored: Value = serde_json::from_slice(&fs::read(settings).unwrap()).unwrap();
+        assert_eq!(restored, original);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn installed_packages_use_recorded_hosts_independently_of_owner() {
         let root =
             std::env::temp_dir().join(format!("namedrop-host-package-{}", std::process::id()));
@@ -1885,7 +2242,7 @@ mod permission_tests {
         let home = root.join("home");
         fs::create_dir_all(state.join("runtime/host")).unwrap();
         fs::create_dir_all(home.join(".config/namedrop")).unwrap();
-        for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+        for runtime in AgentRuntime::PACKAGED.iter().copied() {
             let mut legacy = None;
             let mut herdr = None;
             for (owner, rex, hc, expected) in [
@@ -2302,7 +2659,7 @@ mod permission_tests {
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let executable = Path::new("/test/namedrop");
-        for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
+        for runtime in AgentRuntime::PACKAGED.iter().copied() {
             install_integration_package(&home, runtime, executable, &root).unwrap();
         }
         let claude = package_directory(&home, AgentRuntime::ClaudeCode);

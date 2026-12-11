@@ -224,7 +224,7 @@ pub fn verify_inherited_pane(
         return Ok(());
     }
     let sessions = if agent_session_ids.is_empty() {
-        "There is no CODEX_SESSION_ID or CLAUDE_CODE_SESSION_ID in the environment to vouch \
+        "There is no CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID in the environment to vouch \
          for it."
             .to_owned()
     } else {

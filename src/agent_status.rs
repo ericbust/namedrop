@@ -728,12 +728,12 @@ fn panes(count: usize) -> String {
     format!("{count} pane{}", if count == 1 { "" } else { "s" })
 }
 
-/// Codex and Claude Code are the hosts Namedrop drives. Anything else, a shell
-/// included, has no host and gets facts without a description.
+/// The CLI the pane runs. A shell or unknown agent has no host.
 fn host(pane: &DiscoveredPane) -> Option<&'static str> {
     match crate::integration::pane_agent_runtime(pane) {
         Some(AgentRuntime::Codex) => Some("codex"),
         Some(AgentRuntime::ClaudeCode) => Some("claude"),
+        Some(AgentRuntime::Antigravity) => Some("antigravity"),
         None => None,
     }
 }

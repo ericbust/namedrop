@@ -17,7 +17,7 @@ fn host_kind_branches_are_exhaustive() {
 
 #[test]
 fn compiler_rejects_host_equality_and_membership() {
-    let build = toolchain_command(env!("CARGO"))
+    let build = binary::toolchain_command(env!("CARGO"))
         .args(["build", "--locked", "--lib", "--message-format=json"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -104,7 +104,7 @@ fn compiler_rejects_host_equality_and_membership() {
             format!("use namedrop::mux::MuxKind; fn main() {{ {body} }}"),
         )
         .unwrap();
-        let output = toolchain_command(&rustc)
+        let output = binary::toolchain_command(&rustc)
             .args(["--edition=2024", "--emit=metadata", "--extern"])
             .arg(format!("namedrop={}", library.display()))
             .arg("-L")
@@ -128,21 +128,9 @@ fn compiler_rejects_host_equality_and_membership() {
     std::fs::remove_dir_all(scratch).unwrap();
 }
 
-fn toolchain_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
-    let mut command = binary::command(program);
-    for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
-        command.env(
-            variable,
-            std::env::var_os(variable).unwrap_or_else(|| home.join(directory).into()),
-        );
-    }
-    command
-}
-
 #[test]
 fn compiler_commands_pin_toolchain_homes() {
-    let command = toolchain_command(env!("CARGO"));
+    let command = binary::toolchain_command(env!("CARGO"));
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
     for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
         let expected = std::env::var_os(variable).unwrap_or_else(|| home.join(directory).into());

@@ -28,7 +28,12 @@ pub fn record_hook_run(input: &str, state: &Path, plugin_root: Option<&Path>) {
         .ok()
         .and_then(|input| input["session_id"].as_str().map(str::to_owned))
         .filter(|session| !session.is_empty());
-    let (Some(session), Some(root)) = (session, plugin_root.and_then(Path::to_str)) else {
+    let agy = serde_json::from_str::<serde_json::Value>(input)
+        .is_ok_and(|input| input["antigravity"] == true);
+    let (Some(session), Some(root)) = (
+        session,
+        plugin_root.and_then(Path::to_str).or(agy.then_some("")),
+    ) else {
         return;
     };
     let record = path(state, &session);
@@ -43,6 +48,10 @@ pub fn record_hook_run(input: &str, state: &Path, plugin_root: Option<&Path>) {
     forget_old(state);
     let _ = fs::create_dir_all(directory(state));
     let _ = fs::write(record, root);
+}
+
+pub(crate) fn ran(state: &Path, session: &str) -> bool {
+    fs::symlink_metadata(path(state, session)).is_ok_and(|m| m.is_file())
 }
 
 pub(crate) fn refused(state: &Path, session: &str) -> bool {

@@ -19,11 +19,16 @@ TRANSACTION_CASES=['hc activation lease denied','hc activation lease held','hc a
 WRITERS={
     'src/install/transaction.rs::write':TRANSACTION_CASES,
     'src/install.rs::remove_all':['tests/rex_installer.py --remove'],
+    'src/install/antigravity.rs::install':['activate','event','hook'],
+    'src/install/antigravity.rs::write':['activate','event','hook','tests/rex_installer.py --remove'],
+    'src/install/antigravity.rs::remove':['tests/rex_installer.py --remove'],
+    'src/install/antigravity.rs::save_cleanup':['tests/rex_installer.py --remove'],
     'src/install/command.rs::remove_shell_command':['tests/rex_installer.py --remove'],
     'src/rex_ui/install.rs::apply':['tests/rex_installer.py install/remove'],
     'src/rex_ui/install.rs::install_packages':['tests/rex_installer.py install','activate handoff'],
     'src/rex_ui/install.rs::save':['tests/rex_installer.py install','activate handoff'],
     'src/install.rs::install_integration_package_with_config': ['activate','event','hook'],
+    'src/install.rs::install_package': ['activate','event','hook'],
     'src/install.rs::remove_subagent_hooks':['deactivate'],
     'src/install.rs::replace_if_changed':['activate','name','deactivate','event','hook'],
     'src/install.rs::replace_with_status':['activate','name','deactivate','event','hook'],
@@ -75,7 +80,7 @@ for name,text in sources.items():
 assert found==set(WRITERS),{'unmapped':sorted(found-set(WRITERS)),'stale':sorted(set(WRITERS)-found)}
 
 def snapshot(home):
-    targets=['.agents/skills/namedrop','.claude/skills/namedrop','.claude/settings.json','.codex/rules','.codex/config.toml','.local/bin/namedrop','.config/namedrop/state-directory','.config/namedrop/rex.json','.config/rex/namedrop.lua','.profile','.bashrc']
+    targets=['.gemini/config/skills/namedrop','.gemini/config/hooks.json','.gemini/antigravity-cli/settings.json','.agents/skills/namedrop','.claude/skills/namedrop','.claude/settings.json','.codex/rules','.codex/config.toml','.local/bin/namedrop','.config/namedrop/state-directory','.config/namedrop/rex.json','.config/rex/namedrop.lua','.profile','.bashrc']
     result={}
     for name in targets:
         path=home/name
@@ -115,6 +120,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
     inactive=installed('inactive','standalone')
     def env(home,selected,pane='p1'):
         home.mkdir(exist_ok=True)
+        (home/'.gemini/antigravity-cli').mkdir(parents=True,exist_ok=True)
         return {'HOME':str(home),'PATH':'/usr/bin:/bin','SHELL':'/bin/bash','ROOT':str(root),'CHECKOUT':str(root/'repo'),'SHELLPID':str(os.getpid()),'SOCK':address,'PYTHONDONTWRITEBYTECODE':'1','HERDR_BIN_PATH':str(repo/'tests/differential/herdr'),'HERDR_SOCKET_PATH':address,'HERDR_WORKSPACE_ID':'w1','HERDR_PANE_ID':pane,'HERDR_PLUGIN_STATE_DIR':str(selected)}
     def run(home,selected,args,extra=None,launcher=None):
         e=env(home,selected,'p3' if args[0]=='name' else 'p1');e.update(extra or {})
@@ -173,7 +179,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
             after=snapshot(own)
             assert after!=before,('admitted writer changed no shared file',name,p.stdout,p.stderr)
             if name in ['activate','name']:
-                for package in ['.agents/skills/namedrop','.claude/skills/namedrop']:
+                for package in ['.agents/skills/namedrop','.claude/skills/namedrop','.gemini/config/skills/namedrop']:
                     assert (own/package/'SKILL.md').is_file(),(name,package)
                     assert str(selected) in (own/package/'scripts/session-start').read_text(),name
                 assert 'deferred-commands' in (own/'.codex/config.toml').read_text(),name
@@ -248,7 +254,7 @@ with tempfile.TemporaryDirectory(prefix='nd-lease-matrix-') as folder:
         two=root/'two-herdr';legacy=installed('herdr-legacy',None)
         ok(run(two,old,activate),'first herdr');ok(run(two,legacy,activate),'second herdr')
         assert (two/'.config/namedrop/state-directory').read_text()==str(legacy)+'\n'
-        for package in ['.agents/skills/namedrop','.claude/skills/namedrop']:
+        for package in ['.agents/skills/namedrop','.claude/skills/namedrop','.gemini/config/skills/namedrop']:
             assert str(legacy) in (two/package/'scripts/session-start').read_text(),package
         # A per-state lock that cannot be taken fails each removal, and the space is still deactivated.
         lock=legacy/'runtime/packages.lock';lock.unlink(missing_ok=True);lock.symlink_to('/dev/null')

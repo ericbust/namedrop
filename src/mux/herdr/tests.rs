@@ -1283,7 +1283,7 @@ fn a_refusal_says_how_many_agent_sessions_it_checked() {
     )
     .unwrap_err();
     assert!(
-        none.contains("There is no CODEX_SESSION_ID or CLAUDE_CODE_SESSION_ID in the environment"),
+        none.contains("There is no CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID or ANTIGRAVITY_CONVERSATION_ID in the environment"),
         "{none}"
     );
     let elsewhere = crate::verify_inherited_pane(
@@ -1528,4 +1528,15 @@ fn a_plugin_event_must_match_its_hook_and_operation_and_schema() {
     );
     let extra = json!({"type": "pane_closed", "pane_id": "p1", "workspace_id": "w1", "new": 1});
     assert!(decode_operation_input("event.pane-lifecycle", extra).is_err());
+}
+
+#[test]
+fn antigravity_agent_words_are_known_and_other_agents_stay_other() {
+    for word in ["agy", "antigravity", "antigravity-cli"] {
+        assert_eq!(
+            wire::agent_kind(word),
+            AgentKind::Known(AgentRuntime::Antigravity)
+        );
+    }
+    assert_eq!(wire::agent_kind("other"), AgentKind::Other("other".into()));
 }

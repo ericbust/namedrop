@@ -381,7 +381,11 @@ fn decide(
             .owner
             .as_ref()
             .is_some_and(|owner| owner.pid == foreground.pid && owner.name == foreground.name)
-        && record.app.as_deref() != Some(runtime.as_str())
+        && record
+            .app
+            .as_deref()
+            .and_then(|app| AgentRuntime::parse(app).ok())
+            != Some(runtime)
     {
         return Err(BindRefused::Runtime);
     }

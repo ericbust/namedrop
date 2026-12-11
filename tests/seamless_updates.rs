@@ -43,7 +43,7 @@ fn runtime_replacement_preserves_cached_tools_and_running_commands() {
 
 #[test]
 fn live_schema_migration_preserves_commands_and_recovers_interruption() {
-    let output = crate::binary::command("python3")
+    let output = crate::binary::toolchain_command("python3")
         .env("NAMEDROP_TEST_BINARY", crate::binary::namedrop_path())
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/live_schema.py"))
         .output()

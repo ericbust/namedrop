@@ -1184,6 +1184,7 @@ pub(crate) enum AgentWait {
     /// Herdr reports the session working between turns, and Namedrop found no
     /// prompt box to see that it is empty.
     PromptBoxUnseen,
+    AntigravityDelivery,
     /// A Rex screen could not be read, or held an escape sequence Namedrop
     /// does not read, so the box was never seen. Herdr's idle stands in for
     /// that read, and Rex's does not: the mail waits for a read that works.
@@ -1213,10 +1214,14 @@ where
         })
     };
     let opening = opening(pane, phase);
+    let agent = crate::integration::pane_agent_runtime(pane);
+    if agent == Some(crate::AgentRuntime::Antigravity) {
+        return Some(AgentWait::AntigravityDelivery);
+    }
     if opening == Opening::Closed {
         return Some(AgentWait::Status(pane.agent_status.clone()));
     }
-    let agent = crate::integration::pane_agent_runtime(pane)?;
+    let agent = agent?;
     let session = pane.agent_session_id().map(|session| session.as_str());
     match read_prompt_box(runtime, &pane.pane_id, agent, session) {
         PromptBox::Empty => None,
@@ -1385,6 +1390,7 @@ fn find_box(lines: &[Vec<Cell>], agent: crate::AgentRuntime) -> Option<Found<'_>
     match agent {
         crate::AgentRuntime::ClaudeCode => claude_code_box(lines),
         crate::AgentRuntime::Codex => codex_box(lines),
+        crate::AgentRuntime::Antigravity => None,
     }
 }
 

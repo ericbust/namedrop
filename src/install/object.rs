@@ -10,11 +10,78 @@ use std::fmt;
 #[derive(Clone, Default)]
 pub(super) struct OrderedObject(Vec<(String, Box<RawValue>)>);
 impl OrderedObject {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn pretty(&self) -> Result<String, String> {
+        let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        let mut result = String::new();
+        let mut chars = text.chars().peekable();
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut escaped = false;
+        let mut previous = None;
+        while let Some(ch) = chars.next() {
+            if quoted {
+                result.push(ch);
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quoted = false;
+                }
+                continue;
+            }
+            if ch.is_ascii_whitespace() {
+                continue;
+            }
+            match ch {
+                '"' => {
+                    quoted = true;
+                    result.push(ch);
+                }
+                '{' | '[' => {
+                    result.push(ch);
+                    depth += 1;
+                    if !matches!(
+                        chars.clone().find(|c| !c.is_ascii_whitespace()),
+                        Some('}' | ']')
+                    ) {
+                        result.push('\n');
+                        result.push_str(&"  ".repeat(depth));
+                    }
+                }
+                '}' | ']' => {
+                    depth -= 1;
+                    if !matches!(previous, Some('{' | '[')) {
+                        result.push('\n');
+                        result.push_str(&"  ".repeat(depth));
+                    }
+                    result.push(ch);
+                }
+                ',' => {
+                    result.push_str(",\n");
+                    result.push_str(&"  ".repeat(depth));
+                }
+                ':' => result.push_str(": "),
+                _ => result.push(ch),
+            }
+            previous = Some(ch);
+        }
+        Ok(result)
+    }
+
     pub fn get(&self, key: &str) -> Option<&RawValue> {
         self.0
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value.as_ref())
+    }
+    pub fn remove(&mut self, key: &str) -> Option<Box<RawValue>> {
+        let at = self.0.iter().position(|(name, _)| name == key)?;
+        Some(self.0.remove(at).1)
     }
     pub fn set(&mut self, key: &str, value: &impl Serialize) -> Result<(), String> {
         let value = serde_json::value::to_raw_value(value).map_err(|error| error.to_string())?;

@@ -1613,6 +1613,7 @@ fn mention(label: &str) -> String {
 fn host_name(host: &str) -> String {
     match host.trim().to_ascii_lowercase().as_str() {
         "codex" => "Codex".to_owned(),
+        "antigravity" => "Antigravity CLI".to_owned(),
         "claude" => "Claude".to_owned(),
         "" => String::new(),
         other => capitalize(other),

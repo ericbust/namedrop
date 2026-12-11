@@ -2311,3 +2311,47 @@ fn doctor_assistance_names_the_shared_app_server_for_a_pane_without_a_session() 
     );
     assert!(f.host.prompts.borrow().is_empty());
 }
+
+#[test]
+fn doctor_reports_antigravity_package_and_first_prompt_state() {
+    for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
+        let f = Fixture::at(endpoint);
+        f.register();
+        fs::create_dir_all(f.home.join(".gemini/antigravity-cli")).unwrap();
+        f.host
+            .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+        let report = diagnose_collaboration(&f.runtime());
+        assert!(report.issues.iter().any(
+            |issue| issue.code == "ND-INTEGRATION-001" && issue.summary.contains("antigravity")
+        ));
+        install_integration_package(
+            &f.home,
+            AgentRuntime::Antigravity,
+            &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+            &f.root,
+        )
+        .unwrap();
+        let report = diagnose_collaboration(&f.runtime());
+        assert!(!report.issues.iter().any(
+            |issue| issue.code == "ND-INTEGRATION-001" && issue.summary.contains("antigravity")
+        ));
+        assert!(
+            !report
+                .issues
+                .iter()
+                .any(|issue| issue.explanation.contains("not installed yet"))
+        );
+        f.host.missing_session.set(true);
+        let report = diagnose_collaboration(&f.runtime());
+        let issue = report
+            .issues
+            .iter()
+            .find(|issue| issue.code == "ND-SESSION-002")
+            .unwrap();
+        assert!(issue.explanation.contains("first prompt"));
+        assert!(issue.repair.prompt.contains("first prompt"), "{issue:?}");
+        assert!(!issue.repair.prompt.contains("restart"));
+        assert_eq!(issue.diagnostic["runtime"], "antigravity");
+        assert_eq!(report.available_agents, 0);
+    }
+}

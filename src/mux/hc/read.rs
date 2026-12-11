@@ -248,6 +248,9 @@ fn pane_facts(t: wire::Terminal) -> Result<PaneFacts, MuxError> {
             let kind = match status.app.as_deref() {
                 Some("claude-code") => AgentKind::Known(AgentRuntime::ClaudeCode),
                 Some("codex") => AgentKind::Known(AgentRuntime::Codex),
+                Some("antigravity" | "agy" | "antigravity-cli") => {
+                    AgentKind::Known(AgentRuntime::Antigravity)
+                }
                 Some(other) => AgentKind::Other(other.into()),
                 None => AgentKind::Unreported,
             };
@@ -803,6 +806,15 @@ mod tests {
         }
         for (app, expected) in [
             (Some("codex"), AgentKind::Known(AgentRuntime::Codex)),
+            (
+                Some("antigravity"),
+                AgentKind::Known(AgentRuntime::Antigravity),
+            ),
+            (Some("agy"), AgentKind::Known(AgentRuntime::Antigravity)),
+            (
+                Some("antigravity-cli"),
+                AgentKind::Known(AgentRuntime::Antigravity),
+            ),
             (Some("claude"), AgentKind::Other("claude".into())),
             (None, AgentKind::Unreported),
         ] {

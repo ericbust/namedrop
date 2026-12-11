@@ -92,10 +92,13 @@ pub(super) fn session(
         return Session::Stale;
     };
     if terminal.reported
-        && terminal
-            .status
-            .as_ref()
-            .is_none_or(|status| status.app.as_deref() != Some(runtime.as_str()))
+        && terminal.status.as_ref().is_none_or(|status| {
+            status
+                .app
+                .as_deref()
+                .and_then(|app| AgentRuntime::parse(app).ok())
+                != Some(runtime)
+        })
     {
         return Session::Stale;
     }
@@ -305,10 +308,13 @@ fn decide(
         }
     }
     if terminal.reported
-        && terminal
-            .status
-            .as_ref()
-            .is_none_or(|status| status.app.as_deref() != Some(runtime.as_str()))
+        && terminal.status.as_ref().is_none_or(|status| {
+            status
+                .app
+                .as_deref()
+                .and_then(|app| AgentRuntime::parse(app).ok())
+                != Some(runtime)
+        })
     {
         return Err(BindRefused::Runtime);
     }
@@ -391,6 +397,23 @@ mod tests {
         Endpoint::parse("hc:core")
     }
     #[test]
+    fn antigravity_binding_session_accepts_host_aliases() {
+        for app in ["agy", "antigravity-cli"] {
+            let mut terminal = labelled();
+            let mut bound = binding();
+            bound.runtime = "antigravity".into();
+            terminal
+                .labels
+                .insert(LABEL.into(), serde_json::to_string(&bound).unwrap());
+            terminal.status.as_mut().unwrap().app = Some(app.into());
+            assert!(matches!(
+                session(&endpoint(), &terminal, &Local::agent()),
+                Session::Live(_)
+            ));
+        }
+    }
+
+    #[test]
     fn session_identity_expires_with_program_or_agent_incarnation() {
         let local = Local::agent();
         assert!(matches!(
@@ -447,6 +470,26 @@ mod tests {
         t.foreground.as_mut().unwrap().pid = 12;
         assert_ne!(incarnation(&t, &local), first);
         assert_eq!(incarnation(&t, &local).0, "t7:42:10:12");
+    }
+
+    #[test]
+    fn antigravity_shell_chain_rebinds_the_same_foreground() {
+        let mut local = Local::agent();
+        local.executables.insert(11, "/opt/agy".into());
+        local.executables.insert(13, "/bin/sh".into());
+        let mut terminal = terminal();
+        terminal.status.as_mut().unwrap().app = Some("antigravity".into());
+        let (foreground, agent) = decide(
+            &terminal,
+            AgentRuntime::Antigravity,
+            None,
+            &[13, 12, 11],
+            &local,
+            Some(&binding()),
+        )
+        .unwrap();
+        assert_eq!(foreground.incarnation.0, "11@100");
+        assert_eq!(agent.incarnation.0, "11@100");
     }
 
     #[test]
@@ -548,89 +591,113 @@ mod tests {
     }
     #[test]
     fn session_start_persists_and_mirrors_binding_without_caller() {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let base = PathBuf::from(format!(
-            "/tmp/nd-hc-bind-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&base).unwrap();
-        let socket = base.join("core.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let worker = std::thread::spawn(move || {
-            let mut methods = Vec::new();
-            for _ in 0..4 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut text = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut text)
+        for (runtime, app) in [
+            (AgentRuntime::ClaudeCode, "claude-code"),
+            (AgentRuntime::Antigravity, "agy"),
+            (AgentRuntime::Antigravity, "antigravity-cli"),
+        ] {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let base = PathBuf::from(format!(
+                "/tmp/nd-hc-bind-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&base).unwrap();
+            let socket = base.join("core.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let worker = std::thread::spawn(move || {
+                let mut methods = Vec::new();
+                for step in 0..8 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut text = String::new();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut text)
+                        .unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    assert!(request["params"].get("caller").is_none());
+                    let method = request["method"].as_str().unwrap();
+                    methods.push(method.to_owned());
+                    let result = match method {
+                        "server.status" => json!({"core":{"id":"core"}, "pid":std::process::id()}),
+                        "terminal.get" => {
+                            json!({"address":"t7", "state":"live", "labels":{"herdr.space":"sp1"}, "cwd":"/work", "created_ms":42, "pid":10, "foreground":{"pid":11}, "reported":true, "rows":24, "status":{"app":app, "state":"done"}})
+                        }
+                        "terminal.label" => {
+                            let text = request["params"]["labels"][LABEL].as_str().unwrap();
+                            let mut expected = binding();
+                            expected.runtime = runtime.as_str().to_owned();
+                            expected.session =
+                                if step < 4 { "session-a" } else { "session-b" }.to_owned();
+                            assert_eq!(serde_json::from_str::<Binding>(text).unwrap(), expected);
+                            json!({"ok":true})
+                        }
+                        other => panic!("unexpected {other}"),
+                    };
+                    writeln!(
+                        stream,
+                        "{}",
+                        json!({"jsonrpc":"2.0", "id":request["id"], "result":result})
+                    )
                     .unwrap();
-                let request: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert!(request["params"].get("caller").is_none());
-                let method = request["method"].as_str().unwrap();
-                methods.push(method.to_owned());
-                let result = match method {
-                    "server.status" => json!({"core":{"id":"core"}, "pid":std::process::id()}),
-                    "terminal.get" => {
-                        json!({"address":"t7", "state":"live", "labels":{"herdr.space":"sp1"}, "cwd":"/work", "created_ms":42, "pid":10, "foreground":{"pid":11}, "reported":true, "rows":24, "status":{"app":"claude-code", "state":"done"}})
-                    }
-                    "terminal.label" => {
-                        let text = request["params"]["labels"][LABEL].as_str().unwrap();
-                        assert_eq!(serde_json::from_str::<Binding>(text).unwrap(), binding());
-                        json!({"ok":true})
-                    }
-                    other => panic!("unexpected {other}"),
-                };
-                writeln!(
-                    stream,
-                    "{}",
-                    json!({"jsonrpc":"2.0", "id":request["id"], "result":result})
-                )
-                .unwrap();
-                let _ = stream.read(&mut [0]);
+                    let _ = stream.read(&mut [0]);
+                }
+                methods
+            });
+            let hook = Hook {
+                vars: BTreeMap::from([
+                    ("HC_TERMINAL_ID".into(), "t7".into()),
+                    ("HC_TERMINAL_SOCKET".into(), socket.into_os_string()),
+                    ("NAMEDROP_HOOK_RUNTIME".into(), runtime.as_str().into()),
+                ]),
+            };
+            let mut local = Local::agent();
+            if runtime == AgentRuntime::Antigravity {
+                local.executables.insert(11, "/opt/agy".into());
             }
-            methods
-        });
-        let hook = Hook {
-            vars: BTreeMap::from([
-                ("HC_TERMINAL_ID".into(), "t7".into()),
-                ("HC_TERMINAL_SOCKET".into(), socket.into_os_string()),
-                ("NAMEDROP_HOOK_RUNTIME".into(), "claude-code".into()),
-            ]),
-        };
-        let home = context_hook_on(
-            &base,
-            r#"{"session_id":"session-a"}"#,
-            &hook,
-            &Local::agent(),
-            0,
-        );
-        match home.kind {
-            crate::mux::MuxKind::Hc => (),
-            crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
-                panic!("expected Herdr app home")
+            for session in ["session-a", "session-b"] {
+                let home = context_hook_on(
+                    &base,
+                    &json!({"session_id":session}).to_string(),
+                    &hook,
+                    &local,
+                    0,
+                );
+                match home.kind {
+                    crate::mux::MuxKind::Hc => (),
+                    crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
+                        panic!("expected Herdr app home")
+                    }
+                }
+                assert_eq!(
+                    serde_json::from_slice::<Binding>(
+                        &std::fs::read(path(&base, &endpoint(), "t7")).unwrap()
+                    )
+                    .unwrap(),
+                    Binding {
+                        runtime: runtime.as_str().to_owned(),
+                        session: session.to_owned(),
+                        ..binding()
+                    }
+                );
             }
+            assert_eq!(
+                worker.join().unwrap(),
+                [
+                    "server.status",
+                    "terminal.get",
+                    "terminal.get",
+                    "terminal.label",
+                    "server.status",
+                    "terminal.get",
+                    "terminal.get",
+                    "terminal.label"
+                ]
+            );
+            assert_ne!(
+                path(&base, &endpoint(), "t7"),
+                path(&base, &Endpoint::parse("hc:other"), "t7")
+            );
+            std::fs::remove_dir_all(base).unwrap();
         }
-        assert_eq!(
-            serde_json::from_slice::<Binding>(
-                &std::fs::read(path(&base, &endpoint(), "t7")).unwrap()
-            )
-            .unwrap(),
-            binding()
-        );
-        assert_eq!(
-            worker.join().unwrap(),
-            [
-                "server.status",
-                "terminal.get",
-                "terminal.get",
-                "terminal.label"
-            ]
-        );
-        assert_ne!(
-            path(&base, &endpoint(), "t7"),
-            path(&base, &Endpoint::parse("hc:other"), "t7")
-        );
-        std::fs::remove_dir_all(base).unwrap();
     }
 }

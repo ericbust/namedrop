@@ -218,7 +218,7 @@ fn codex_policy_checker_accepts_only_installed_collaboration_commands() {
     let f = Fixture::new();
     f.install().unwrap();
     let check = |args: Vec<String>| {
-        let result = crate::binary::command("codex")
+        let result = crate::binary::command_with_outer_path("codex")
             .args(["execpolicy", "check", "--rules"])
             .arg(f.rules())
             .arg("--")

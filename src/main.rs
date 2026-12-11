@@ -42,6 +42,26 @@ use std::{os::unix::fs::PermissionsExt, time::SystemTime};
 type Runtime<'a> = LifecycleRuntime<'a, Arc<dyn Mux>, SystemClock, ProcessIds>;
 
 fn main() -> ExitCode {
+    let gate_args: Vec<_> = env::args_os().skip(1).collect();
+    if gate_args
+        .first()
+        .is_some_and(|arg| arg == "--antigravity-pre-tool-use")
+    {
+        let mut input = Vec::new();
+        let decision = match gate_args.as_slice() {
+            [_, executable, state] if io::stdin().read_to_end(&mut input).is_ok() => {
+                match (executable.to_str(), state.to_str()) {
+                    (Some(executable), Some(state)) => {
+                        namedrop::antigravity_gate::run(&input, executable, state)
+                    }
+                    _ => r#"{"decision":"ask"}"#.to_owned(),
+                }
+            }
+            _ => r#"{"decision":"ask"}"#.to_owned(),
+        };
+        println!("{decision}");
+        return ExitCode::SUCCESS;
+    }
     let attempt = env::var_os(namedrop::RUNTIME_REEXEC_ATTEMPT);
     if attempt.is_some() {
         // SAFETY: no threads have started yet.
@@ -1776,11 +1796,15 @@ fn with_herdr_runtime<T>(
             .map(|pane| (location.names, pane.as_str()))
         {
             Some((name, pane)) => {
-                let sessions: Vec<String> = ["CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"]
-                    .into_iter()
-                    .filter_map(|key| env::var(key).ok())
-                    .filter(|session| !session.is_empty())
-                    .collect();
+                let sessions: Vec<String> = [
+                    "CODEX_SESSION_ID",
+                    "CLAUDE_CODE_SESSION_ID",
+                    "ANTIGRAVITY_CONVERSATION_ID",
+                ]
+                .into_iter()
+                .filter_map(|key| env::var(key).ok())
+                .filter(|session| !session.is_empty())
+                .collect();
                 let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
                 namedrop::verify_inherited_pane(&herdr, name, pane, &sessions)?;
                 Some(pane.to_owned())
@@ -1797,10 +1821,14 @@ fn with_herdr_runtime<T>(
     // Codex app-server keeps the environment it started with). The agent's
     // own session ID still arrives, and Herdr knows which pane runs it.
     if workspace_id.is_none()
-        && let Some((space, pane)) = ["CODEX_SESSION_ID", "CLAUDE_CODE_SESSION_ID"]
-            .into_iter()
-            .find_map(|key| env::var(key).ok().filter(|session| !session.is_empty()))
-            .and_then(|session| namedrop::locate_agent_session_pane(&herdr, &session))
+        && let Some((space, pane)) = [
+            "CODEX_SESSION_ID",
+            "CLAUDE_CODE_SESSION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
+        ]
+        .into_iter()
+        .find_map(|key| env::var(key).ok().filter(|session| !session.is_empty()))
+        .and_then(|session| namedrop::locate_agent_session_pane(&herdr, &session))
     {
         workspace_id = Some(space);
         pane_id = pane_id.or(Some(pane));
@@ -1834,7 +1862,22 @@ fn run_context_hook(
     if io::stdin().read_to_string(&mut input).is_err() {
         return ExitCode::SUCCESS;
     }
+    let adapter = namedrop::hook_adapter::HookAdapter::from_name(
+        inherited
+            .var(home::HOOK_RUNTIME)
+            .as_deref()
+            .and_then(|value| value.to_str()),
+    );
+    let Some(input) = adapter.normalize(&input) else {
+        let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
+        return ExitCode::SUCCESS;
+    };
     let home::HookHome { kind, location } = home::context_hook(state_directory, &input, inherited);
+    let input = adapter.deduplicate_prompt(
+        state_directory,
+        endpoint_of(location.clone()).as_deref(),
+        &input,
+    );
     let prompted = prompt_hook::record(
         state_directory,
         endpoint_of(location.clone()).as_deref(),
@@ -1846,41 +1889,50 @@ fn run_context_hook(
         state_directory,
         env::var_os("PLUGIN_ROOT").as_deref().map(Path::new),
     );
-    let mut output = namedrop::execute_codex_app_server_hook(&input, kind).or_else(|| {
-        with_runtime_at(state_directory, inherited, |runtime| {
-            let _ = namedrop::deferred_commands::ensure_worker(
-                runtime.state_directory,
-                runtime.session_socket_id,
-            );
-            Ok(execute(&input, runtime))
+    let mut output = namedrop::execute_codex_app_server_hook(&input, kind)
+        .map(|value| namedrop::hook_adapter::HookOutput::from(Some(value)))
+        .or_else(|| {
+            with_runtime_at(state_directory, inherited, |runtime| {
+                let _ = namedrop::deferred_commands::ensure_worker(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                );
+                let output = adapter.execute_hook(
+                    runtime.state_directory,
+                    runtime.session_socket_id,
+                    &input,
+                    |input| execute(input, runtime),
+                    |input| namedrop::execute_session_start_hook(input, runtime),
+                );
+                Ok(output)
+            })
+            .ok()
         })
-        .ok()
-        .flatten()
-    });
-    if serde_json::from_str::<serde_json::Value>(&input)
-        .is_ok_and(|input| input["hook_event_name"] == "SessionStart")
+        .unwrap_or_default();
+    if adapter.shows_update_notice()
+        && serde_json::from_str::<serde_json::Value>(&input)
+            .is_ok_and(|input| input["hook_event_name"] == "SessionStart")
     {
-        output = namedrop::update_check::session_notice(
+        output.value = namedrop::update_check::session_notice(
             &input,
             state_directory,
             SystemClock.now_unix_ms(),
-            output,
+            output.value.take(),
         );
     }
-    if let (Some(prompted), Some(output)) = (&prompted, &output)
+    if adapter.blocks_prompt()
+        && let (Some(prompted), Some(output)) = (&prompted, &output.value)
         && output["decision"] == "block"
     {
         prompted.blocked(state_directory);
     }
-    if output.as_ref().is_some_and(|output| {
+    if output.value.as_ref().is_some_and(|output| {
         output["decision"] == "block" && output["reason"] == namedrop::MESSAGE_SENT
     }) && let Err(error) = start_mailbox_wake(state_directory, location.as_ref())
     {
         eprintln!("could not wake Namedrop delivery: {error}");
     }
-    if let Some(output) = output {
-        let _ = serde_json::to_writer(io::stdout().lock(), &output);
-    }
+    let _ = output.write(adapter, io::stdout().lock());
     ExitCode::SUCCESS
 }
 

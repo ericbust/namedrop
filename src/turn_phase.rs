@@ -52,7 +52,7 @@ fn edge_path(state: &Path, socket: &str, session: &str, edge: TurnEdge) -> PathB
     record_path(state, socket, session, edge.extension())
 }
 
-fn record_path(state: &Path, socket: &str, session: &str, extension: &str) -> PathBuf {
+pub(crate) fn record_path(state: &Path, socket: &str, session: &str, extension: &str) -> PathBuf {
     let key = serde_json::to_vec(&(socket, session)).unwrap_or_default();
     state.join("turn-phase").join(format!(
         "{}.{extension}",
@@ -61,7 +61,7 @@ fn record_path(state: &Path, socket: &str, session: &str, extension: &str) -> Pa
 }
 
 /// Replaces `path` with `text` in one step, so a reader never sees half of it.
-fn write(path: &Path, text: &str) {
+pub(crate) fn write(path: &Path, text: &str) {
     let mut next = path.as_os_str().to_owned();
     next.push(format!(".next.{}", std::process::id()));
     let next = PathBuf::from(next);

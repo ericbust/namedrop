@@ -18,11 +18,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// One host turn, by the id both of its hooks carry: Claude Code's
-/// `prompt_id` or Codex's `turn_id`.
+/// The turn an armed claim belongs to. Native hashes keep their persisted
+/// string format; Antigravity also keeps its transcript boundary.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(transparent)]
-pub struct HostTurn(String);
+#[serde(untagged)]
+pub enum HostTurn {
+    Native(String),
+    Antigravity {
+        conversation: String,
+        initial_num_steps: u64,
+        key: String,
+    },
+}
 
 impl HostTurn {
     /// `None` unless exactly one of the two ids is present and non-blank.
@@ -32,11 +39,23 @@ impl HostTurn {
             (None, Some(id)) if !id.trim().is_empty() => format!("codex:{id}"),
             _ => return None,
         };
-        Some(Self(crate::lower_hex(&Sha256::digest(identity))))
+        Some(Self::Native(crate::lower_hex(&Sha256::digest(identity))))
+    }
+
+    pub fn antigravity(conversation: &str, initial_num_steps: u64) -> Self {
+        let identity = serde_json::to_vec(&("antigravity", conversation, initial_num_steps))
+            .expect("turn identity serializes");
+        Self::Antigravity {
+            conversation: conversation.to_owned(),
+            initial_num_steps,
+            key: crate::lower_hex(&Sha256::digest(identity)),
+        }
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        match self {
+            Self::Native(key) | Self::Antigravity { key, .. } => key,
+        }
     }
 }
 
@@ -1120,7 +1139,7 @@ impl Claims {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let seen = (!name.ends_with(".next"))
-                .then(|| self.turn_seen(&HostTurn(name)))
+                .then(|| self.turn_seen(&HostTurn::Native(name)))
                 .flatten();
             match seen {
                 Some(seen) if live && seen.started_at_ms.saturating_add(KEEP_MS) > now_ms => {

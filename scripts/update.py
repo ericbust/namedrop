@@ -425,7 +425,7 @@ def preflight_panes(panes, unverified, stopped, unchecked, live):
 
 def is_codex(pane):
     agent = pane.get('agent') or (pane.get('agent_session') or {}).get('agent')
-    return agent not in ('claude', 'claude-code')
+    return agent in (None, 'codex')
 
 
 def labels(panes):

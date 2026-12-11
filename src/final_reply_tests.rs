@@ -2451,3 +2451,44 @@ fn a_stop_another_hook_blocked_keeps_the_answer_held_while_its_turn_runs() {
         })
     );
 }
+
+#[test]
+fn antigravity_armed_claim_settles_once_from_its_transcript_turn() {
+    let state = StateDirectory::new();
+    let turn = HostTurn::antigravity("session", 1);
+    let claim = Claim {
+        turn: turn.clone(),
+        ..claim(reply_plan(), ClaimState::Open)
+    };
+    assert!(
+        observe_prompt(
+            &state.0,
+            "socket",
+            "session",
+            &turn,
+            Some(claim),
+            PromptFacts {
+                news: None,
+                delivery: true,
+                opens_turn: false,
+                answers: None
+            },
+            10
+        )
+        .armed
+    );
+    let text = crate::hook_adapter::transcript_final_text(
+        include_bytes!("../experimental/agy/fixtures/transcript.jsonl"),
+        1,
+    )
+    .unwrap();
+    let stop = StopFacts {
+        turn: Some(turn),
+        ..stop("unused", &text)
+    };
+    let log = std::cell::RefCell::new(Vec::new());
+    settle(&state, &stop, &mut ran(&log, Ok(json!({}))));
+    settle(&state, &stop, &mut ran(&log, Ok(json!({}))));
+    assert_eq!(log.borrow().len(), 1);
+    assert_eq!(log.borrow()[0].input["source"], "@codex MAPLE-42 AZURE-17");
+}

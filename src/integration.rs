@@ -454,13 +454,18 @@ pub enum AgentRuntime {
     Codex,
     #[serde(rename = "claude-code")]
     ClaudeCode,
+    #[serde(rename = "antigravity")]
+    Antigravity,
 }
 
 impl AgentRuntime {
+    pub const PACKAGED: &'static [Self] = &[Self::Codex, Self::ClaudeCode, Self::Antigravity];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -468,6 +473,7 @@ impl AgentRuntime {
         match value {
             "codex" => Ok(Self::Codex),
             "claude-code" => Ok(Self::ClaudeCode),
+            "antigravity" | "agy" | "antigravity-cli" => Ok(Self::Antigravity),
             _ => Err(format!("unsupported Agent Integration runtime: {value}")),
         }
     }
@@ -690,16 +696,22 @@ where
                 .find(|address| address.id == *address_id))
         })
         .map_err(|error| error.to_string())?;
-    let automatic = match runtime.mux.endpoint().kind {
-        crate::mux::MuxKind::Hc => true,
-        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
-            address.as_ref().is_some_and(|address| {
-                address
-                    .role_description
-                    .starts_with("Native collaborator addressed as @")
-            })
-        }
-    };
+    let automatic = crate::hook_adapter::HookAdapter::for_runtime(agent_runtime)
+        .registers_without_prompt(runtime.state_directory, agent_session_id.as_str())
+        || (agent_runtime != AgentRuntime::Antigravity
+            && match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Hc => true,
+                crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => {
+                    address.as_ref().is_some_and(|address| {
+                        address
+                            .role_description
+                            .starts_with("Native collaborator addressed as @")
+                    })
+                }
+            });
+    if agent_runtime == AgentRuntime::Antigravity && !automatic {
+        return Ok(());
+    }
     if automatic {
         return automatically_register_integration(
             address_id,
@@ -1047,7 +1059,8 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
         ("socket", false),
         ("rex:socket", false),
     ] {
-        for agent_runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+        for agent_runtime in AgentRuntime::PACKAGED.iter().copied() {
+            let automatic = automatic || agent_runtime == AgentRuntime::Antigravity;
             let world = FakeMux::world()
                 .endpoint(endpoint)
                 .space("space")
@@ -1059,6 +1072,7 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
             let world = match agent_runtime {
                 AgentRuntime::Codex => world.codex(),
                 AgentRuntime::ClaudeCode => world.claude(),
+                AgentRuntime::Antigravity => world.antigravity(),
             };
             let host = StrictSpace::new(
                 world.session("session").idle().build(),
@@ -1142,11 +1156,41 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
             )
             .unwrap();
             assert!(!installation.failed(agent_runtime));
+            let report = installation.report(Some(&home), &state, runtime.agent_config);
+            assert_eq!(
+                report
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                if home.join(".gemini/config/skills/namedrop").exists() {
+                    vec!["antigravity", "claude-code", "codex"]
+                } else {
+                    vec!["claude-code", "codex"]
+                }
+            );
             let pane = discovered
                 .panes
                 .iter()
                 .find(|pane| pane.pane_id == "pane")
                 .unwrap();
+            if agent_runtime == AgentRuntime::Antigravity {
+                onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
+                let registered = StateStore::open(&state)
+                    .unwrap()
+                    .transaction(|tx| {
+                        tx.active_integration_registration(&namespace, &address, &session)
+                    })
+                    .unwrap();
+                assert!(registered.is_none());
+                assert!(host.attempts().is_empty());
+                crate::hook_runs::record_hook_run(
+                    &json!({"session_id":"session", "antigravity":true}).to_string(),
+                    &state,
+                    None,
+                );
+            }
             onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
             let registration = StateStore::open(&state)
                 .unwrap()
@@ -1242,6 +1286,7 @@ pub fn registration_prompt(
         AgentRuntime::Codex => {
             "Use the installed namedrop skill. Use the shell, not MCP or tool discovery. After loading the installed skill, do not run `describe`, `--help`, or any other preliminary shell command; immediately run only the supplied registration command."
         }
+        AgentRuntime::Antigravity => crate::hook_adapter::SANDBOX_NOTE,
         AgentRuntime::ClaudeCode => {
             "Use the shell, not MCP or tool discovery. For this challenge, do not run `describe`, `--help`, or any other preliminary shell command. Immediately run only the supplied registration command."
         }
@@ -1251,7 +1296,7 @@ pub fn registration_prompt(
             " This command writes to {} outside the current worktree, so request elevated shell permission for this exact command before running it. Do not first run it inside the sandbox.",
             Locator::StateDir.var(Name::for_endpoint(session_socket_id))
         ),
-        AgentRuntime::ClaudeCode => String::new(),
+        AgentRuntime::ClaudeCode | AgentRuntime::Antigravity => String::new(),
     };
     let authored = crate::mux::Endpoint::parse(session_socket_id).kind.text(
         "plugin-authored",
@@ -3069,3 +3114,26 @@ impl DeliveryEnvelope {
 #[cfg(test)]
 #[path = "integration_tests.rs"]
 mod command_guidance_tests;
+
+#[test]
+fn antigravity_aliases_serialize_to_the_canonical_runtime() {
+    for word in ["antigravity", "agy", "antigravity-cli"] {
+        let runtime = AgentRuntime::parse(word).unwrap();
+        assert_eq!(runtime, AgentRuntime::Antigravity);
+        assert_eq!(runtime.as_str(), "antigravity");
+        assert_eq!(serde_json::to_string(&runtime).unwrap(), "\"antigravity\"");
+    }
+    assert_eq!(
+        serde_json::from_str::<AgentRuntime>("\"antigravity\"").unwrap(),
+        AgentRuntime::Antigravity
+    );
+    assert!(AgentRuntime::parse("other").is_err());
+    assert_eq!(
+        AgentRuntime::PACKAGED,
+        &[
+            AgentRuntime::Codex,
+            AgentRuntime::ClaudeCode,
+            AgentRuntime::Antigravity
+        ]
+    );
+}

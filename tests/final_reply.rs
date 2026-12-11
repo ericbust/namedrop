@@ -7457,3 +7457,201 @@ fn a_stop_whose_other_hooks_outlast_the_wait_leaves_the_turn_running() {
     space.append_transcript(&recorded[..2]);
     assert!(!between_turns(space.reviewer_phase()));
 }
+
+#[test]
+fn antigravity_normalized_delivery_arms_the_shared_claim_and_settles_at_stop() {
+    let space = Space::new();
+    let ask = space.ask_without_prompting();
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let mut payload: Value = serde_json::from_str(include_str!(
+        "../experimental/agy/fixtures/hook-PreInvocation.json"
+    ))
+    .unwrap();
+    payload["conversationId"] = json!("session-reviewer");
+    payload["rootConversationId"] = json!("session-reviewer");
+    payload["lastUserInput"] = json!(space.as_typed(&ask.to_string()));
+    payload["transcriptPath"] = json!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/experimental/agy/fixtures/transcript.jsonl"
+    ));
+    let input = adapter.normalize(&payload.to_string()).unwrap();
+    let output = adapter
+        .render(execute_user_prompt_submit_hook(
+            &input,
+            &space.runtime("pane-reviewer"),
+        ))
+        .unwrap();
+    let context = output["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("Namedrop verification:"), "{context}");
+    assert!(
+        context.contains("your final message is your reply"),
+        "{context}"
+    );
+    assert!(context.contains("the hook carries them out"), "{context}");
+    assert!(context.contains("report it instead of retrying with BypassSandbox"));
+    assert!(context.contains("complete.no-reply:"), "{context}");
+    assert_eq!(space.claims().len(), 1);
+    let turn = HostTurn::antigravity("session-reviewer", 1);
+    assert_eq!(
+        space.claims()[0]["turn"],
+        serde_json::to_value(&turn).unwrap()
+    );
+    let text = namedrop::hook_adapter::transcript_final_text(
+        include_bytes!("../experimental/agy/fixtures/transcript.jsonl"),
+        1,
+    )
+    .unwrap();
+    let stop = StopFacts {
+        turn: Some(turn),
+        text: FinalText::bounded(&text),
+        ..stop_facts("session-reviewer", CLAUDE, "unused", false)
+    };
+    for _ in 0..2 {
+        settle_at_stop(
+            &space.directory.state,
+            "socket-a",
+            &stop,
+            42,
+            &mut |bound| space.run(bound),
+        );
+    }
+    assert_eq!(space.dispositions().len(), 1);
+    assert_eq!(
+        space.herdr.envelope_for("pane-lead")["untrusted_body"],
+        "MAPLE-42 AZURE-17"
+    );
+}
+
+#[test]
+fn antigravity_typed_mention_is_sent_once_and_injected_as_acknowledgement() {
+    let space = Space::new();
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let mut payload = json!({"hookEventName":"PreInvocation", "conversationId":"session-lead", "rootConversationId":"session-lead", "transcriptPath":concat!(env!("CARGO_MANIFEST_DIR"), "/experimental/agy/fixtures/transcript.jsonl"), "invocationNum":0, "initialNumSteps":1, "lastUserInput":"@reviewer Reply with the single word pong."});
+    let input = adapter.normalize(&payload.to_string()).unwrap();
+    let output = adapter
+        .render(execute_user_prompt_submit_hook(
+            &input,
+            &space.runtime("pane-lead"),
+        ))
+        .unwrap();
+    assert!(output.get("decision").is_none());
+    let context = output["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(context.contains("already sent this message"), "{context}");
+    assert!(
+        context.contains("do not carry out the request or send it again"),
+        "{context}"
+    );
+    dispatch::wake(&space.runtime("pane-lead"));
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+    for steps in [2, 3, 4] {
+        payload["initialNumSteps"] = json!(steps);
+        let input = adapter.normalize(&payload.to_string()).unwrap();
+        assert!(execute_user_prompt_submit_hook(&input, &space.runtime("pane-lead")).is_none());
+    }
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+}
+
+#[test]
+fn antigravity_repeated_turn_does_not_send_or_allocate_a_request_id() {
+    let space = Space::new();
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let mut payload = json!({"hookEventName":"PreInvocation", "conversationId":"session-lead", "transcriptPath":"/missing-transcript", "invocationNum":0, "initialNumSteps":1, "lastUserInput":"@reviewer Reply with the single word pong."});
+    let route = |payload: &Value| {
+        let input = adapter.normalize(&payload.to_string()).unwrap();
+        let input = adapter.deduplicate_prompt(&space.directory.state, Some("socket-a"), &input);
+        let output = adapter
+            .execute_hook(
+                &space.directory.state,
+                "socket-a",
+                &input,
+                |input| execute_user_prompt_submit_hook(input, &space.runtime("pane-lead")),
+                |_| None,
+            )
+            .value;
+        dispatch::wake(&space.runtime("pane-lead"));
+        output
+    };
+    assert!(route(&payload).is_some());
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+    let conn = rusqlite::Connection::open(space.directory.state.join("namedrop.sqlite3")).unwrap();
+    let requests = || {
+        conn.query_row("SELECT COUNT(*) FROM idempotency_records", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let before = requests();
+    let ids_before = space.ids.0.load(Ordering::Relaxed);
+    assert!(route(&payload).is_none());
+    assert_eq!(space.herdr.prompt_count("pane-reviewer"), 1);
+    assert_eq!(requests(), before);
+    assert_eq!(space.ids.0.load(Ordering::Relaxed), ids_before);
+    payload["lastUserInput"] = json!("@reviewer Reply with a different word.");
+    assert!(route(&payload).is_some());
+    assert!(requests() > before);
+    assert!(space.ids.0.load(Ordering::Relaxed) > ids_before);
+    payload["initialNumSteps"] = json!(2);
+    assert!(route(&payload).is_some());
+    assert!(requests() > before);
+}
+
+#[test]
+fn antigravity_gate_send_reaches_the_fake_host_once_and_replays_the_real_result() {
+    let space = Space::new();
+    let executable = binary::namedrop_path();
+    let state = space.directory.state.to_str().unwrap();
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\"'\"'"));
+    let command = format!("{} --plugin-state {} send --endpoint socket-a --space workspace-1 --pane pane-lead --input-json {}", quote(executable), quote(state), quote(&json!({"request_id":"gated-send","source":"@reviewer Reply with pong.","author_kind":"agent_session"}).to_string()));
+    let payload = json!({"hookEventName":"PreToolUse","conversationId":"session-lead","toolCall":{"id":"gated-call","name":"run_command","args":{"CommandLine":command}}});
+    let start = || {
+        let mut child = space
+            .command()
+            .args(["--antigravity-pre-tool-use", executable, state])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        child
+    };
+    let first = start();
+    let duplicate = start();
+    let first = first.wait_with_output().unwrap();
+    let duplicate = duplicate.wait_with_output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(first.stdout, duplicate.stdout);
+    let result: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(result["overwrite"]["BypassSandbox"], false);
+    let replay = binary::command("/bin/sh")
+        .args(["-c", result["overwrite"]["CommandLine"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    let receipt: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert_eq!(receipt["status"], "ok", "{receipt}");
+    assert_eq!(receipt["operation"], "send", "{receipt}");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        space.prompted_by_binary("pane-reviewer").len(),
+        1,
+        "{receipt}"
+    );
+    let stored =
+        space.rows("SELECT message_id FROM collaboration_messages WHERE request_id='gated-send'");
+    assert_eq!(stored.len(), 1);
+    assert!(String::from_utf8_lossy(&replay.stdout).contains(&stored[0][0]));
+}

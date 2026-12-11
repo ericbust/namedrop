@@ -1,3 +1,4 @@
+use super::object::OrderedObject;
 use super::{
     ReplacementError, claude_allow_rules, conflict, replace_if_changed, replace_with_status,
 };
@@ -11,8 +12,6 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
-mod object;
-use object::OrderedObject;
 
 const RECORD_FILE: &str = "claude-permissions.json";
 pub(super) const REPAIR_GUIDANCE: &str = "Claude agents will be prompted until settings are fixed and Namedrop is reactivated. Fix the reported conflict, then reactivate Namedrop. Loading the skill grants no permissions.";
