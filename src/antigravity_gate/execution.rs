@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -54,7 +54,42 @@ fn run_with_limit(input: &[u8], executable: &str, state: &str, limit: Duration) 
     }) else {
         return ASK.to_owned();
     };
-    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|_| ASK.to_owned())
+    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|error| {
+        if error
+            .downcast_ref::<rusqlite::Error>()
+            .is_some_and(|error| {
+                matches!(
+                    error.sqlite_error_code(),
+                    Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                )
+            })
+            && let Some(stored) = completed_receipt(&argv, &identity, Path::new(state))
+        {
+            return stored;
+        }
+        ASK.to_owned()
+    })
+}
+
+fn completed_receipt(argv: &[String], identity: &Identity, state: &Path) -> Option<String> {
+    let db = Connection::open_with_flags(
+        state.join("antigravity-tool-calls/receipts.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    db.busy_timeout(Duration::ZERO).ok()?;
+    let (command, stored): (String, String) = db
+        .query_row(
+            "SELECT command, answer FROM calls WHERE key=?1 AND complete=1",
+            [digest((&identity.conversation_id, &identity.tool_call.id))],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    Some(if command == digest(argv) {
+        stored
+    } else {
+        unconfirmed(identity)
+    })
 }
 
 fn digest(value: impl serde::Serialize) -> String {
@@ -448,6 +483,41 @@ mod tests {
             fs::read_to_string(Path::new(&state).join("invocations")).unwrap(),
             "x\nx\nx\n"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn busy_ledger_replays_only_completed_receipts_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"; printf result; exit 42");
+        let payload = input(&executable, &state, "c", "t", "send");
+        let original = run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        assert_eq!(run(&payload, &executable, &state), original);
+        let changed = run(
+            &input(&executable, &state, "c", "t", "reply"),
+            &executable,
+            &state,
+        );
+        assert_eq!(replay(&changed, "/bin/sh").status.code(), Some(125));
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "missing", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        db.execute_batch("ROLLBACK; UPDATE calls SET complete=0; BEGIN IMMEDIATE;")
+            .unwrap();
+        assert_eq!(run(&payload, &executable, &state), ASK);
+        db.execute_batch("ROLLBACK; UPDATE calls SET complete=1; BEGIN EXCLUSIVE;")
+            .unwrap();
+        assert_eq!(run(&payload, &executable, &state), ASK);
+        db.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        drop(db);
         fs::remove_dir_all(root).unwrap();
     }
 
