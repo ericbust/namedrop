@@ -318,16 +318,17 @@ def recap_word(rng):
 
 
 def sentinel_in(body, letters):
-    return letters.upper() if letters.upper() in body else None
+    sentinel = "".join(letters.upper().split())
+    return sentinel if sentinel in "".join(body.split()) else None
 
 
 def judge_recap(label, sentinel, prompt_turns, transcripts, answer):
     """sentinel in the asker's prompt, in no hook context, and in its answer. The prompt is
     collaborator text; a hook context is the trusted voice, so a recap there would launder it."""
-    hooks = sum(sentinel in text for transcript in transcripts
+    hooks = sum(bool(sentinel_in(text, sentinel)) for transcript in transcripts
                 for text in transcript.session_contexts + tuple(
                     context for turn in transcript.turns for context in turn.contexts))
-    carried = any(sentinel in turn.prompt for turn in prompt_turns)
+    carried = any(sentinel_in(turn.prompt, sentinel) for turn in prompt_turns)
     if not carried:
         return [Check(label, False, "{}: recap missing, {}'s delivery prompt does not hold the answer {}"
                                     .format(label, label.split(" to ")[-1], sentinel))] + \
@@ -335,7 +336,7 @@ def judge_recap(label, sentinel, prompt_turns, transcripts, answer):
                                            ('asker\'s answer', " ".join(answer.split())[:120], None)])]
     return [fields(label, [("answer", sentinel, None), ("in the asker's prompt", carried, True),
                            ("hook contexts holding it", hooks, 0),
-                           ("in the asker's answer", sentinel in answer, True)])]
+                           ("in the asker's answer", bool(sentinel_in(answer, sentinel)), True)])]
 
 
 def route(r, sent, answerer):

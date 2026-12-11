@@ -154,7 +154,13 @@ def check_recap_judge():
     assert not dc.judge_recap("claude to codex", "VWXYZ", (turn,), (transcript,), "I see no reply")[0].ok
     assert dc.sentinel_in("It is KFRZTMB.", "kfrztmb") == "KFRZTMB"
     assert dc.sentinel_in("It is kfrztmb.", "kfrztmb") is None, "the question's own letters are not an answer"
-    return "daily recap judge: a missing recap, a recap in hook context and a lost answer each fail"
+    assert dc.sentinel_in("BVL MCSX", "bvlmcsx") == "BVLMCSX"
+    spaced = turn._replace(prompt="Earlier: claude: VW X\nY\tZ")
+    assert all(check.ok for check in dc.judge_recap("claude to codex", "VWXYZ", (spaced,), (transcript,), "VW X\nY\tZ"))
+    for leaked in (transcript._replace(session_contexts=("VW X\nY\tZ",)),
+                   transcript._replace(turns=(turn._replace(contexts=("VW X\nY\tZ",)),))):
+        assert not dc.judge_recap("claude to codex", "VWXYZ", (spaced,), (leaked,), "VW XYZ")[0].ok
+    return "daily recap judge: whitespace inside uppercase words passes; missing recaps, lost answers and hook-context leaks with or without whitespace fail"
 
 
 def key_store(path, nonce_column):
