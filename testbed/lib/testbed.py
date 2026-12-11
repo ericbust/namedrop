@@ -85,8 +85,9 @@ def copy_seed(seed, target):
 
 # gpt-6.1-sol answers only 5 requests per 10 minutes on a Pro account, fewer than one run
 # sends; gpt-6-sol took 15 in a row. Pinning also keeps runs alike when Codex's default moves.
+# Codex's startup update check writes beside its standalone install in ~/.local/bin.
 CODEX_SETTINGS = (("approvals_reviewer", "auto_review"), ("model", "gpt-6-sol"),
-                  ("model_reasoning_effort", "high"))
+                  ("model_reasoning_effort", "high"), ("check_for_update_on_startup", False))
 
 
 def ensure_codex_settings(config):
@@ -99,7 +100,8 @@ def ensure_codex_settings(config):
     for key, value in CODEX_SETTINGS:
         name = re.escape(key.encode())
         if not re.search(rb'''(?m)^[ \t]*(?:%s|"%s"|'%s')[ \t]*=''' % (name, name, name), top_level):
-            missing += '{} = "{}"\n'.format(key, value).encode()
+            missing += '{} = {}\n'.format(key, str(value).lower() if isinstance(value, bool)
+                                          else '"{}"'.format(value)).encode()
     if missing:
         write_if_changed(config, (missing + content).decode("utf-8"))
 

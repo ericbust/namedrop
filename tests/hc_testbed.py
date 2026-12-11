@@ -180,9 +180,10 @@ print(json.dumps({"home": os.environ["HOME"], "config": str(config), "sqlite": s
                 root = content.split('[', 1)[0]
                 self.assertEqual(dict(testbed.CODEX_SETTINGS), {
                     'approvals_reviewer': 'auto_review', 'model': 'gpt-6-sol',
-                    'model_reasoning_effort': 'high'})
+                    'model_reasoning_effort': 'high', 'check_for_update_on_startup': False})
                 for key, value in testbed.CODEX_SETTINGS:
-                    self.assertIn(f'{key} = "{value}"\n', root)
+                    rendered = str(value).lower() if isinstance(value, bool) else f'"{value}"'
+                    self.assertIn(f'{key} = {rendered}\n', root)
                 self.assertIn(existing, content)
                 self.assertIn('trust_level = "trusted"', content)
                 with mock.patch.object(hc_lane, 'REAL_HOME', account), \
