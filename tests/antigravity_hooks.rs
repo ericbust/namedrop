@@ -93,7 +93,9 @@ fn antigravity_gate_rejects_before_home_or_state_resolution() {
         let mut child = binary::namedrop().arg("--antigravity-pre-tool-use").args(args)
             .env("HERDR_BIN_PATH", "/must-not-run").env("REX_BIN_PATH", "/must-not-run")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        if let Err(error) = child.stdin.take().unwrap().write_all(input.as_bytes()) {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), json!({"decision":expected}));

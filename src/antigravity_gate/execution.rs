@@ -82,7 +82,7 @@ fn execute_once(
         .mode(0o700)
         .create(&directory)?;
     let mut db = Connection::open(directory.join("receipts.sqlite"))?;
-    db.busy_timeout(Duration::from_millis(500))?;
+    db.busy_timeout(Duration::from_secs(2))?;
     db.execute_batch(
         "PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS calls (
