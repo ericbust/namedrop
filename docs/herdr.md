@@ -138,8 +138,6 @@ If your installed version has no **Update** action, finish your handoffs, exit y
 
 ### Reinstall an existing installation
 
-If you use experimental agy support, keep `--ref experimental` when reinstalling. Returning to released 1.14.x requires the state backup described in [Roll back](operations.md#roll-back).
-
 These steps remove Herdr's managed checkout and install the latest `main`. Your saved names and message history stay. Before you start, finish active handoffs and exit your Claude Code, Codex, and agy sessions. Keep Herdr running. In a shell tab in the workspace you want to activate, run:
 
 ```sh
@@ -150,6 +148,8 @@ herdr plugin uninstall namedrop
 herdr plugin install ericbust/namedrop --ref main
 herdr plugin pane open --plugin namedrop --entrypoint setup
 ```
+
+If you use experimental agy support, keep `--ref experimental` when reinstalling. Returning to released 1.14.x requires the state backup described in [Roll back](operations.md#roll-back).
 
 The first command moves your shell out of the checkout that the uninstall deletes. If you installed from another owner, repository, or ref, use yours. Read the setup result. Then open a **new terminal tab**, run `namedrop doctor`, and [start fresh agent sessions](#connect-your-agents). For a local checkout or archive, follow the [migration guide](operations.md#migrate-a-local-link-to-a-managed-installation) instead.
 

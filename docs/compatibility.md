@@ -41,7 +41,7 @@ Antigravity CLI support is beta and under active development. It requires a Name
 | Agent | Host | Date | Evidence |
 |---|---|---|---|
 | Antigravity CLI 1.5.28 | Herdr 0.9.5 and Rex | 2026-12-10 | macOS spike checks verified hooks in the pane, context injection, final text at Stop, and Rex agent status. This was not a full Namedrop round trip. |
-| Antigravity CLI 1.5.29 | Herdr | 2026-12-11 | Live mentions to Claude Code and back passed. The first prompt established the agy session. A separate `--sandbox` check verified that hooks ran in the pane and supplied policy and roster. Herdr was slow to report idle. |
+| Antigravity CLI 1.5.29 | Herdr 0.9.5 | 2026-12-11 | Live mentions to Claude Code and back passed. The first prompt established the agy session. A separate `--sandbox` check verified that hooks ran in the pane and supplied policy and roster. Herdr was slow to report idle. |
 | Antigravity CLI 1.5.29 | Rex (beta) | 2026-12-11 | Live round trips between agy and Claude Code passed in both directions. |
 | Antigravity CLI 1.5.29 | Herdr app (beta) | 2026-12-11 | Live round trips passed. |
 
