@@ -8,15 +8,17 @@ usage: python3 -I testbed/rex-step6-live.py --profile rex-NAME --out DIR [--stre
    launcher and state that install.sh wrote.
 2. `rex do namedrop_activate --origin palette` in the Claude Code block opens exactly one layer,
    which Esc closes, and activates the session.
-3. `rex do namedrop_name --origin palette` in the Claude Code block and in the Codex block opens
-   the name screen, the driver types `claude` and `codex` into it and saves, and each agent is
-   then named and bound.
+3. `rex do namedrop_name --origin palette` in each configured agent block opens the name
+   screen. The driver saves its alias and checks its session binding. With agy configured,
+   its transcript must show that its first prompt finished in the bound session.
 4. A mention typed into Claude Code reaches Codex and Codex's reply comes back, then a mention
    typed into Codex reaches Claude Code and its reply comes back. The driver runs no Namedrop
    command during the exchange, which it checks from its own command list: it types into the
    agents, reads their screens and reads the store read-only, and the agents' Namedrop hooks
    carry each mention and reply. Each screen check needs a delivery prompt that was not on the
    screen before the typing and whose nonce the store drew for that exchange's message.
+   With agy configured, agy to Claude and Claude to agy run too, and all four routes also use
+   the Herdr judges for once-only settled deliveries, claims and transcript replies.
 
 With --stress N, the driver then types N more mentions into Claude Code for Codex, one at a time,
 each waiting for Codex's reply and its delivery back, and counts the rounds delivered, held and
@@ -47,8 +49,36 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import agy  # noqa: E402
+import livetest  # noqa: E402
 import rex_live  # noqa: E402
 import testbed  # noqa: E402
+
+RUNTIMES = {"claude": "claude-code", "codex": "codex", "agy": "antigravity"}
+ROUTES = (("claude", "codex", "pong"), ("codex", "claude", "ping"),
+          ("agy", "claude", "pong"), ("claude", "agy", "ping"))
+
+
+def agents_from_state(state):
+    selected = set(state.get("agents", ("claude", "codex")))
+    if not {"claude", "codex"} <= selected or selected - RUNTIMES.keys():
+        raise Failed("the Rex drivers require Claude Code and Codex, with optional agy")
+    return tuple(agent for agent in RUNTIMES if agent in selected)
+
+
+def routes(agents):
+    return tuple(route for route in ROUTES if set(route[:2]) <= set(agents))
+
+
+def transcript_files(profile, agent, session):
+    if agent == "agy":
+        path = agy.transcript_path(profile.dir / "home", session)
+        return [path] if path.is_file() else []
+    if agent == "claude":
+        return sorted((profile.dir / "home/.claude/projects").glob("*/{}.jsonl".format(session)))
+    return sorted(path for path in (profile.dir / "codex/sessions").rglob("*.jsonl")
+                  if session in path.name)
+
 
 ACTIONS = sorted("namedrop_" + name for name in (
     "activate", "name", "manage", "doctor", "status", "tour", "channels", "pause", "resume",
@@ -134,10 +164,25 @@ class Lane:
             raise Failed("profile {} is not a Rex lane that install.sh installed".format(name))
         self.run, self.session = run, state.get("rex_live_session")
         self.blocks = dict(state.get("rex_live_blocks") or {})
-        if not self.session or not {"claude", "codex"} <= set(self.blocks):
-            raise Failed("profile {} has no lane session with Claude Code and Codex; run "
+        self.agents = agents_from_state(state)
+        if not self.session or not set(self.agents) <= set(self.blocks):
+            raise Failed("profile {} lacks its configured agent blocks or lane session; run "
                          "./testbed rex up --fresh first".format(name))
         self.state = rex_live.state_directory(self.profile)
+
+    def transcript(self, agent):
+        sessions = self.rows(
+            "select r.agent_session_id from integration_registrations r join pane_bindings b "
+            "using (session_socket_id, worktree_id, address_id) where r.worktree_id = ? and "
+            "b.pane_id = ? and b.active = 1 and r.active = 1", self.session, self.blocks[agent])
+        if len(sessions) != 1 or not sessions[0][0]:
+            raise Failed("@{} has no unique bound session: {}".format(agent, sessions))
+        session = sessions[0][0]
+        paths = transcript_files(self.profile, agent, session)
+        if len(paths) != 1:
+            raise Failed("@{} has {} transcripts for session {}".format(agent, len(paths), session))
+        parse = {"claude": livetest.parse_claude, "codex": livetest.parse_codex, "agy": agy.parse}[agent]
+        return parse(paths[0].read_text(errors="replace").splitlines(), session, paths[0])
 
     def rex(self, *args, ok=True, timeout=60):
         return self.run.run(self.lane.environment(),
@@ -290,10 +335,17 @@ def name_from_palette(run, lane, agent):
         "b.pane_id = ? and a.retired = 0 and b.active = 1 and c.claim_state = 'active' and "
         "c.alias = ? and r.active = 1", lane.session, block, agent), bool,
         "@{}'s binding".format(agent), 20)
-    runtime = {"claude": "claude-code", "codex": "codex"}[agent]
+    runtime = RUNTIMES[agent]
     run.check("Name this pane named the {} block @{}, bound to its agent session".format(
         agent, agent), label == "@" + agent and row == [("agent", runtime, row[0][2])] and
         row[0][2], {"label": label, "binding": row})
+
+    if agent == "agy":
+        tx = wait(lambda: lane.transcript(agent), lambda tx: any(
+            turn.prompt == livetest.WARM_UP_PROMPT and turn.answers for turn in tx.turns),
+            "agy's first prompt to finish in its bound session", 120)
+        run.check("agy bound after its first prompt", tx.session == row[0][2],
+                  {"session": tx.session, "transcript": str(tx.path)})
 
 
 def thread_of(lane, author, words):
@@ -348,6 +400,7 @@ def exchange(run, lane, sender, recipient, word, within=240):
     to_block, from_block = lane.blocks[recipient], lane.blocks[sender]
     on_recipient = {nonce for nonce, _ in banners(lane.screen(to_block), sender)}
     on_sender = {nonce for nonce, _ in banners(lane.screen(from_block), recipient)}
+    since = int(time.time() * 1000)
     lane.type_line(from_block, prompt)
     typed = time.time()
     request = wait(lambda: thread_of(lane, sender, prompt[len(recipient) + 2:]), bool,
@@ -387,6 +440,25 @@ def exchange(run, lane, sender, recipient, word, within=240):
             "reply in thread": clock(answered),
             "stale prompts on @{}'s screen".format(sender): sorted(on_sender),
             "reply's prompt": shown_banner[0], "thread": rows})
+
+    if "agy" in lane.agents:
+        verify_exchange(run, lane, sender, recipient, word, prompt, mention, since, within)
+
+
+def verify_exchange(run, lane, sender, recipient, word, prompt, mention, since, within):
+    socket, = lane.rows("select session_socket_id from collaboration_messages where message_id = ?",
+                        mention)[0]
+    store = livetest.Store(lane.state / "namedrop.sqlite3", socket, lane.session)
+    found = wait(lambda: store.exchange(sender, since), livetest.exchange_done,
+                 "@{} to @{} to settle".format(sender, recipient), within, 0.5)
+    transcripts = {}
+    for agent, hop in ((recipient, found.hops[0]), (sender, found.hops[1])):
+        transcripts[agent] = wait(lambda: lane.transcript(agent), lambda tx: livetest.answered(
+            tx, livetest.hop_key(hop)), "@{}'s delivery answer in its transcript".format(agent), 60)
+    checks = livetest.judge_exchange(livetest.Mention(sender, recipient, word, prompt), found,
+                                    transcripts[sender], transcripts[recipient], store.claims())
+    for check in checks:
+        run.check("@{} to @{}: {}".format(sender, recipient, check.what), check.ok, check.detail)
 
 
 def attempts(lane, message):
@@ -449,7 +521,7 @@ def stress_round(lane, index, within):
     """One mention from Claude Code to Codex. Delivered once the reply's delivery to Claude Code
     is acknowledged or settled, as `exchange` judges it, held when an attempt of the mention or
     of its reply is held, or timed out."""
-    for agent in ("claude", "codex"):
+    for agent in lane.agents:
         if "Namedrop message" in input_box(lane.screen(lane.blocks[agent])):
             raise Failed("round {}: a pointer sits in @{}'s box".format(index, agent))
     if held_attempts(lane):
@@ -564,11 +636,14 @@ def main():
                                                 lane.session), flush=True)
         check_install(run, lane)
         activate(run, lane)
-        for agent in ("claude", "codex"):
+        for agent in lane.agents:
             name_from_palette(run, lane, agent)
         first = len(run.commands)
-        exchange(run, lane, "claude", "codex", "pong")
-        exchange(run, lane, "codex", "claude", "ping")
+        for sender, recipient, word in routes(lane.agents):
+            exchange(run, lane, sender, recipient, word)
+        if "agy" in lane.agents:
+            for check in livetest.judge_hooks("agy", lane.transcript("agy")):
+                run.check(check.what, check.ok, check.detail)
         check_exchange_commands(run, lane, run.commands[first:])
         if args.stress > 0:
             stress(run, lane, args.stress)

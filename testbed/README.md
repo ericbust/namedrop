@@ -394,8 +394,15 @@ first prompt, then name its pane from `@shell` using
 `namedrop name @agy --pane PANE_ID --type agent`.
 
 `rex up --agents claude,codex,agy` supports isolated agy startup, a first prompt,
-and hook-policy proof. Rex round-trip checks and the Herdr app agy lane remain
-pending. The daily-use and upgrade lanes reject agy until they have matching checks.
+and hook proof. The Rex step 6 driver names all configured agents from the
+palette and checks agy's first-prompt session binding. With agy present it runs
+agy to Claude (`pong`) and Claude to agy (`ping`), and applies the Herdr
+judges for once-only deliveries, settled claims, and transcript replies to
+all four round trips. It also checks agy's once-only policy and self roster. The
+cross-session driver names agy in session A and includes it in roster,
+address-list and nonrecipient checks. Its routes still use Claude and Codex.
+The Herdr app agy lane remains pending. The daily-use and upgrade lanes reject
+agy until they have matching checks.
 
 To run only offline checks without tool-version calls or scratch Rex servers:
 
@@ -682,9 +689,12 @@ sleep 10
 ./testbed rex down --profile rex-step6
 ```
 
-The driver waits for each reply to be acknowledged, not settled. The `sleep`
-lets the last delivery settle before `down` stops the lane, which otherwise
-leaves it `cancelled` in the store.
+With the default Claude and Codex profile, the driver waits for each reply
+to be acknowledged. The `sleep` lets the last delivery settle before `down`
+stops the lane, which otherwise leaves it `cancelled` in the store. Add
+`--agents claude,codex,agy` to `rex up` to include agy: the driver then names
+all three blocks and runs four round trips, requiring once-only settled
+deliveries and matching transcript replies before continuing.
 
 [rex-step6-live.py](rex-step6-live.py) runs UI.md's U14 on a lane that
 `rex up --fresh` just installed, before anything names a block. It checks that

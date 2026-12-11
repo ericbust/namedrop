@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -317,9 +318,101 @@ def check_cleanup(scratch):
     return "agy cleanup: successful, failed and interrupted runs save refreshed tokens; a save failure cannot bypass inside-Rex cleanup"
 
 
+def check_rex_drivers(scratch):
+    spec = importlib.util.spec_from_file_location("rex_cross_selftest",
+                                                 testbed.KIT / "rex-cross-session-live.py")
+    cross = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cross)
+    step6 = cross.step6
+    pair, trio = ("claude", "codex"), ("claude", "codex", "agy")
+    assert step6.agents_from_state({}) == pair
+    assert step6.agents_from_state({"agents": list(pair)}) == pair
+    assert step6.agents_from_state({"agents": ["agy", "codex", "claude"]}) == trio
+    for agents in ([], ["claude", "agy"], ["claude", "codex", "unknown"]):
+        try:
+            step6.agents_from_state({"agents": agents})
+        except step6.Failed:
+            pass
+        else:
+            raise AssertionError("invalid saved agents accepted: " + repr(agents))
+    assert step6.routes(pair) == (("claude", "codex", "pong"), ("codex", "claude", "ping"))
+    assert step6.routes(trio) == step6.routes(pair) + (
+        ("agy", "claude", "pong"), ("claude", "agy", "ping"))
+    assert step6.RUNTIMES == {
+        "claude": "claude-code", "codex": "codex", "agy": "antigravity"}
+    profile = SimpleNamespace(dir=scratch / "rex-driver-transcript")
+    path = agy.transcript_path(profile.dir / "home", "conversation")
+    path.parent.mkdir(parents=True)
+    path.write_text("\n".join(json.dumps(entry) for entry in (
+        {"type": "USER_INPUT", "content": live.WARM_UP_PROMPT},
+        {"type": "PLANNER_RESPONSE", "content": "ready"})))
+    assert cross.transcript_files(profile, "agy", "conversation") == [path]
+    lane = object.__new__(step6.Lane)
+    lane.profile, lane.session, lane.agents = profile, "A", trio
+    lane.blocks = dict(zip(trio, ("claude-block", "codex-block", "agy-block")))
+    lane.rows = lambda *args: [("conversation",)]
+    tx = lane.transcript("agy")
+    assert tx.session == "conversation" and live.last_answer(tx) == "ready"
+    beta = cross.lane_for(lane, "B", {"shell": "shell", "claude": "bc", "codex": "bx"})
+    assert beta.agents == pair and lane.agents == trio
+    lane.rows = lambda *args: [("agent", "antigravity", "conversation")]
+    lane.rex = lambda *args: None
+    lane.key = lambda *args: None
+    lane.screen = lambda block: "Name this pane"
+    lane.every_block = lambda: {"agy-block": {"label": "@agy"}}
+    lane.transcript = lambda alias: tx
+    observed = []
+    def check(what, ok, detail=None):
+        observed.append((what, bool(ok)))
+        if not ok:
+            raise step6.Failed(what)
+    run = SimpleNamespace(check=check, observe=lambda *args: None)
+    with patch.object(step6, "palette", lambda *args: (
+            SimpleNamespace(returncode=0, stderr=""), {"layer": {}}, True)), \
+            patch.object(step6.time, "sleep", lambda seconds: None):
+        step6.name_from_palette(run, lane, "agy")
+        assert observed[-2:] == [
+            ("Name this pane named the agy block @agy, bound to its agent session", True),
+            ("agy bound after its first prompt", True)]
+        lane.rows = lambda *args: [("agent", "codex", "conversation")]
+        try:
+            step6.name_from_palette(run, lane, "agy")
+        except step6.Failed:
+            assert observed[-1][1] is False
+        else:
+            raise AssertionError("agy naming accepted a Codex runtime")
+    for sender, recipient in (("agy", "claude"), ("claude", "agy")):
+        request = live.Hop("m1", sender, recipient, None, 1, 1, 0, 1, "a1", "settled", 0,
+                           "reply", "reply pong", "12345678")
+        reply = live.Hop("m2", recipient, sender, "m1", 1, 1, 0, 1, "a2", "settled", 0,
+                         "no_reply", "pong", "87654321")
+        found = live.Exchange(1, (request, reply))
+        def transcript(agent):
+            hop = request if agent == recipient else reply
+            return live.Transcript(agent, agent + "-session", Path("/fake"), (), (
+                live.Turn(live.hop_key(hop), (live.MARKERS["verified"],), ("pong",)),), frozenset())
+        claims = {"a1": "done:replied", "a2": "done:no_replied"}
+        store = SimpleNamespace(exchange=lambda *args: found, claims=lambda: claims)
+        lane.state, lane.transcript = scratch, transcript
+        lane.rows = lambda *args: [("socket",)]
+        observed.clear()
+        with patch.object(step6.livetest, "Store", return_value=store):
+            step6.verify_exchange(run, lane, sender, recipient, "pong", "prompt", "m1", 0, 1)
+            assert len(observed) == 7 and all(ok for _, ok in observed)
+            found = found._replace(hops=(request._replace(attempts=2, retries=1), reply))
+            try:
+                step6.verify_exchange(run, lane, sender, recipient, "pong", "prompt", "m1", 0, 1)
+            except step6.Failed:
+                assert observed[-1] == ("@{} to @{}: request".format(sender, recipient), False)
+            else:
+                raise AssertionError("Rex accepted a retried agy exchange")
+    return "Rex agy drivers: opt-in routes, runtime and first-prompt binding, scratch transcripts, two-agent beta, both exchanges reject retries"
+
+
 def checks(scratch):
     return [("agy auth", lambda: check_auth(scratch)), ("agy login", lambda: check_login(scratch)),
             ("agy profile", lambda: check_profile(scratch)), ("agy screens", check_screens),
             ("agy screen waits", check_screen_waits),
             ("agy transcripts", check_transcript), ("agy gates", lambda: check_gates(scratch)),
-            ("agy cleanup", lambda: check_cleanup(scratch))]
+            ("agy cleanup", lambda: check_cleanup(scratch)),
+            ("Rex agy drivers", lambda: check_rex_drivers(scratch))]
