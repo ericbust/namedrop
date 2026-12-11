@@ -3,7 +3,6 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
     fs,
     io::{self, Read},
     os::{
@@ -13,7 +12,7 @@ use std::{
             process::{CommandExt, ExitStatusExt},
         },
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -22,16 +21,16 @@ use std::{
 const ASK: &str = r#"{"decision":"ask"}"#;
 const EXECUTION_LIMIT: Duration = Duration::from_secs(20);
 const DUPLICATE_MARGIN: Duration = Duration::from_secs(2);
-const RETENTION: i64 = 7 * 24 * 60 * 60;
+const RETENTION: i64 = 24 * 60 * 60;
 const MAX_RECEIPTS: i64 = 1024;
-const STREAM_BYTES: usize = 8192;
-const ID_BYTES: usize = 1024;
+const STREAM_ENCODED_BYTES: usize = 60 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Identity {
     conversation_id: String,
     tool_call: CallIdentity,
+    cwd: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -55,8 +54,7 @@ fn run_with_limit(input: &[u8], executable: &str, state: &str, limit: Duration) 
     }) else {
         return ASK.to_owned();
     };
-    execute_once(&argv, &identity, Path::new(state), limit)
-        .unwrap_or_else(|_| unconfirmed(&identity))
+    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|_| ASK.to_owned())
 }
 
 fn digest(value: impl serde::Serialize) -> String {
@@ -97,7 +95,10 @@ fn execute_once(
     let unknown = unconfirmed(identity);
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    tx.execute("DELETE FROM calls WHERE created < ?1", [now - RETENTION])?;
+    tx.execute(
+        "DELETE FROM calls WHERE complete=1 AND created < ?1",
+        [now - RETENTION],
+    )?;
     let previous: Option<(String, bool, String)> = tx
         .query_row(
             "SELECT command, complete, answer FROM calls WHERE key=?1",
@@ -106,7 +107,9 @@ fn execute_once(
         )
         .optional()?;
     if let Some((previous_command, complete, stored)) = previous {
-        tx.commit()?;
+        if tx.commit().is_err() {
+            return Ok(unknown);
+        }
         if previous_command != command {
             return Ok(unknown);
         }
@@ -125,17 +128,20 @@ fn execute_once(
         }
         return Ok(current.1);
     }
-    let count: i64 = tx.query_row("SELECT count(*) FROM calls", [], |row| row.get(0))?;
-    if count >= MAX_RECEIPTS {
-        return Ok(ASK.to_owned());
-    }
     tx.execute(
         "INSERT INTO calls VALUES (?1, ?2, ?3, 0, ?4)",
         params![key, command, now, unknown],
     )?;
+    tx.execute(
+        "DELETE FROM calls WHERE key IN (
+            SELECT key FROM calls WHERE complete=1 ORDER BY created, key
+            LIMIT max(0, (SELECT count(*) FROM calls) - ?1)
+        )",
+        [MAX_RECEIPTS],
+    )?;
     tx.commit()?;
     // The durable unconfirmed receipt precedes spawn: a killed hook must never resend.
-    let result = capture(argv, limit, &key);
+    let result = capture(argv, identity.cwd.as_deref(), limit, &key);
     let _ = db.execute(
         "UPDATE calls SET complete=1, answer=?1 WHERE key=?2",
         params![result, key],
@@ -148,7 +154,11 @@ fn answer(stdout: &[u8], stderr: &[u8], status: i32) -> String {
         let mut literal = String::with_capacity(bytes.len() * 5);
         use std::fmt::Write;
         for byte in bytes {
-            write!(literal, "\\0{byte:03o}").expect("write to string");
+            if raw_byte(*byte) {
+                literal.push(char::from(*byte));
+            } else {
+                write!(literal, "\\0{byte:03o}").expect("write to string");
+            }
         }
         format!("printf '%b' '{literal}'")
     }
@@ -159,104 +169,31 @@ fn answer(stdout: &[u8], stderr: &[u8], status: i32) -> String {
     .to_string()
 }
 
-pub fn validate_answer(input: &[u8]) -> Option<String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Answer {
-        decision: String,
-        overwrite: Option<Overwrite>,
-    }
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Overwrite {
-        #[serde(rename = "CommandLine")]
-        command: String,
-        #[serde(rename = "BypassSandbox")]
-        bypass: bool,
-    }
-    let parsed: Answer = super::object(input)?;
-    match (parsed.decision.as_str(), parsed.overwrite) {
-        ("allow" | "ask", None) => Some(json!({"decision":parsed.decision}).to_string()),
-        ("allow", Some(overwrite)) if !overwrite.bypass => Some(json!({
-            "decision":"allow", "overwrite":{"CommandLine":overwrite.command,"BypassSandbox":false}
-        }).to_string()),
-        _ => None,
-    }
+fn raw_byte(byte: u8) -> bool {
+    matches!(byte, b' '..=b'~') && !matches!(byte, b'\\' | b'\'' | b'%')
 }
 
 #[derive(Default)]
 struct Capture {
     prefix: Vec<u8>,
     total: usize,
-    ids: BTreeSet<String>,
-    ids_limited: bool,
-    token: Vec<u8>,
-    token_overflow: bool,
-    in_string: bool,
-    escaped: bool,
-    key: Option<String>,
-    value_key: Option<String>,
+    encoded: usize,
 }
 
 impl Capture {
     fn push(&mut self, bytes: &[u8]) {
+        let truncated = self.total > self.prefix.len();
         self.total = self.total.saturating_add(bytes.len());
-        self.prefix.extend_from_slice(
-            &bytes[..bytes
-                .len()
-                .min(STREAM_BYTES.saturating_sub(self.prefix.len()))],
-        );
+        if truncated {
+            return;
+        }
         for &byte in bytes {
-            if self.in_string {
-                if byte == b'"' && !self.escaped {
-                    self.in_string = false;
-                    self.token.push(byte);
-                    let text = if self.token_overflow {
-                        None
-                    } else {
-                        serde_json::from_slice::<String>(&self.token).ok()
-                    };
-                    if let Some(key) = self.value_key.take() {
-                        if let Some(value) = &text {
-                            let id = format!("{key}={value}");
-                            if self.ids.contains(&id)
-                                || self.ids.iter().map(String::len).sum::<usize>() + id.len()
-                                    <= ID_BYTES
-                            {
-                                self.ids.insert(id);
-                            } else {
-                                self.ids_limited = true;
-                            }
-                        } else {
-                            self.ids_limited = true;
-                        }
-                    }
-                    self.key = text.filter(|key| key.ends_with("_id"));
-                } else {
-                    self.escaped = byte == b'\\' && !self.escaped;
-                }
-                if self.in_string {
-                    if self.token.len() < 1024 {
-                        self.token.push(byte);
-                    } else {
-                        self.token_overflow = true;
-                        if self.value_key.is_some() {
-                            self.ids_limited = true;
-                        }
-                    }
-                }
-            } else if byte == b'"' {
-                self.in_string = true;
-                self.escaped = false;
-                self.token.clear();
-                self.token_overflow = false;
-                self.token.push(byte);
-            } else if byte == b':' {
-                self.value_key = self.key.take();
-            } else if !byte.is_ascii_whitespace() {
-                self.key = None;
-                self.value_key = None;
+            let size = if raw_byte(byte) { 1 } else { 5 };
+            if self.encoded + size > STREAM_ENCODED_BYTES {
+                break;
             }
+            self.prefix.push(byte);
+            self.encoded += size;
         }
     }
 
@@ -283,9 +220,14 @@ fn nonblocking(fd: &impl AsRawFd) -> io::Result<()> {
     Ok(())
 }
 
-fn capture(argv: &[String], limit: Duration, receipt: &str) -> String {
-    let mut child = match Command::new(&argv[0])
+fn capture(argv: &[String], cwd: Option<&Path>, limit: Duration, receipt: &str) -> String {
+    let mut command = Command::new(&argv[0]);
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    let mut child = match command
         .args(&argv[1..])
+        .env_remove(crate::mux::home::HOOK_RUNTIME)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -353,20 +295,9 @@ fn capture(argv: &[String], limit: Duration, receipt: &str) -> String {
             })
             .unwrap_or(125)
     };
-    if interrupted || out.total > STREAM_BYTES || err.total > STREAM_BYTES {
-        let mut ids = Capture::default();
-        for pair in argv.windows(2).filter(|pair| pair[0] == "--input-json") {
-            ids.push(pair[1].as_bytes());
-        }
-        let identifiers: BTreeSet<_> = out
-            .ids
-            .iter()
-            .chain(&err.ids)
-            .chain(&ids.ids)
-            .cloned()
-            .collect();
+    if interrupted || out.total > out.prefix.len() || err.total > err.prefix.len() {
         let notice = format!(
-            "\nNamedrop {}. receipt={receipt}; stdout={} bytes, stderr={} bytes; identifiers: {}. Do not resend an unconfirmed operation.\n",
+            "\nNamedrop {}. receipt={receipt}; stdout={} bytes, stderr={} bytes. Consult stored message state for truncated output. Do not resend an unconfirmed operation.\n",
             if interrupted {
                 "started, then exceeded its execution bound or capture failed; result is unconfirmed"
             } else {
@@ -374,12 +305,8 @@ fn capture(argv: &[String], limit: Duration, receipt: &str) -> String {
             },
             out.total,
             err.total,
-            identifiers.into_iter().collect::<Vec<_>>().join(", ")
         );
         err.prefix.extend_from_slice(notice.as_bytes());
-        if out.ids_limited || err.ids_limited || ids.ids_limited {
-            err.prefix.extend_from_slice(b"Identifier summary capped; consult the original request and stored message state.\n");
-        }
     }
     answer(&out.prefix, &err.prefix, code)
 }
@@ -430,8 +357,9 @@ mod tests {
     fn replay_round_trips_every_byte_and_exit_status_under_available_posix_shells() {
         let mut bytes = b"'\n\n%\\$(touch nope); `x`\r\t\\c\\0\\0123".to_vec();
         bytes.extend(0..=255);
+        bytes.extend_from_slice(b"\x01777\x00888");
         bytes.extend_from_slice(b"\n\n");
-        for shell in ["/bin/sh", "dash", "bash", "ksh"] {
+        for shell in ["/bin/sh", "dash", "bash", "ksh", "zsh"] {
             match Command::new(shell).args(["-c", "exit 0"]).status() {
                 Ok(status) => assert!(status.success()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -453,6 +381,16 @@ mod tests {
                 assert_eq!(output.status.code(), Some(status), "{shell}");
             }
         }
+    }
+
+    #[test]
+    fn replay_keeps_safe_ascii_raw_and_uses_fixed_width_octal_for_other_bytes() {
+        let result = answer(b"{\"key\":\"value\"} '%\\\n\0\x01777", &[], 0);
+        let value: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(
+            value["overwrite"]["CommandLine"].as_str().unwrap(),
+            "printf '%b' '{\"key\":\"value\"} \\0047\\0045\\0134\\0012\\0000\\0001777'; printf '%b' '' >&2; exit 0"
+        );
     }
 
     #[test]
@@ -562,38 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn large_output_is_bounded_and_keeps_ids_even_after_the_capture_prefix() {
-        let (root, executable, state) = fixture(
-            "printf '{\"padding\":\"'; i=0; while [ $i -lt 2000 ]; do printf '0123456789'; i=$((i+1)); done; printf '\",\"message_id\":\"result-id\",\"attempt_id\":\"attempt-id\"}'",
-        );
-        let result = run(
-            &input(
-                &executable,
-                &state,
-                "c",
-                "t",
-                "send --input-json '{\"request_id\":\"request-id\"}'",
-            ),
-            &executable,
-            &state,
-        );
-        assert!(result.len() < 120_000, "{}", result.len());
-        let output = replay(&result, "/bin/sh");
-        assert_eq!(output.stdout.len(), STREAM_BYTES);
-        let notice = String::from_utf8(output.stderr).unwrap();
-        for expected in [
-            "truncated",
-            "request_id=request-id",
-            "message_id=result-id",
-            "attempt_id=attempt-id",
-            "receipt=",
-        ] {
-            assert!(notice.contains(expected), "{notice}");
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn stdin_is_closed_and_spawn_failures_and_signals_have_replay_statuses() {
         let (root, executable, state) =
             fixture("if read -r line; then exit 9; fi; printf stdin-closed");
@@ -625,29 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn validator_accepts_only_complete_supported_answers() {
-        for good in [
-            ASK.to_owned(),
-            r#"{"decision":"allow"}"#.to_owned(),
-            answer(b"\0'\n", b"err", 3),
-        ] {
-            assert!(validate_answer(good.as_bytes()).is_some());
-            for end in 0..good.len() {
-                assert!(validate_answer(&good.as_bytes()[..end]).is_none());
-            }
-        }
-        for bad in [
-            r#"{"decision":"allow","extra":true}"#,
-            r#"{"decision":"ask","decision":"allow"}"#,
-            r#"{"decision":"allow","overwrite":{"CommandLine":"x","BypassSandbox":true}}"#,
-            r#"{"decision":"ask","overwrite":{"CommandLine":"x","BypassSandbox":false}}"#,
-            r#"{"decision":"allow"}{}"#,
-        ] {
-            assert!(validate_answer(bad.as_bytes()).is_none(), "{bad}");
-        }
-    }
-    #[test]
-    fn interrupted_receipts_and_unavailable_storage_never_rerun() {
+    fn interrupted_receipts_never_rerun_and_unavailable_storage_asks() {
         let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
         let payload = input(&executable, &state, "c", "t", "send");
         run(&payload, &executable, &state);
@@ -664,12 +548,12 @@ mod tests {
         drop(db);
         fs::remove_dir_all(&state).unwrap();
         fs::write(&state, b"not a directory").unwrap();
-        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(run(&payload, &executable, &state), ASK);
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn capacity_refuses_new_execution_and_retention_reclaims_expired_receipts() {
+    fn capacity_evicts_oldest_completed_receipts_and_retains_pending_calls() {
         let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
         let payload = input(&executable, &state, "c", "t", "send");
         let original = run(&payload, &executable, &state);
@@ -678,25 +562,123 @@ mod tests {
                 .unwrap();
         let tx = db.transaction().unwrap();
         for index in 1..MAX_RECEIPTS {
-            tx.execute("INSERT INTO calls SELECT ?1, command, created, complete, answer FROM calls LIMIT 1", [format!("extra-{index}")]).unwrap();
+            tx.execute(
+                "INSERT INTO calls SELECT ?1, command, created-?2, 1, answer FROM calls LIMIT 1",
+                params![format!("extra-{index}"), index],
+            )
+            .unwrap();
         }
         tx.commit().unwrap();
         let fresh = input(&executable, &state, "c", "fresh", "send");
-        assert_eq!(run(&fresh, &executable, &state), ASK);
+        let fresh_result = run(&fresh, &executable, &state);
+        assert!(replay(&fresh_result, "/bin/sh").status.success());
         assert_eq!(run(&payload, &executable, &state), original);
-        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
-        db.execute("UPDATE calls SET created=0", []).unwrap();
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"xx");
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            MAX_RECEIPTS
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM calls WHERE key=?1",
+                [format!("extra-{}", MAX_RECEIPTS - 1)],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        db.execute(
+            "UPDATE calls SET created=0, complete=0, answer=?1",
+            [&pending],
+        )
+        .unwrap();
+        let result = run_with_limit(&payload, &executable, &state, Duration::ZERO);
+        assert_eq!(result, pending);
+        let next = input(&executable, &state, "c", "next", "send");
         assert!(
-            replay(&run(&fresh, &executable, &state), "/bin/sh")
+            replay(&run(&next, &executable, &state), "/bin/sh")
                 .status
                 .success()
         );
-        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"xx");
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM calls WHERE complete=0", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            MAX_RECEIPTS
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            MAX_RECEIPTS + 1
+        );
+        db.execute("UPDATE calls SET complete=1", []).unwrap();
+        let final_call = input(&executable, &state, "c", "final", "send");
+        assert!(
+            replay(&run(&final_call, &executable, &state), "/bin/sh")
+                .status
+                .success()
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_reservation_asks_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        db.execute_batch("CREATE TRIGGER reject_reservation BEFORE INSERT ON calls BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "fresh", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
         assert_eq!(
             db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
                 .unwrap(),
             1
         );
+        db.execute_batch("DROP TRIGGER reject_reservation; BEGIN; SELECT * FROM calls;")
+            .unwrap();
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "uncommitted", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        db.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM calls", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        db.execute_batch("CREATE TRIGGER reject_completion BEFORE UPDATE ON calls BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+        let reserved = input(&executable, &state, "c", "reserved", "send");
+        assert!(
+            replay(&run(&reserved, &executable, &state), "/bin/sh")
+                .status
+                .success()
+        );
+        let retry = run_with_limit(&reserved, &executable, &state, Duration::ZERO);
+        assert_eq!(replay(&retry, "/bin/sh").status.code(), Some(125));
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"xx");
         drop(db);
         fs::remove_dir_all(root).unwrap();
     }
@@ -722,48 +704,42 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn identifiers_survive_chunk_boundaries_and_report_summary_limits() {
-        let mut capture = Capture::default();
-        let bytes = br#"{"body":"fake \"message_id\":\"inside-body\"", "message_id":"actual\"id", "nested":{"request_id":"request"}}"#;
-        for byte in bytes {
-            capture.push(&[*byte]);
-        }
-        assert!(
-            capture.ids.contains("message_id=actual\"id"),
-            "{:?}",
-            capture.ids
-        );
-        assert!(capture.ids.contains("request_id=request"));
-        assert_eq!(capture.ids.len(), 2);
-        capture.push(format!("{{\"message_id\":\"{}\"}}", "x".repeat(2048)).as_bytes());
-        assert!(capture.ids_limited);
-        assert_eq!(capture.ids.len(), 2);
-        assert!(capture.token.len() <= 1025);
-    }
-    #[test]
     fn maximum_captured_output_stays_below_shell_argument_limits() {
-        let ids: Vec<_> = (0..80)
-            .map(|id| json!({"message_id":format!("message-{id:064}")}))
-            .collect();
-        let bytes = json!({"padding":"x".repeat(20_000),"ids":ids}).to_string();
-        let literal = crate::install::shell_single_quote(&bytes);
-        let (root, executable, state) =
-            fixture(&format!("printf '%s' {literal}; printf '%s' {literal} >&2"));
-        let operation = format!(
-            "send --input-json {}",
-            crate::install::shell_single_quote(&json!({"ids":ids}).to_string())
+        let (root, executable, state) = fixture(
+            "dd if=/dev/zero bs=70000 count=1 2>/dev/null; dd if=/dev/zero bs=70000 count=1 >&2 2>/dev/null",
         );
         let result = run(
-            &input(&executable, &state, "c", "t", &operation),
+            &input(&executable, &state, "c", "t", "send"),
             &executable,
             &state,
         );
         let value: Value = serde_json::from_str(&result).unwrap();
-        assert!(value["overwrite"]["CommandLine"].as_str().unwrap().len() < 128 * 1024);
+        let command = value["overwrite"]["CommandLine"].as_str().unwrap();
+        assert!(command.len() + 1 < 128 * 1024, "{}", command.len());
+        assert!(command.len() >= 2 * (STREAM_ENCODED_BYTES - 4));
         let output = replay(&result, "/bin/sh");
         assert!(output.status.success());
-        assert_eq!(output.stdout, &bytes.as_bytes()[..STREAM_BYTES]);
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Identifier summary capped"));
+        assert_eq!(output.stdout, vec![0; STREAM_ENCODED_BYTES / 5]);
+        assert_eq!(&output.stderr[..STREAM_ENCODED_BYTES / 5], output.stdout);
+        let notice = String::from_utf8_lossy(&output.stderr[STREAM_ENCODED_BYTES / 5..]);
+        for expected in [
+            "truncated",
+            "stdout=70000 bytes",
+            "stderr=70000 bytes",
+            "receipt=",
+        ] {
+            assert!(notice.contains(expected), "{notice}");
+        }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn capture_stops_at_the_first_byte_that_exceeds_the_encoded_limit() {
+        let mut capture = Capture::default();
+        capture.push(&vec![b'x'; STREAM_ENCODED_BYTES - 4]);
+        capture.push(b"\0more");
+        capture.push(b"later");
+        assert_eq!(capture.prefix.len(), STREAM_ENCODED_BYTES - 4);
+        assert_eq!(capture.total, STREAM_ENCODED_BYTES + 6);
     }
 }

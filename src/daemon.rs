@@ -444,6 +444,13 @@ pub(crate) mod tests {
         ("daemon.rs", "Command::new(executable)", Spawn::Door),
         ("stop_hook.rs", "Command::new(executable)", Spawn::Scrubbed),
         (
+            "antigravity_gate/execution.rs",
+            "Command::new(&argv[0])",
+            Spawn::Exception(
+                "the synchronous hook operation needs its caller's location and session",
+            ),
+        ),
+        (
             "installed_runtime.rs",
             "Command::new(launcher)",
             Spawn::Exception("the runtime re-exec replaces this process and keeps its identity"),

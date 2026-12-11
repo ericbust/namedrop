@@ -2189,7 +2189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn antigravity_doctor_assistance_requires_sandbox_bypass() {
+    fn antigravity_doctor_assistance_includes_sandbox_guidance() {
         let report = HealthReport {
             status: HealthStatus::Healthy,
             available_agents: 0,

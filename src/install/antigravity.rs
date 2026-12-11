@@ -369,13 +369,15 @@ output=$(
   (/bin/sleep 27; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
   timer=$!
   wait "$child"
-  status=$?
+  child_status=$?
   kill "$timer" 2>/dev/null
   wait "$timer" 2>/dev/null
-  exit "$status"
+  exit "$child_status"
 ) || output=''
-validated=$(printf '%s' "$output" | {executable} --antigravity-validate-tool-answer 2>/dev/null) || validated='{{"decision":"ask"}}'
-printf '%s' "$validated"
+case "$output" in
+  '{{"decision":"allow"}}'|'{{"decision":"ask"}}'|'{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'"}}}}') printf '%s' "$output" ;;
+  *) printf '%s' '{{"decision":"ask"}}' ;;
+esac
 exit 0
 "#
         ));

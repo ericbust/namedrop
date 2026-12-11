@@ -1211,11 +1211,11 @@
       "file": "src/main.rs",
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
-        [1609, "HERDR_PLUGIN_EVENT_JSON"],
-        [2072, "HERDR_PLUGIN_EVENT_JSON"],
-        [1623, "HERDR_PLUGIN_EVENT"],
-        [1624, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [2073, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1595, "HERDR_PLUGIN_EVENT_JSON"],
+        [2058, "HERDR_PLUGIN_EVENT_JSON"],
+        [1609, "HERDR_PLUGIN_EVENT"],
+        [1610, "HERDR_PLUGIN_EVENT is required for an event hook"],
+        [2059, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1223,7 +1223,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1904, "PLUGIN_ROOT"]
+        [1890, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1231,7 +1231,7 @@
       "file": "src/main.rs",
       "reason": "An internal invariant that no input reaches.",
       "literals": [
-        [1716, "a Herdr home has a location"]
+        [1702, "a Herdr home has a location"]
       ]
     },
     {
@@ -1239,7 +1239,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [2009, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1995, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1817,7 +1817,7 @@
       "file": "src/main.rs",
       "reason": "Confirmation refusal for hc install removal before taking the exclusive command gate. Only the explicit hc install --remove command prints it.",
       "literals": [
-        [481, "Herdr app removal requires --input-json '{\"confirmed\":true}'"]
+        [467, "Herdr app removal requires --input-json '{\"confirmed\":true}'"]
       ]
     },
     {
@@ -1943,7 +1943,7 @@
       "file": "src/main.rs",
       "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
       "literals": [
-        [1429, "Herdr app core changed while resolving the action target"]
+        [1415, "Herdr app core changed while resolving the action target"]
       ]
     },
     {
@@ -2286,7 +2286,7 @@
       "file": "src/main.rs",
       "reason": "The Herdr app legacy shortcut command refuses the Herdr config writer and directs the person to its own integration installer.",
       "literals": [
-        [771, "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'."]
+        [757, "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'."]
       ]
     },
     {
@@ -2382,7 +2382,7 @@
       "file": "src/install/antigravity.rs",
       "reason": "Hook shell source uses the mux timeout environment variable; it is written as an executable and never shown as host prose.",
       "literals": [
-        [398, "#!/bin/sh\nNAMEDROP_HOOK_RUNTIME=antigravity NAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} >/dev/null 2>&1\nprintf '%s' '{{}}'\nexit 0\n"]
+        [400, "#!/bin/sh\nNAMEDROP_HOOK_RUNTIME=antigravity NAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} >/dev/null 2>&1\nprintf '%s' '{{}}'\nexit 0\n"]
       ]
     }
   ],

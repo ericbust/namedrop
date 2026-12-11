@@ -43,20 +43,6 @@ type Runtime<'a> = LifecycleRuntime<'a, Arc<dyn Mux>, SystemClock, ProcessIds>;
 
 fn main() -> ExitCode {
     let gate_args: Vec<_> = env::args_os().skip(1).collect();
-    if gate_args.as_slice() == ["--antigravity-validate-tool-answer"] {
-        let mut input = Vec::new();
-        let answer = io::stdin()
-            .take(512 * 1024 + 1)
-            .read_to_end(&mut input)
-            .ok()
-            .filter(|_| input.len() <= 512 * 1024)
-            .and_then(|_| namedrop::antigravity_gate::validate_answer(&input));
-        if let Some(answer) = answer {
-            println!("{answer}");
-            return ExitCode::SUCCESS;
-        }
-        return ExitCode::FAILURE;
-    }
     if gate_args
         .first()
         .is_some_and(|arg| arg == "--antigravity-pre-tool-use")

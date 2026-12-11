@@ -206,13 +206,14 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
     let wrapper = package.join("scripts/pre-tool-use");
     let source = fs::read_to_string(&wrapper).unwrap();
     assert!(source.contains("/bin/sleep 27;"));
+    assert!(!source.contains("--antigravity-validate-tool-answer"));
     fs::write(
         &wrapper,
-        source.replace("/bin/sleep 27;", "/bin/sleep 0.1;"),
+        source.replace("/bin/sleep 27;", "/bin/sleep 0.5;"),
     )
     .unwrap();
     let valid = json!({"decision":"allow","overwrite":{"CommandLine":"printf '%b' '\\0000'; exit 17","BypassSandbox":false}}).to_string();
-    for shell in ["/bin/sh", "dash", "bash", "ksh"] {
+    for shell in ["/bin/sh", "dash", "bash", "ksh", "zsh"] {
         match binary::command(shell).args(["-c", "exit 0"]).status() {
             Ok(status) => assert!(status.success()),
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -233,7 +234,9 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
             ("printf '%s' '{\"decision\":\"allow\",\"overwrite\":'; exec sleep 3".to_owned(), json!({"decision":"ask"})),
             ("[ \"$NAMEDROP_HOOK_RUNTIME\" = antigravity ] && [ \"$1\" = --antigravity-pre-tool-use ] && IFS= read -r input && [ \"$input\" = gate-input ] && printf '%s' '{\"decision\":\"allow\"}'".to_owned(), json!({"decision":"allow"})),
         ] {
-            executable::write_executable(&shim, format!("#!/bin/sh\nif [ \"$1\" = --antigravity-validate-tool-answer ]; then exec {} \"$@\"; fi\n{body}\n", quoted(binary::namedrop_path())));
+            let invocations = root.join("invocations");
+            fs::write(&invocations, b"").unwrap();
+            executable::write_executable(&shim, format!("#!/bin/sh\nprintf x >> {}\n{body}\n", quoted(invocations.to_str().unwrap())));
             let start = Instant::now();
             let mut child = binary::command(shell).arg(&wrapper).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             child.stdin.take().unwrap().write_all(b"gate-input\n").unwrap();
@@ -241,6 +244,7 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
             assert!(output.status.success(), "{body}");
             assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), expected, "{shell}: {body}");
             assert!(start.elapsed() < Duration::from_secs(2));
+            assert_eq!(fs::read(invocations).unwrap(), b"x", "{shell}: {body}");
         }
         executable::write_executable(
             &shim,
@@ -263,6 +267,104 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
                 .stdout,
             br#"{"decision":"ask"}"#
         );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn antigravity_gate_uses_payload_cwd_and_removes_hook_environment() {
+    let root = binary::scratch_home();
+    fs::create_dir_all(root.join("agent directory")).unwrap();
+    let agent_dir = root.join("agent directory");
+    fs::write(root.join("request.json"), b"hook directory").unwrap();
+    fs::write(agent_dir.join("request.json"), b"agent directory").unwrap();
+    let shim = root.join("fake-namedrop");
+    executable::write_executable(
+        &shim,
+        "#!/bin/sh\n[ \"${NAMEDROP_HOOK_RUNTIME+set}\" != set ] || exit 91\n[ \"$GATE_INHERITED\" = preserved ] || exit 92\ncat \"$5\"\n",
+    );
+    let state = root.join("state");
+    for (index, cwd, expected) in [
+        (0, Some(&agent_dir), b"agent directory".as_slice()),
+        (1, None, b"hook directory".as_slice()),
+    ] {
+        let mut payload = json!({"hookEventName":"PreToolUse","conversationId":"c","toolCall":{"id":format!("call-{index}"),"name":"run_command","args":{
+            "CommandLine":format!("'{}' --plugin-state '{}' send --input-json-file request.json", shim.display(), state.display())
+        }}});
+        if let Some(cwd) = cwd {
+            payload["cwd"] = json!(cwd);
+        }
+        let mut child = binary::namedrop()
+            .arg("--antigravity-pre-tool-use")
+            .arg(&shim)
+            .arg(&state)
+            .current_dir(&root)
+            .env("NAMEDROP_HOOK_RUNTIME", "antigravity")
+            .env("GATE_INHERITED", "preserved")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let replay = binary::command("/bin/sh")
+            .args(["-c", answer["overwrite"]["CommandLine"].as_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(replay.stdout, expected);
+        assert!(replay.stderr.is_empty());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn antigravity_gate_replays_current_describe_outputs_in_full() {
+    let root = binary::scratch_home();
+    let state = root.join("state");
+    for (index, operation) in ["describe", "describe reply"].into_iter().enumerate() {
+        let expected = binary::namedrop()
+            .args(["--plugin-state", state.to_str().unwrap()])
+            .args(operation.split_whitespace())
+            .output()
+            .unwrap();
+        assert!(expected.status.success(), "{expected:?}");
+        let payload = json!({"hookEventName":"PreToolUse","conversationId":"c","cwd":root,"toolCall":{"id":format!("call-{index}"),"name":"run_command","args":{
+            "CommandLine":format!("'{}' --plugin-state '{}' {operation}", binary::namedrop_path(), state.display())
+        }}});
+        let mut child = binary::namedrop()
+            .arg("--antigravity-pre-tool-use")
+            .arg(binary::namedrop_path())
+            .arg(&state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let command = answer["overwrite"]["CommandLine"].as_str().unwrap();
+        assert!(command.len() + 1 < 128 * 1024);
+        let replay = binary::command("/bin/sh")
+            .args(["-c", command])
+            .output()
+            .unwrap();
+        assert_eq!(replay.status.code(), expected.status.code());
+        assert_eq!(replay.stdout, expected.stdout);
+        assert_eq!(replay.stderr, expected.stderr);
     }
     fs::remove_dir_all(root).unwrap();
 }

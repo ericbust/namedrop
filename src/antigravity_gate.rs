@@ -1,5 +1,5 @@
 mod execution;
-pub use execution::{run, validate_answer};
+pub use execution::run;
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
