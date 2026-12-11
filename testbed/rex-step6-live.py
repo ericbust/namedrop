@@ -176,9 +176,7 @@ class Lane:
         self.rex("send-key", "-s", self.session, "-b", block, key, ok=False)
 
     def type_line(self, block, text):
-        self.rex("send", "-s", self.session, "-b", block, text)
-        time.sleep(0.5)
-        self.key(block, "enter")
+        rex_live.type_prompt(self.rex, self.session, block, text)
 
     def rows(self, query, *values):
         connection = sqlite3.connect("file:{}?mode=ro".format(self.state / "namedrop.sqlite3"),

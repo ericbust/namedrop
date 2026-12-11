@@ -186,6 +186,9 @@ def type_prompt(run, lane, block, text, landed, what):
         return wait(landed, bool, what, 45, 0.5)
     except Failed:
         screen = lane.screen(block)
+        compact = "".join(screen.split())
+        if not any(arrow + "".join(text.split()) in compact for arrow in ("›", "❯")):
+            raise
         run.observe("retry: {} not seen in 45 s; screen".format(what), screen[-2000:])
         lane.key(block, "enter")
         return wait(landed, bool, what + " after one retried Enter", 90, 0.5)
@@ -518,8 +521,7 @@ def first_run_b(run, a, session, blocks, agent, repo, before):
             continue
         if row and row.outcome == livetest.READY and agent == "codex" and \
                 "warm-up" not in answered:
-            a.rex("send", "-s", session, "-b", blocks[agent], livetest.WARM_UP_PROMPT)
-            a.rex("send-key", "-s", session, "-b", blocks[agent], "enter")
+            rex_live.type_prompt(a.rex, session, blocks[agent], livetest.WARM_UP_PROMPT)
             answered.append("warm-up")
         if row and row.outcome in (livetest.FATAL, livetest.EXITED):
             raise Failed("{} in B: {}\n{}".format(agent, row.name, text[-1500:]))

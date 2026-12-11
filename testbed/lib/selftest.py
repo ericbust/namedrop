@@ -1703,6 +1703,29 @@ def check_token_redirect(scratch):
     return "token lookup: a redirect stops the run, and the token never reaches the host it names"
 
 
+def check_rex_prompt():
+    prompt = "Please reply with ready."
+    for visible_after in (0, 2, None):
+        clock, events = [0.0], []
+        def sleep(seconds):
+            clock[0] += seconds
+        def rex(*args):
+            events.append((args, clock[0]))
+            if args[0] == "capture":
+                visible = visible_after is not None and clock[0] >= visible_after
+                return SimpleNamespace(stdout="› Please reply\nwith ready." if visible else "›")
+        with patch.object(rex_live.time, "monotonic", lambda: clock[0]), \
+                patch.object(rex_live.time, "sleep", sleep):
+            rex_live.type_prompt(rex, "session", "block", prompt)
+        assert events[0][0] == ("send", "-s", "session", "-b", "block", prompt)
+        assert events[-1][0] == ("send-key", "-s", "session", "-b", "block", "enter")
+        assert sum(args[0] == "send-key" for args, _ in events) == 1
+        assert all(args[1:5] == ("-s", "session", "-b", "block") for args, _ in events)
+        assert events[-1][1] >= (max(1, visible_after) if visible_after is not None else 6)
+        assert events[-1][1] < 6.2, "missing capture must not wait forever"
+    return "Rex prompts: visible and wrapped text precede Enter, one-second input delay, bounded missing-text fallback, no resubmission"
+
+
 def check_rex_up_lines(scratch):
     def up(profile, request, agents):
         profile.state.update(source={"kind": "ref", "repo": REPO, "ref": "main"},
@@ -1805,6 +1828,7 @@ def run(kit, offline=False):
                   ("profile safety", lambda: check_profile_safety(base)),
                   ("Claude login", lambda: check_claude_login(base)),
                   ("token redirect", lambda: check_token_redirect(base)),
+                  ("Rex prompts", check_rex_prompt),
                   ("rex up lines", lambda: check_rex_up_lines(base)),
                   ("verify probes", lambda: check_probe_launches(kit, base)),
                   ("Rex lane", lambda: check_rex_lane(base)),

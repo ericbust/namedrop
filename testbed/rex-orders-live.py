@@ -606,8 +606,7 @@ def turns(profile):
 def codex_turn(run, lane, session, block, prompt, within=300):
     """Types a prompt into Codex's block and waits for the turn to complete in its rollout."""
     before = rollouts(lane.profile)
-    rx(run, lane, "send", "-s", session, "-b", block, prompt)
-    rx(run, lane, "send-key", "-s", session, "-b", block, "enter")
+    rex_live.type_prompt(lambda *args: rx(run, lane, *args), session, block, prompt)
     started = time.time()
     changed = wait(lambda: {path: count for path, count in rollouts(lane.profile).items()
                             if count > before.get(path, 0)}, bool, "Codex to finish its turn", within, 1)

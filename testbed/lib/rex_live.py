@@ -338,6 +338,21 @@ def hook_ran(profile, agent, before):
     return evidence
 
 
+def type_prompt(rex, session, block, text):
+    rex("send", "-s", session, "-b", block, text)
+    deadline = time.monotonic() + 5
+    time.sleep(1)
+    while True:
+        capture = rex("capture", "-s", session, "-b", block, "--trim").stdout
+        if "".join(text.split()) in "".join(capture.split()):
+            break
+        if time.monotonic() >= deadline:
+            time.sleep(1)
+            break
+        time.sleep(0.1)
+    rex("send-key", "-s", session, "-b", block, "enter")
+
+
 def first_run(lane, session, blocks, agent, before):
     """Answers the agent's first-run prompts as the Herdr lane's screen table names them, until its
     Namedrop SessionStart hook has run. A Codex that just trusted its hooks runs none of them in
@@ -365,8 +380,7 @@ def first_run(lane, session, blocks, agent, before):
                 answered.append("restarted in " + block)
             continue
         if row and row.outcome == livetest.READY and agent in ("codex", "agy") and "warm-up" not in answered:
-            lane.rex("send", "-s", session, "-b", block, livetest.WARM_UP_PROMPT)
-            lane.rex("send-key", "-s", session, "-b", block, "enter")
+            type_prompt(lane.rex, session, block, livetest.WARM_UP_PROMPT)
             answered.append("warm-up")
         if row and row.outcome in (livetest.FATAL, livetest.EXITED):
             testbed.fail("{} in Rex block {}: {}\n{}".format(
