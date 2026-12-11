@@ -130,6 +130,7 @@ def classify(text, rows, login_seconds=0):
 class ScreenWatch:
     def __init__(self):
         self.login_since = None
+        self.auto_notice_dismissed = False
 
     def classify(self, text, rows):
         now = time.monotonic()
@@ -697,6 +698,18 @@ def claim_state(claim):
 
 
 LIVE_CLAIMS = frozenset({"open"})
+
+
+def wait_claims(database, hops, timeout=30):
+    deadline = time.monotonic() + timeout
+    while True:
+        claims = database.claims()
+        if all(claims.get(hop.attempt_id) not in (None, "open") for hop in hops):
+            return claims
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return claims
+        time.sleep(min(.5, remaining))
 
 
 def judge_hop(label, hop, author, recipient, parent, dispositions, claims, claim):

@@ -163,7 +163,8 @@ def check_codex_settings(scratch):
     config.write_bytes(existing)
     testbed.ensure_codex_settings(config)
     assert config.read_bytes() == (b'approvals_reviewer = "auto_review"\nmodel = "gpt-6-sol"\n'
-                                   b'model_reasoning_effort = "high"\n' + existing)
+                                   b'model_reasoning_effort = "high"\n'
+                                   b'check_for_update_on_startup = false\n' + existing)
     before = config.stat().st_mtime_ns
     testbed.ensure_codex_settings(config)
     assert config.stat().st_mtime_ns == before, "second run rewrote the file"
@@ -171,7 +172,8 @@ def check_codex_settings(scratch):
     config.write_bytes(own)
     testbed.ensure_codex_settings(config)
     assert config.read_bytes() == (b'approvals_reviewer = "auto_review"\nmodel_reasoning_effort = "high"\n'
-                                   + own), "a model set at the top level stays"
+                                   b'check_for_update_on_startup = false\n' + own), \
+        "a model set at the top level stays"
     return "Codex settings: pins the model, keeps every existing byte and key, idempotent"
 
 

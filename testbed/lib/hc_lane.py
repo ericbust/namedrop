@@ -17,6 +17,8 @@ import socket
 import subprocess
 import time
 
+import agy
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 REAL_HOME = Path.home().resolve()
@@ -75,7 +77,7 @@ def wait(fetch, accepts=bool, timeout=30):
 def protected_paths():
     paths = [REAL_HOME / name for name in ('.config/herdr', '.config/herdr-app',
              '.local/state/herdr-core', '.local/state/herdr', '.config/rex', '.local/state/rex',
-             '.local/state/namedrop', '.local/bin', '.config/herdr-core', '.claude.json',
+             '.local/state/namedrop', '.gemini', '.local/bin', '.config/herdr-core', '.claude.json',
              '.claude/settings.json', '.claude/plugins',
              '.config/agent-accounts/claude-personal/.claude.json',
              '.config/agent-accounts/claude-personal/settings.json',
@@ -84,7 +86,8 @@ def protected_paths():
              '.claude/skills', '.agents/skills',
              '.config/agent-accounts/codex-personal/auth.json',
              '.config/agent-accounts/codex-personal/config.toml',
-             '.config/agent-accounts/codex-personal/plugins', 'Library/Application Support/rex')]
+             '.config/agent-accounts/codex-personal/plugins', 'Library/Application Support/rex',
+             'Library/Application Support/antigravity/credential-user-scope')]
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'herdr-core'
     paths += [runtime / 'default.sock', *runtime.glob('default.holder.*.sock')]
     if os.environ.get('HC_SESSION', 'default') == 'default':
@@ -104,8 +107,11 @@ def snapshot(markers=()):
     shallow = [REAL_HOME / name for name in ('.claude/projects', '.local/share/claude')]
     for base in protected_paths() + shallow:
         paths = [base]
-        if base.is_dir() and not base.is_symlink():
-            paths += sorted(base.iterdir() if base in shallow else base.rglob('*'))
+        target = base.resolve()
+        if target != base:
+            paths.append(target)
+        if target.is_dir():
+            paths += sorted(target.iterdir() if base in shallow else target.rglob('*'))
         for path in paths:
             key = str(path)
             if not path.exists() and not path.is_symlink():
@@ -162,6 +168,7 @@ class Lane:
         self.recorder = None
         self.agent_binary_roots = None
         self.codex_executable = None
+        self.agy_executable = None
         self.validate_root()
 
     @contextlib.contextmanager
@@ -194,7 +201,7 @@ class Lane:
                      self.root / 'app-home/mods',
                      self.root / 'Herdr.app/Contents/MacOS/Herdr',
                      self.root / 'cleanup-errors.json', self.root / 'started.json', self.root / 'source.json',
-                     self.root / 'codex-isolation.json',
+                     self.root / 'codex-isolation.json', self.root / 'agy-isolation.json',
                      self.root / 'state/namedrop', self.root / 'home/.config',
                      self.root / 'home/.codex',
                      self.root / 'home/.codex/hooks', self.root / 'codex/plugins',
@@ -242,6 +249,20 @@ class Lane:
             require(launcher.read_text() == '#!/bin/sh\nexec ' + shlex.quote(pinned) + ' "$@"\n',
                     'Codex executable pin disagrees with scratch launcher')
             require(Path(pinned) == self.codex_executable, 'Codex executable pin changed after startup')
+        isolation = self.root / 'agy-isolation.json'
+        require(not isolation.is_symlink(), 'agy isolation record must not be a symlink')
+        if isolation.exists():
+            pinned_agy = Path(json.loads(isolation.read_text())['installed_executable'])
+            require(pinned_agy.is_absolute() and pinned_agy == pinned_agy.resolve()
+                    and not pinned_agy.is_relative_to((REAL_HOME / '.gemini').resolve()), 'invalid agy executable pin')
+            if self.agy_executable is None:
+                self.agy_executable = pinned_agy
+            require(self.agy_executable == pinned_agy, 'agy executable pin changed after startup')
+            wrapper = home / '.local/bin/agy'
+            require(not wrapper.is_symlink() and wrapper.resolve().is_relative_to(self.root),
+                    'agy launcher must be a scratch file')
+            require(wrapper.read_text() == agy.wrapper(home, str(pinned_agy)),
+                    'agy executable pin disagrees with scratch launcher')
         visited = set()
         for directory, directories, files in os.walk(home, followlinks=True):
             resolved = Path(directory).resolve()
@@ -257,8 +278,11 @@ class Lane:
                 if path == auth and os.readlink(path) == str(source):
                     require(source.is_file(), 'Codex auth link has no personal login file')
                     continue
-                if (target.is_relative_to(REAL_HOME) and target.is_file() and os.access(target, os.X_OK)
-                        and any(target.is_relative_to(root) for root in self.agent_binary_roots)):
+                require(not target.is_relative_to((REAL_HOME / '.gemini').resolve()),
+                        f'scratch HOME link escapes lane: {path} -> {target}')
+                if (target.is_file() and os.access(target, os.X_OK)
+                        and (target == self.agy_executable or (target.is_relative_to(REAL_HOME)
+                             and any(target.is_relative_to(root) for root in self.agent_binary_roots)))):
                     continue  # Executable inputs only; never copy, chmod or write through these links.
                 require(target.is_relative_to(self.root) and not target.is_relative_to(REAL_HOME),
                         f'scratch HOME link escapes lane: {path} -> {target}')
@@ -352,6 +376,10 @@ class Lane:
         (self.root / 'logs' / (log + '.log')).write_text(result.stdout + result.stderr)
         require(result.returncode == 0, f'{log} exited {result.returncode}; {self.root}/logs/{log}.log\n{result.stdout[-1500:]}{result.stderr[-2000:]}')
         return result
+
+    def sync_agy_auth(self):
+        if self.state.get('agy_auth_dir'):
+            agy.copy_back(self.root / 'home', Path(self.state['agy_auth_dir']))
 
     def build_install(self):
         if self.state.get('hc_installed'):
@@ -593,6 +621,7 @@ class Lane:
         attempt('terminals', kill_terminals)
         attempt('server stop', stop_server)
         attempt('process sweep', self.sweep_processes)
+        attempt('agy token copy-back', self.sync_agy_auth)
         def verify_socket():
             owned_path(self.socket)
             remove_stale_socket(self.socket)

@@ -151,4 +151,28 @@ against the same agy login at once. After a kept run, use
 On Rex, `testbed/testbed rex up --link . --profile rex-agy --fresh --yes --agents claude,codex,agy`
 starts agy and proves its hook ran; `python3 -I testbed/rex-step6-live.py --profile rex-agy --out <dir>`
 then names `@agy` and runs agy to Claude and Claude to agy. Use
-`testbed/testbed rex down --profile rex-agy` afterward. Herdr app agy steps are pending.
+`testbed/testbed rex down --profile rex-agy` afterward.
+
+For the Herdr app lane, run from the repository root:
+
+```sh
+testbed/testbed hc test --link . --profile hc-agy --fresh --yes --agents claude,codex,agy
+```
+
+`hc up` accepts the same `--agents` option. Both commands default to
+`claude,codex`; `hc test` requires that pair. An existing profile remembers
+its selection. Stop it before changing agents, or use `--fresh --yes`.
+Adding agy to an existing install or changing `TESTBED_AGY_AUTH_DIR` requires
+`--fresh --yes`, even after `hc down`.
+The hc run checks A1 through A4 using its scratch install HOME and transcript,
+plus the default hc checks for popups, a typed human mention, and safety.
+It submits each driver prompt with one `terminal.send` call.
+Every hop must settle through the real Stop/final-message path without
+explicit reply or complete commands. Agy must be idle or done at backlog.
+The real `~/.gemini` is protected, and links into it are refused.
+`hc test` stops the profile and returns the refreshed token on pass, failure,
+or interrupt. For a kept `hc up` profile, stop and copy back with:
+
+```sh
+testbed/testbed hc down --profile hc-agy
+```

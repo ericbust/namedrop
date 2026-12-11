@@ -58,6 +58,12 @@ def check_auth(scratch):
     assert (source / agy.TOKEN).read_bytes() == b"fake-refreshed"
     assert (source / agy.TOKEN).stat().st_mode & 0o777 == 0o600
     assert (source / agy.TOKEN).stat().st_ino != inode
+    assert not token.exists(), "copy-back must remove the scratch token"
+    agy.atomic_private(source / agy.TOKEN, b"fake-new-login")
+    agy.copy_back(home, source)
+    assert (source / agy.TOKEN).read_bytes() == b"fake-new-login"
+    agy.seed(home, workspace, source)
+    assert token.read_bytes() == b"fake-new-login"
     assert sorted(p.name for p in source.iterdir()) == sorted(agy.FILES)
     empty = root / "missing"
     refused(lambda: agy.seed(empty, workspace, root / "absent"), "agy-login")
@@ -73,7 +79,7 @@ def check_auth(scratch):
     refused(lambda: agy.private_path(Path.home() / "Code/../.gemini/antigravity-cli/settings.json"), "real configuration")
     with patch.dict(os.environ, {"TESTBED_AGY_AUTH_DIR": str(source)}):
         assert agy.auth_dir(root) == source
-    return "agy auth: copies the full bundle, preserves settings and refreshed tokens, atomically returns a 0600 token, refuses missing files and links"
+    return "agy auth: copies the full bundle, preserves settings and refreshed tokens, atomically returns and removes the scratch token, preserves newer logins, refuses missing files and links"
 
 
 def check_login(scratch):
@@ -112,7 +118,7 @@ def check_profile(scratch):
     source = root / "auth"
     bundle(source)
     fake = root / "fake-agy"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME" "$SSH_CONNECTION" "$SSH_CLIENT" "$SSH_TTY" "$@"\n')
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME" "$SSH_CONNECTION" "$SSH_CLIENT" "$SSH_TTY" "$AGY_CLI_DISABLE_AUTO_UPDATE" "$@"\n')
     fake.chmod(0o700)
     tools = {name: str(fake) for name in ("agy", "claude", "codex", "herdr", "git", "cargo")}
     with patch.dict(os.environ, {"TESTBED_HOME": str(root), "TESTBED_AGY_AUTH_DIR": str(source)}), \
@@ -136,8 +142,9 @@ def check_profile(scratch):
         result = subprocess.run(argv, env={"PATH": "/usr/bin:/bin", "HOME": "/wrong"},
                                 capture_output=True, text=True, check=True)
         assert result.stdout.splitlines() == [str(profile.dir / "home"), agy.SSH["SSH_CONNECTION"],
-            agy.SSH["SSH_CLIENT"], agy.SSH["SSH_TTY"], "--model", "fake model"]
+            agy.SSH["SSH_CLIENT"], agy.SSH["SSH_TTY"], "true", "--model", "fake model"]
         assert all(profile.env[key] == value for key, value in agy.SSH.items())
+        assert profile.env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
         installs = []
         with patch.object(profile, "run", lambda command, **kw: installs.append(command)):
             profile.install_integrations(("agy",))
@@ -409,10 +416,43 @@ def check_rex_drivers(scratch):
     return "Rex agy drivers: opt-in routes, runtime and first-prompt binding, scratch transcripts, two-agent beta, both exchanges reject retries"
 
 
+def check_hc_logic():
+    import hc_live
+    pair, trio = ('claude', 'codex'), ('claude', 'codex', 'agy')
+    for action in ('up', 'test'):
+        parsed = []
+        with patch.object(testbed, 'cmd_hc', lambda args: parsed.append(args)), \
+             patch('sys.argv', ['testbed', 'hc', action, '--link', '.', '--agents', ','.join(trio)]):
+            testbed.main()
+        assert parsed[0].agents == ','.join(trio) and parsed[0].action == action
+    assert hc_live.select_agents({}, testing=True) == pair
+    assert hc_live.select_agents({}, 'agy,codex,claude,agy', testing=True) == ('agy', 'codex', 'claude')
+    assert hc_live.select_agents({'agents': list(trio)}, testing=True) == trio
+    assert hc_live.select_agents({}, 'agy') == ('agy',)
+    refused(lambda: hc_live.select_agents({}, 'codex,agy', fresh=True, testing=True), 'test needs claude,codex')
+    refused(lambda: hc_live.select_agents({}, 'claude,typo', testing=True), '--agents takes')
+    state = {'agents': list(pair), 'terminals': {'claude': 't1', 'codex': 't2'}}
+    refused(lambda: hc_live.select_agents(state, ','.join(trio)), 'stop the hc profile')
+    assert hc_live.select_agents(state, ','.join(trio), fresh=True) == trio
+    assert state['agents'] == list(pair)
+    pair_plan = hc_live.checks_for(pair)
+    trio_plan = hc_live.checks_for(trio)
+    names = [name for name, _ in trio_plan]
+    assert not any('agy' in name for name, _ in pair_plan)
+    assert names.index('naming') < names.index('agy ready + first prompt') < names.index('agy hooks loaded')
+    assert names.index('agy hooks loaded') < names.index('agy-claude') < names.index('claude-agy') < names.index('backlog')
+    with patch.object(hc_live, 'exchange_check', lambda *args: args):
+        for name, action in trio_plan:
+            if name in ('agy-claude', 'claude-agy'):
+                assert action('fake') == ('fake', *name.split('-'), 'pong' if name == 'agy-claude' else 'ping')
+    return 'hc agy logic: opt-in and saved selections, test pair required, running-agent changes refused, naming before hook checks, both agy routes'
+
+
 def checks(scratch):
     return [("agy auth", lambda: check_auth(scratch)), ("agy login", lambda: check_login(scratch)),
             ("agy profile", lambda: check_profile(scratch)), ("agy screens", check_screens),
             ("agy screen waits", check_screen_waits),
             ("agy transcripts", check_transcript), ("agy gates", lambda: check_gates(scratch)),
             ("agy cleanup", lambda: check_cleanup(scratch)),
-            ("Rex agy drivers", lambda: check_rex_drivers(scratch))]
+            ("Rex agy drivers", lambda: check_rex_drivers(scratch)),
+            ("hc agy logic", check_hc_logic)]

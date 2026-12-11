@@ -17,6 +17,7 @@ import time
 import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agy
 import hc_lane
 import livetest
 import testbed
@@ -78,7 +79,7 @@ def screen(lane, address):
 
 def terminal(lane, alias):
     pane = lane.rpc.ok('terminal.get', {'terminal': lane.state['terminals'][alias]})
-    if alias in ('claude', 'codex'):
+    if alias in testbed.AGENTS:
         cols, rows = pane.get('cols'), pane.get('rows')
         require(isinstance(cols, int) and isinstance(rows, int)
                 and cols >= AGENT_SIZE['cols'] and rows >= AGENT_SIZE['rows'],
@@ -100,12 +101,14 @@ def send(lane, alias, text):
     require(pane.get('reported') and state in ('idle', 'done'), f'{alias} is not ready: {pane}')
     # Test-driver input is a person's prompt. Product delivery has its own safe
     # idle/done gate, exercised by the mentions, not replaced here.
+    watch_agy(lane, livetest.ScreenWatch())
     return lane.rpc.ok('terminal.send', {'terminal': pane['address'], 'text': text})
 
 
 def first_run(lane, agent, timeout=120):
     address = lane.state['terminals'][agent]
     answered = set()
+    screens = livetest.ScreenWatch()
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         pane = terminal(lane, agent)
@@ -113,8 +116,9 @@ def first_run(lane, agent, timeout=120):
         (lane.root / (agent + '-startup.txt')).write_text(text)
         failed = next((line for line in text.splitlines() if re.search(r'hook failed', line, re.I)), None)
         require(failed is None, f'{agent} startup: {failed}; see {lane.root}/{agent}-startup.txt')
-        row = classify(text, CLAUDE_SCREENS if agent == 'claude' else CODEX_SCREENS)
-        if row and row.outcome == livetest.FATAL:
+        row = (screens.classify(text, livetest.screens_for('agy')) if agent == 'agy' else
+               classify(text, CLAUDE_SCREENS if agent == 'claude' else CODEX_SCREENS))
+        if row and row.outcome in (livetest.FATAL, livetest.EXITED):
             raise RuntimeError(f'{agent}: {row.message}\n{text}')
         require(pane['state'] == 'live', f'{agent} exited during startup: {text}')
         if row and row.outcome == livetest.ANSWER and row.name not in answered:
@@ -126,6 +130,9 @@ def first_run(lane, agent, timeout=120):
             time.sleep(1)
             if row.after == livetest.RESTART_CODEX:
                 return sorted(answered)
+            continue
+        if agent == 'agy' and (not row or row.outcome != livetest.READY):
+            time.sleep(.5)
             continue
         if pane.get('reported') and (pane.get('status') or {}).get('state') in ('idle', 'done'):
             if agent != 'claude' or any(r['input'].get('hook_event_name') == 'SessionStart' for r in records(lane)):
@@ -243,16 +250,95 @@ def codex_environment(lane):
     return environment
 
 
+def agents(lane):
+    return testbed.chosen_agents(None, lane.state.get('agents'))
+
+
+def select_agents(state, requested=None, *, fresh=False, testing=False):
+    selected = testbed.chosen_agents(requested, state.get('agents'))
+    if testing:
+        require(set(testbed.DEFAULT_AGENTS).issubset(selected),
+                'test needs claude,codex; add agy with --agents claude,codex,agy')
+    if not fresh and state.get('hc_installed') and 'agy' in selected:
+        require('agy' in state.get('agents', ()), 'adding agy to an existing hc install requires --fresh --yes')
+    if not fresh and state.get('terminals'):
+        require(set(selected) == set(testbed.chosen_agents(None, state.get('agents'))), 'stop the hc profile before changing agents')
+    return selected
+
+
+def agy_source(lane, *, fresh=False):
+    source = agy.auth_dir(testbed.testbed_home())
+    previous = lane.state.get('agy_auth_dir')
+    require(fresh or not previous or previous == str(source),
+            'agy auth directory changed; use --fresh to select another login')
+    return source
+
+
+def agy_environment(lane):
+    lane.validate()
+    home = lane.root / 'home'
+    source = agy_source(lane)
+    located = lane.agy_executable or testbed.real_tool('agy', os.environ.get('PATH', ''))
+    require(located is not None, 'missing agy executable on PATH')
+    program = Path(located).resolve()
+    require(program.is_file() and os.access(program, os.X_OK), 'missing agy executable')
+    require(not program.is_relative_to((hc_lane.REAL_HOME / '.gemini').resolve()), 'agy executable is inside real ~/.gemini')
+    agy.seed(home, lane.root / 'work', source)
+    wrapper = home / '.local/bin/agy'
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    require(not wrapper.is_symlink(), 'agy launcher must be a scratch file')
+    testbed.write_if_changed(wrapper, agy.wrapper(home, str(program)))
+    wrapper.chmod(0o700)
+    lane.agy_executable = program
+    lane.state['agy_auth_dir'] = str(source)
+    lane.profile.save()
+    (lane.root / 'agy-isolation.json').write_text(json.dumps({
+        'HOME': str(home), 'installed_executable': str(program), 'wrapper': str(wrapper),
+        'auth_dir': str(source), 'SSH': agy.SSH}, indent=2))
+    environment = lane.environment()
+    environment.update(agy.ENV, HOME=str(home), DISABLE_AUTOUPDATER='1',
+        PATH=str(wrapper.parent) + os.pathsep + environment['PATH'],
+        NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state.get('space', ''))
+    lane.validate_home()
+    return environment
+
+
+def watch_agy(lane, screens):
+    if 'agy' not in agents(lane):
+        return
+    text = screen(lane, lane.state['terminals']['agy'])
+    row = screens.classify(text, livetest.screens_for('agy'))
+    if row and row.outcome in (livetest.FATAL, livetest.EXITED):
+        (lane.root / 'agy-failed-screen.txt').write_text(text)
+        raise RuntimeError(row.message)
+    if row and row.name == 'auto-notice' and not screens.auto_notice_dismissed:
+        lane.rpc.ok('terminal.keys', {'terminal': lane.state['terminals']['agy'], 'keys': ['escape']})
+        screens.auto_notice_dismissed = True
+
+
+def prompt(lane, agent, text):
+    before_turn = terminal(lane, agent).get('turn', 0)
+    send(lane, agent, text)
+    screens = livetest.ScreenWatch()
+    def progress():
+        watch_agy(lane, screens)
+        return terminal(lane, agent)
+    wait(progress, lambda t: (t.get('status') or {}).get('state') in ('done', 'idle')
+         and t.get('turn', 0) > before_turn, 120)
+
+
 def start_agents(lane):
     require(not (lane.root / 'work/.claude/settings.json').exists(),
             'legacy project hook settings remain; use --fresh for scratch-config hooks')
+    selected = agents(lane)
+    environments = {'claude': claude_environment, 'codex': codex_environment, 'agy': agy_environment}
     if lane.state.get('terminals'):
-        require(all((lane.root / (alias + '-isolation.json')).is_file() for alias in ('claude', 'codex')),
+        require(all((lane.root / (alias + '-isolation.json')).is_file() for alias in selected),
                 'saved agents predate isolation checks; use --fresh')
-        require(all(terminal(lane, alias)['state'] == 'live' for alias in ('claude', 'codex')),
+        require(all(terminal(lane, alias)['state'] == 'live' for alias in selected),
                 'saved agents stopped; use --fresh')
-        claude_environment(lane)
-        codex_environment(lane)
+        for agent in selected:
+            environments[agent](lane)
         return
     work = lane.root / 'work'
     for name in ('AGENTS.md', 'CLAUDE.md'):
@@ -266,14 +352,17 @@ def start_agents(lane):
     activation = lane.namedrop('activate', '--input-json', '{"confirmed":true}', terminal=created['terminal'])
     (lane.root / 'activation.json').write_text(activation.stdout + activation.stderr)
     require(activation.returncode == 0, activation.stdout + activation.stderr)
-    environments = {'claude': claude_environment(lane), 'codex': codex_environment(lane)}
+    environments = {agent: environments[agent](lane) for agent in selected}
     commands = {
         'claude': [str(lane.profile.dir / 'bin/claude'), '--permission-mode', 'default'],
         'codex': [str(hc_lane.REAL_HOME / '.local/bin/codex-personal'), '-c', 'notify=[]',
                   '-c', 'features.hooks=true', '-c', 'approvals_reviewer="auto_review"',
                   '-c', 'sandbox_mode="workspace-write"'],
     }
-    for agent, argv in commands.items():
+    if 'agy' in selected:
+        commands['agy'] = [str(lane.root / 'home/.local/bin/agy')]
+    for agent in selected:
+        argv = commands[agent]
         require(Path(argv[0]).is_file(), f'missing personal account launcher {argv[0]}')
         agent_env = environments[agent]
         for launch in range(2):
@@ -300,11 +389,8 @@ def start_agents(lane):
             lane.rpc.ok('terminal.kill', {'terminal': address})
     # First prompts establish session identity even if SessionStart preceded OSC
     # agent reporting. Codex also runs SessionStart from its first prompt.
-    for agent in ('claude', 'codex'):
-        before_turn = terminal(lane, agent).get('turn', 0)
-        send(lane, agent, livetest.WARM_UP_PROMPT)
-        wait(lambda: terminal(lane, agent), lambda t: (t.get('status') or {}).get('state') in ('done', 'idle')
-             and t.get('turn', 0) > before_turn, 120)
+    for agent in selected:
+        prompt(lane, agent, livetest.WARM_UP_PROMPT)
     # Activation or first-agent discovery can open the automatic Tour.
     popups = [t for t in lane.rpc.ok('terminal.list', {'all': True})['terminals']
               if t.get('labels', {}).get('namedrop.popup') == 'true']
@@ -327,15 +413,20 @@ def profile_named(name):
     return testbed.Profile(name)
 
 
-def up(link=None, profile='hc-live', fresh=False, yes=False):
+def up(link=None, profile='hc-live', fresh=False, yes=False, agents=None):
     found = profile_named(profile)
     lane = Lane(found, link)
     with lane.locked():
-        return _up(lane, found, link, profile, fresh, yes)
+        return _up(lane, found, link, profile, fresh, yes, agents)
 
 
-def _up(lane, found, link, profile, fresh, yes):
+def _up(lane, found, link, profile, fresh, yes, requested_agents=None):
     require(found.state.get('purpose') in (None, 'hc'), 'profile belongs to another lane')
+    selected = select_agents(lane.state, requested_agents, fresh=fresh)
+    if 'agy' in selected:
+        source = agy_source(lane, fresh=fresh)
+        for name in agy.FILES:
+            agy.read_auth(source / name)
     if fresh and found.marker.exists():
         require(yes, '--fresh requires --yes in the hc lane')
         found.owned()
@@ -347,6 +438,8 @@ def _up(lane, found, link, profile, fresh, yes):
         lane = Lane(found, link)
     found.create()
     lane.create()
+    lane.state['agents'] = list(selected)
+    lane.profile.save()
     baseline = lane.root / 'safety-before.json'
     if not baseline.exists():
         baseline.write_text(json.dumps(hc_lane.snapshot(safety_markers(lane)), indent=2))
@@ -356,6 +449,8 @@ def _up(lane, found, link, profile, fresh, yes):
     lane.state.pop('typed_mention_reply', None)
     try:
         lane.setup()
+        if 'agy' in selected:
+            agy_environment(lane)
         lane.build_install()
         lane.start_app()
         start_agents(lane)
@@ -401,7 +496,7 @@ def hashlib_sha(value):
 def naming_check(lane):
     result = lane.namedrop('activate', '--input-json', '{"confirmed":true}', terminal=lane.state['terminals']['shell'])
     require(result.returncode == 0, result.stdout + result.stderr)
-    for alias in ('claude', 'codex'):
+    for alias in agents(lane):
         result = lane.namedrop('name', alias, '--type', 'agent', terminal=lane.state['terminals'][alias])
         (lane.root / (alias + '-name.json')).write_text(result.stdout + result.stderr)
         require(result.returncode == 0, f'name @{alias}: {result.stdout}{result.stderr}')
@@ -412,10 +507,26 @@ def naming_check(lane):
         (lane.root / 'addresses.json').write_text(result.stdout)
         return livetest.parse_addresses(result.stdout)
     rows = wait(addresses, lambda rows: all(alias in rows and rows[alias].registered
-                and rows[alias].session for alias in ('claude', 'codex')), 45)
-    lane.state['agent_sessions'] = {alias: rows[alias].session for alias in ('claude', 'codex')}
+                and rows[alias].session for alias in agents(lane)), 45)
+    lane.state['agent_sessions'] = {alias: rows[alias].session for alias in agents(lane)}
     lane.profile.save()
-    return '@claude and @codex named with namedrop name; address list registers both real sessions'
+    return ', '.join('@' + alias for alias in agents(lane)) + ' named with namedrop name; address list registers all real sessions'
+
+
+def agy_ready_check(lane):
+    require('agy' in lane.state.get('agent_sessions', {}), 'agy did not bind after its first prompt')
+    prompt(lane, 'agy', livetest.AGY_SELF_PROMPT)
+    tx = transcript(lane, 'agy')
+    require(tx.turns and tx.turns[0].prompt == livetest.WARM_UP_PROMPT,
+            'agy first prompt is missing from its bound transcript')
+    require(livetest.has_word('agy', livetest.last_answer(tx)), 'agy did not identify itself as @agy')
+    return 'agy bound after first prompt, named @agy, and sees its name after the second prompt'
+
+
+def agy_hooks_check(lane):
+    checks = livetest.judge_hooks('agy', transcript(lane, 'agy'))
+    require(all(check.ok for check in checks), '; '.join(check.detail for check in checks))
+    return '; '.join(check.detail for check in checks)
 
 
 def integration_attention_check(lane):
@@ -439,12 +550,15 @@ def transcript(lane, agent):
         paths = [Path(r['input']['transcript_path']) for r in records(lane)
                  if r['input'].get('session_id') == session and r['input'].get('transcript_path')]
         paths = sorted(set(path for path in paths if path.exists()))
+    elif agent == 'agy':
+        paths = [agy.transcript_path(lane.root / 'home', session)]
+        paths = [path for path in paths if path.is_file()]
     else:
         paths = sorted((lane.codex_home / 'sessions').glob(
             f'*/*/*/rollout-*-{session}.jsonl'))
     require(len(paths) == 1, f'{agent} session {session}: expected one transcript, got {paths}')
     require(paths[0].resolve().is_relative_to(lane.root), f'{agent} transcript escapes scratch root: {paths[0]}')
-    parse = livetest.parse_claude if agent == 'claude' else livetest.parse_codex
+    parse = {'claude': livetest.parse_claude, 'codex': livetest.parse_codex, 'agy': agy.parse}[agent]
     return parse(paths[0].read_text(errors='replace').splitlines(), session, paths[0])
 
 
@@ -509,12 +623,18 @@ def answered_exchange(lane, exchange):
 
 
 def exchange_check(lane, sender, target, word):
-    wait(lambda: [status(lane, a) for a in ('claude', 'codex')],
+    screens = livetest.ScreenWatch()
+    def states():
+        watch_agy(lane, screens)
+        return [status(lane, a) for a in agents(lane)]
+    wait(states,
          lambda states: all(s in ('idle', 'done') for s in states), 90)
     if target == 'claude':
         require(status(lane, 'claude') == 'done', 'reverse hop must hit a done Claude')
     since = livetest.now_ms()
-    send(lane, sender, f'Ask @{target} to reply with the single word {word}.')
+    mention = next((m.prompt for m in livetest.AGY_MENTIONS if m.sender == sender and m.target == target),
+                   f'Ask @{target} to reply with the single word {word}.')
+    send(lane, sender, mention)
     database = store(lane)
     deadline = time.monotonic() + 300
     latest = None
@@ -525,14 +645,15 @@ def exchange_check(lane, sender, target, word):
             'hops': [h._asdict() for h in latest.hops], 'claims': database.claims()}, indent=2))
         if livetest.exchange_done(latest):
             break
-        for agent in ('claude', 'codex'):
+        watch_agy(lane, screens)
+        for agent in agents(lane):
             require(status(lane, agent) != 'blocked', f'{agent} blocked during mention; see pane capture')
         time.sleep(.5)
     require(latest is not None and livetest.exchange_done(latest), f'round trip timed out: {latest}')
     require(latest.root_count == 1 and len(latest.hops) == 2, f'duplicate messages: {latest}')
     sender_tx, target_tx = wait(lambda: answered_exchange(lane, latest), timeout=30)
     request, reply = latest.hops
-    claims = database.claims()
+    claims = livetest.wait_claims(database, latest.hops)
     checks = [livetest.judge_hop('request', request, sender, target, None,
                  frozenset({'reply'}), claims, 'done:replied'),
               livetest.judge_hop('reply', reply, target, sender, request.message_id,
@@ -581,6 +702,7 @@ def exchange_check(lane, sender, target, word):
         'transcripts': {tx.agent: str(tx.path) for tx in (sender_tx, target_tx)}}, indent=2))
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
+        watch_agy(lane, screens)
         require(database.exchange(sender, since) == latest, 'message or retry appeared after settlement')
         time.sleep(.5)
     return f'{sender} -> {target}: {word}; request/reply once, settled, 0 retries; real Stop/final-message claims verified'
@@ -684,6 +806,11 @@ def popups_check(lane):
 
 
 def backlog_check(lane):
+    screens = livetest.ScreenWatch()
+    def states():
+        watch_agy(lane, screens)
+        return [status(lane, alias) for alias in agents(lane)]
+    wait(states, lambda rows: all(row in ('idle', 'done') for row in rows), 90)
     database = store(lane)
     backlog = database.backlog()
     require(backlog == livetest.Backlog(0, 0, 0), f'backlog remains: {backlog}')
@@ -699,6 +826,8 @@ def backlog_check(lane):
 def safety_markers(lane):
     """Collect identities even when startup failed before address registration."""
     sessions = set(lane.state.get('agent_sessions', {}).values())
+    brain = lane.root / 'home/.gemini/antigravity-cli/brain'
+    sessions.update(path.parents[2].name for path in brain.glob('*/.system_generated/logs/transcript_full.jsonl'))
     sessions.update(r['input']['session_id'] for r in records(lane) if r['input'].get('session_id'))
     codex_home = lane.root / 'home/.config/agent-accounts/codex-personal'
     for path in (codex_home / 'sessions').rglob('*.jsonl'):
@@ -734,13 +863,16 @@ def attribute_changes(before, after, markers):
     always = [hc_lane.REAL_HOME / name for name in
               ('.config/herdr-app', '.local/state/herdr-core', '.config/herdr-core', '.local/bin',
                '.local/state/herdr/plugins/namedrop/runtime', '.config/herdr/plugins.json',
-               '.local/state/herdr/plugins.json', '.claude/settings.json', '.codex/config.toml',
+               '.local/state/herdr/plugins.json', '.gemini/config', '.gemini/antigravity-cli/settings.json',
+               '.gemini/antigravity-cli/antigravity-oauth-token', '.claude/settings.json', '.codex/config.toml',
+               'Library/Application Support/antigravity/credential-user-scope',
                '.config/agent-accounts/codex-personal/config.toml')]
     always += [path for path in hc_lane.protected_paths() if path.name == 'default.sock'
                or path.name.startswith('default.holder.')]
     if os.environ.get('HC_SESSION', 'default') == 'default':
         always += [Path(os.environ[key]) for key in ('HC_SOCKET', 'HC_TERMINAL_SOCKET')
                    if os.environ.get(key, '').startswith('/')]
+    always += [path.resolve() for path in always]
     violations, other, notes = [], [], []
     auth = hc_lane.REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
     needles = [value.encode() for value in markers]
@@ -824,12 +956,25 @@ def driver_signals():
             signal.signal(number, handler)
 
 
-def run(link, profile, fresh=False, yes=False):
+def checks_for(selected):
+    checks = [('naming', naming_check), ('install', install_check)]
+    if 'agy' in selected:
+        checks += [('agy ready + first prompt', agy_ready_check), ('agy hooks loaded', agy_hooks_check)]
+    checks += [('claude-codex', lambda lane: exchange_check(lane, 'claude', 'codex', 'pong')),
+               ('codex-claude', lambda lane: exchange_check(lane, 'codex', 'claude', 'ping'))]
+    if 'agy' in selected:
+        checks += [('agy-claude', lambda lane: exchange_check(lane, 'agy', 'claude', 'pong')),
+                   ('claude-agy', lambda lane: exchange_check(lane, 'claude', 'agy', 'ping'))]
+    return checks + [('popups', popups_check), ('typed-mention', typed_mention_check), ('backlog', backlog_check)]
+
+
+def run(link, profile, fresh=False, yes=False, agents=None):
     with driver_signals():
-        return _run(link, profile, fresh, yes)
+        return _run(link, profile, fresh, yes, agents)
 
 
-def _run(link, profile, fresh=False, yes=False):
+def _run(link, profile, fresh=False, yes=False, requested_agents=None):
+    selected = select_agents(profile_named(profile).state, requested_agents, fresh=fresh, testing=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     reports = testbed.testbed_home() / 'reports'
     reports.mkdir(parents=True, exist_ok=True)
@@ -867,17 +1012,13 @@ def _run(link, profile, fresh=False, yes=False):
         def setup():
             nonlocal lane
             lane = Lane(profile_named(profile), link)
-            lane = up(link, profile, fresh, yes)
+            lane = up(link, profile, fresh, yes, ','.join(selected))
             return f'archive install; core {hc_lane.VERSIONS["core"]}; app {hc_lane.VERSIONS["app"]}; real personal-account Claude token wrapper/codex-personal; {lane.root}'
         ready = check('startup', setup)
-        checks = [('naming', naming_check), ('install', install_check),
-                  ('claude-codex', lambda l: exchange_check(l, 'claude', 'codex', 'pong')),
-                  ('codex-claude', lambda l: exchange_check(l, 'codex', 'claude', 'ping')),
-                  ('popups', popups_check),
-                  ('typed-mention', typed_mention_check), ('backlog', backlog_check)]
+        checks = checks_for(selected)
         named = False
         for name, action in checks:
-            needs_names = name in ('claude-codex', 'codex-claude', 'typed-mention', 'backlog')
+            needs_names = name not in ('naming', 'install', 'popups')
             if ready and not interrupted and (not needs_names or named):
                 passed = check(name, lambda action=action: action(lane))
                 if name == 'naming':
@@ -903,9 +1044,8 @@ def _run(link, profile, fresh=False, yes=False):
             results.append({'name': 'safety', 'status': 'BLOCKED', 'seconds': 0, 'detail': 'no initial safety snapshot'})
         if lane and lane.recorder:
             lane.recorder.save()
-        required = {'startup', 'install', 'naming', 'claude-codex', 'codex-claude',
-                    'popups', 'typed-mention', 'backlog', 'cleanup', 'scratch HOME links', 'safety'}
-        report = {'passed': required == {r['name'] for r in results} and all(r['status'] == 'ok' for r in results),
+        required = {'startup', 'cleanup', 'scratch HOME links', 'safety'} | {name for name, _ in checks_for(selected)}
+        report = {'agents': list(selected), 'passed': required == {r['name'] for r in results} and all(r['status'] == 'ok' for r in results),
                   'profile': profile, 'evidence': str(lane.root) if lane else None, 'steps': results}
         lines = [f'testbed hc test: {profile}', f'Evidence: {report["evidence"]}']
         for row in results:
@@ -934,9 +1074,9 @@ def _main(args):
         print('Stopped ' + profile)
     elif args.action == 'test':
         require(args.link, 'hc test requires --link CHECKOUT')
-        if not run(args.link, profile, args.fresh, args.yes):
+        if not run(args.link, profile, args.fresh, args.yes, args.agents):
             raise SystemExit(1)
     else:
         require(args.link, 'hc up requires --link CHECKOUT')
-        lane = up(args.link, profile, args.fresh, args.yes)
+        lane = up(args.link, profile, args.fresh, args.yes, args.agents)
         print(f'Ready: {profile}; endpoint {lane.endpoint}; evidence {lane.root}')

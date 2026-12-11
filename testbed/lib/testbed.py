@@ -85,8 +85,9 @@ def copy_seed(seed, target):
 
 # gpt-6.1-sol answers only 5 requests per 10 minutes on a Pro account, fewer than one run
 # sends; gpt-6-sol took 15 in a row. Pinning also keeps runs alike when Codex's default moves.
+# Codex's startup update check writes beside its standalone install in ~/.local/bin.
 CODEX_SETTINGS = (("approvals_reviewer", "auto_review"), ("model", "gpt-6-sol"),
-                  ("model_reasoning_effort", "high"))
+                  ("model_reasoning_effort", "high"), ("check_for_update_on_startup", False))
 
 
 def ensure_codex_settings(config):
@@ -99,7 +100,8 @@ def ensure_codex_settings(config):
     for key, value in CODEX_SETTINGS:
         name = re.escape(key.encode())
         if not re.search(rb'''(?m)^[ \t]*(?:%s|"%s"|'%s')[ \t]*=''' % (name, name, name), top_level):
-            missing += '{} = "{}"\n'.format(key, value).encode()
+            missing += '{} = {}\n'.format(key, str(value).lower() if isinstance(value, bool)
+                                          else '"{}"'.format(value)).encode()
     if missing:
         write_if_changed(config, (missing + content).decode("utf-8"))
 
@@ -394,7 +396,7 @@ class Profile:
                 self.name, self.name))
         env = clean_environment(self.dir, self.socket, self.state["toolchain"])
         if "agy" in self.state.get("agents", ()):
-            env.update(agy.SSH)
+            env.update(agy.ENV)
         # So env.sh, `testbed shell` and every command the testbed runs in a Rex lane profile
         # see the Rex lane's environment.
         return rex_environment(env, self.dir) if self.state.get("purpose") == "rex" else env
@@ -1507,7 +1509,7 @@ def cmd_agy_login(args):
         home.mkdir(mode=0o700)
         workspace.mkdir(mode=0o700)
         agy.trust(home, workspace)
-        env = dict(clean_environment(base, base / "unused.sock", host_toolchain()), **agy.SSH)
+        env = dict(clean_environment(base, base / "unused.sock", host_toolchain()), **agy.ENV)
         say("Sign in to agy in this temporary HOME, then exit agy to save the file login. "
             "SSH session variables force file token storage; no keychain is linked.")
         result = subprocess.run(env_command(env, [program]), cwd=workspace, check=False)
@@ -1568,6 +1570,7 @@ def main():
     hc = command("hc", cmd_hc, "test the Herdr app with a scratch core and real personal-account agents",
                  profile="profile name starting with hc- (default: hc- and the checkout name)")
     hc.add_argument("action", choices=("up", "down", "test"))
+    hc.add_argument("--agents", help="comma-separated agents (default: claude,codex; opt in to agy)")
     hc.add_argument("--link", help="checkout to build, including uncommitted edits")
     hc.add_argument("--fresh", action="store_true", help="stop and replace this hc profile first")
     hc.add_argument("--yes", action="store_true", help="confirm replacing the scratch profile")

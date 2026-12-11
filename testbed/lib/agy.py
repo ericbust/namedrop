@@ -9,6 +9,8 @@ import tempfile
 
 SSH = {"SSH_CONNECTION": "127.0.0.1 50000 127.0.0.1 22",
        "SSH_CLIENT": "127.0.0.1 50000 22", "SSH_TTY": "/dev/ttys999"}
+# agy updates itself beside the shared executable in ~/.local/bin unless told not to.
+ENV = dict(SSH, AGY_CLI_DISABLE_AUTO_UPDATE="true")
 FILES = {
     "antigravity-oauth-token": ".gemini/antigravity-cli/antigravity-oauth-token",
     "credential-user-scope": "Library/Application Support/antigravity/credential-user-scope",
@@ -61,7 +63,7 @@ def seed(home, workspace, source):
     contents = {name: read_auth(source / name) for name in FILES}
     for name, relative in FILES.items():
         destination = private_path(home / relative)
-        if not destination.exists():
+        if not destination.exists() or (name == TOKEN and not destination.stat().st_size):
             atomic_private(destination, contents[name])
         else:
             destination.chmod(0o600)
@@ -83,12 +85,13 @@ def trust(home, workspace):
 
 def copy_back(home, source):
     token = private_path(home / FILES[TOKEN])
-    if token.exists():
+    if token.is_file() and token.stat().st_size:
         atomic_private(source / TOKEN, read_auth(token))
+        token.unlink()
 
 
 def wrapper(home, program):
-    environment = dict(SSH, HOME=str(home))
+    environment = dict(ENV, HOME=str(home))
     return '#!/bin/sh\nexec env ' + shlex.join(
         ["{}={}".format(*item) for item in sorted(environment.items())] + [program]) + ' "$@"\n'
 
