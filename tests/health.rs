@@ -2505,6 +2505,7 @@ fn doctor_unknown_antigravity_mode_does_not_change_status() {
         f.host.set_process("pane-1", Some(PaneProcess::default()));
         let after = diagnose_collaboration(&f.runtime());
         assert_eq!(after.status, before.status, "{after:?}");
+        assert_eq!(after.available_agents, 1, "{after:?}");
         assert!(issues_with(&after, "ND-SESSION-005").is_empty());
         assert!(issues_with(&after, "ND-SESSION-006").is_empty());
         let shared = agy_modes::process(&f.root.join("fake-shared"), &[], true, |program| {

@@ -895,10 +895,7 @@ where
                 .iter()
                 .find(|pane| address.pane_id.as_deref() == Some(pane.pane_id.as_str()))
                 .and_then(pane_agent_runtime)
-                .is_some_and(|agent_runtime| {
-                    agent_runtime == crate::AgentRuntime::Antigravity
-                        || failed_packages.contains(&agent_runtime)
-                })
+                .is_some_and(|agent_runtime| failed_packages.contains(&agent_runtime))
         {
             available_agents += 1;
         }
