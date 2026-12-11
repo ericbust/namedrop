@@ -1,4 +1,4 @@
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -55,33 +55,21 @@ fn run_with_limit(input: &[u8], executable: &str, state: &str, limit: Duration) 
     }) else {
         return ASK.to_owned();
     };
-    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|error| {
-        if error
-            .downcast_ref::<rusqlite::Error>()
-            .is_some_and(|error| {
-                matches!(
-                    error.sqlite_error_code(),
-                    Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-                )
-            })
-            && let Some(stored) = completed_receipt(&argv, &identity, Path::new(state))
-        {
-            return stored;
-        }
-        ASK.to_owned()
+    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|_| {
+        stored_receipt(&argv, &identity, Path::new(state)).unwrap_or_else(|| ASK.to_owned())
     })
 }
 
-fn completed_receipt(argv: &[String], identity: &Identity, state: &Path) -> Option<String> {
+fn stored_receipt(argv: &[String], identity: &Identity, state: &Path) -> Option<String> {
     let db = Connection::open_with_flags(
         state.join("antigravity-tool-calls/receipts.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .ok()?;
-    db.busy_timeout(Duration::ZERO).ok()?;
+    db.busy_timeout(Duration::from_millis(250)).ok()?;
     let (command, stored): (String, String) = db
         .query_row(
-            "SELECT command, answer FROM calls WHERE key=?1 AND complete=1",
+            "SELECT command, answer FROM calls WHERE key=?1",
             [digest((&identity.conversation_id, &identity.tool_call.id))],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -492,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn busy_ledger_replays_only_completed_receipts_without_executing() {
+    fn busy_ledger_replays_completed_and_pending_receipts_without_executing() {
         let (root, executable, state) = fixture("printf x >> \"$2/ran\"; printf result; exit 42");
         let payload = input(&executable, &state, "c", "t", "send");
         let original = run(&payload, &executable, &state);
@@ -514,13 +502,95 @@ mod tests {
             ),
             ASK
         );
-        db.execute_batch("ROLLBACK; UPDATE calls SET complete=0; BEGIN IMMEDIATE;")
+        db.execute_batch("ROLLBACK;").unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        db.execute("UPDATE calls SET complete=0, answer=?1", [&pending])
             .unwrap();
-        assert_eq!(run(&payload, &executable, &state), ASK);
+        db.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(replay(&pending, "/bin/sh").status.code(), Some(125));
         db.execute_batch("ROLLBACK; UPDATE calls SET complete=1; BEGIN EXCLUSIVE;")
             .unwrap();
         assert_eq!(run(&payload, &executable, &state), ASK);
         db.execute_batch("ROLLBACK;").unwrap();
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn receipt_recovery_handles_nonlocking_errors_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        db.execute(
+            "UPDATE calls SET complete=0, created=0, answer=?1",
+            [&pending],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER reject_expiry BEFORE UPDATE ON calls BEGIN
+                SELECT RAISE(ABORT, 'expiry unavailable');
+            END;",
+        )
+        .unwrap();
+        let argv = super::super::allowed_argv(&payload, &executable, &state).unwrap();
+        let error = execute_once(&argv, &identity, Path::new(&state), EXECUTION_LIMIT).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(
+            replay(
+                &run(
+                    &input(&executable, &state, "c", "t", "reply"),
+                    &executable,
+                    &state
+                ),
+                "/bin/sh"
+            )
+            .status
+            .code(),
+            Some(125)
+        );
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "missing", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn receipt_recovery_waits_for_a_brief_exclusive_lock() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        let original = run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let argv = super::super::allowed_argv(&payload, &executable, &state).unwrap();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| stored_receipt(&argv, &identity, Path::new(&state)));
+            thread::sleep(Duration::from_millis(75));
+            db.execute_batch("ROLLBACK;").unwrap();
+            assert_eq!(reader.join().unwrap(), Some(original));
+        });
         assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
         drop(db);
         fs::remove_dir_all(root).unwrap();
