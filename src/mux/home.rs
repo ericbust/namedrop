@@ -154,7 +154,7 @@ fn context_hook_in_mode(
     now_ms: u64,
     mode: crate::agy_modes::Mode,
 ) -> HookHome {
-    if mode != crate::agy_modes::Mode::Local {
+    if mode == crate::agy_modes::Mode::OutsidePane {
         return HookHome {
             kind: resolve(&Flags::default(), inherited)
                 .as_ref()

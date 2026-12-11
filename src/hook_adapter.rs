@@ -98,7 +98,7 @@ impl HookAdapter {
         self != Self::Antigravity
             || crate::agy_modes::hook_mode(
                 &crate::terminal::ancestor_pids(std::process::id()).collect::<Vec<_>>(),
-            ) == crate::agy_modes::Mode::Local
+            ) != crate::agy_modes::Mode::OutsidePane
     }
 
     pub fn blocks_prompt(self) -> bool {

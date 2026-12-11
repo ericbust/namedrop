@@ -2084,15 +2084,24 @@ fn antigravity_mode_warning_words(words: &mut Words, root: &Path) {
                     .iter()
                     .any(|issue| issue.code == "ND-SESSION-005")
             );
+            if endpoint.starts_with("hc:") {
+                let text = render_health_report_to_text(&report);
+                assert_eq!(hc_violation(&text), None, "{text}");
+                let assistance = request_doctor_assistance(&runtime, "")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|error| error);
+                assert_eq!(hc_violation(&assistance), None, "{assistance}");
+                continue;
+            }
             words.json("agy mode warning", &serde_json::to_value(&report).unwrap());
             words.check(
                 "agy mode warning text",
                 render_health_report_to_text(&report),
             );
-            words.check(
-                "agy mode assistance",
-                request_doctor_assistance(&runtime, "").unwrap_err(),
-            );
+            match request_doctor_assistance(&runtime, "") {
+                Ok(result) => words.check("agy mode assistance", result),
+                Err(error) => words.check("agy mode assistance", error),
+            }
         }
     }
 }

@@ -4,9 +4,10 @@ use std::path::Path;
 pub(crate) const SUMMARY: &str =
     "Antigravity runs hooks outside this pane, so Namedrop cannot connect its session.";
 pub(crate) const EXPLANATION: &str = "Antigravity remote-control, --remote-agent, --sandbox, acp and the shared server run hooks outside the pane. Namedrop cannot bind that session to this pane, so mentions to it stay queued. Sending another prompt or installing the hooks again does not help.";
-pub(crate) const UNKNOWN: &str = "Namedrop could not read or identify the Antigravity mode from its process arguments and environment. Its mode is unknown, so Namedrop cannot confirm that hooks run in this pane. AGY_ENABLE_SHARED_SERVER alone does not prove whether a session uses the server.";
+pub(crate) const UNKNOWN: &str = "Namedrop could not check how agy was started. Mentions work if Antigravity hooks run in this pane.";
 pub(crate) const FIX: &str = "Restart agy in this pane without remote-control, --remote-agent, --sandbox or acp, and without AGY_ENABLE_SHARED_SERVER. Start it directly in the pane instead of using agy server.";
-pub(crate) const ROSTER: &str = "unavailable; Antigravity hooks run outside the pane or its mode is unknown; see namedrop doctor";
+pub(crate) const ROSTER: &str =
+    "unavailable; Antigravity hooks run outside the pane; see namedrop doctor";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Mode {

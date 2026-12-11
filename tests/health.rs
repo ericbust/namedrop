@@ -2373,14 +2373,14 @@ mod agy_modes;
 
 #[test]
 fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
-    for (args, enabled, blocked) in [
-        (vec!["remote-control"], false, true),
-        (vec!["--remote-agent"], false, true),
-        (vec!["--sandbox"], false, true),
-        (vec!["acp"], false, true),
-        (vec!["server"], true, true),
-        (vec![], true, true),
-        (vec![], false, false),
+    for (args, enabled, mode) in [
+        (vec!["remote-control"], false, "outside_pane"),
+        (vec!["--remote-agent"], false, "outside_pane"),
+        (vec!["--sandbox"], false, "outside_pane"),
+        (vec!["acp"], false, "outside_pane"),
+        (vec!["server"], true, "outside_pane"),
+        (vec![], true, "unknown"),
+        (vec![], false, "local"),
     ] {
         let f = Fixture::new();
         f.register();
@@ -2401,20 +2401,23 @@ fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
         );
         let report = diagnose_collaboration(&f.runtime());
         let warnings = issues_with(&report, "ND-SESSION-005");
-        assert_eq!(warnings.len(), usize::from(blocked), "{args:?}: {report:?}");
+        let blocked = mode == "outside_pane";
+        assert_eq!(
+            warnings.len(),
+            usize::from(mode != "local"),
+            "{args:?}: {report:?}"
+        );
+        if mode == "unknown" {
+            assert_eq!(warnings[0].severity, HealthSeverity::Notice);
+            assert_eq!(warnings[0].diagnostic["mode"], "unknown");
+            assert!(warnings[0].explanation.contains("Mentions work if"));
+        }
         if blocked {
             assert_eq!(warnings[0].severity, HealthSeverity::Blocked);
             assert_eq!(warnings[0].repair.kind, HealthRepairKind::HumanDecision);
             assert!(warnings[0].repair.command.is_none());
             assert!(warnings[0].repair.operation.is_none());
-            assert_eq!(
-                warnings[0].diagnostic["mode"],
-                if args.is_empty() {
-                    "unknown"
-                } else {
-                    "outside_pane"
-                }
-            );
+            assert_eq!(warnings[0].diagnostic["mode"], "outside_pane");
             assert!(issues_with(&report, "ND-SESSION-002").is_empty());
             assert!(
                 request_doctor_assistance(
@@ -2438,7 +2441,9 @@ fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
         let addresses =
             execute_lifecycle_operation("address.list", json!({}), &f.runtime()).unwrap();
         assert_eq!(
-            addresses.to_string().contains("mode is unknown"),
+            addresses
+                .to_string()
+                .contains("Antigravity hooks run outside the pane"),
             blocked,
             "{addresses}"
         );
@@ -2455,9 +2460,23 @@ fn doctor_reports_unknown_antigravity_process_without_claiming_it_is_local() {
     f.register();
     f.host
         .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+    f.host.missing_session.set(true);
     let report = diagnose_collaboration(&f.runtime());
     let warning = issues_with(&report, "ND-SESSION-005")[0];
     assert_eq!(warning.diagnostic["mode"], "unknown");
-    assert!(warning.explanation.contains("could not read"));
-    assert!(issues_with(&report, "ND-SESSION-002").is_empty());
+    assert_eq!(warning.severity, HealthSeverity::Notice);
+    assert!(
+        warning
+            .explanation
+            .contains("could not check how agy was started")
+    );
+    assert!(warning.explanation.contains("Mentions work if"));
+    assert!(warning.repair.command.is_none());
+    assert!(warning.repair.operation.is_none());
+    assert!(
+        issues_with(&report, "ND-SESSION-002")[0]
+            .repair
+            .prompt
+            .contains("first prompt")
+    );
 }

@@ -329,7 +329,8 @@ where
         );
         let note = if setup.panes.iter().any(|pane| {
             address.pane_id.as_deref() == Some(&pane.pane_id)
-                && crate::agy_modes::pane_mode(runtime.mux, pane) != crate::agy_modes::Mode::Local
+                && crate::agy_modes::pane_mode(runtime.mux, pane)
+                    == crate::agy_modes::Mode::OutsidePane
         }) {
             crate::agy_modes::ROSTER
         } else {

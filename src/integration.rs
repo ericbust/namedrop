@@ -666,7 +666,7 @@ where
     let Some(agent_runtime) = pane_agent_runtime(pane) else {
         return Ok(());
     };
-    if crate::agy_modes::pane_mode(runtime.mux, pane) != crate::agy_modes::Mode::Local {
+    if crate::agy_modes::pane_mode(runtime.mux, pane) == crate::agy_modes::Mode::OutsidePane {
         return Ok(());
     }
     let Some(agent_session_id) = pane.agent_session_id() else {
@@ -1228,14 +1228,15 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                         }),
                     );
                     onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
-                    assert!(
+                    assert_eq!(
                         StateStore::open(&state)
                             .unwrap()
                             .transaction(|tx| {
                                 tx.active_integration_registration(&namespace, &address, &session)
                             })
                             .unwrap()
-                            .is_none()
+                            .is_none(),
+                        pid.is_some()
                     );
                 }
                 let pid = agy.as_ref().unwrap().pid();

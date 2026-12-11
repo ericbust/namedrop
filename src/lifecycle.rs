@@ -495,7 +495,7 @@ where
                 "type_override": "name <alias> --type terminal|agent",
                 "pane_id": pane_id,
                 "agent_session_id": agent_session_id,
-                "native_session_setup": agent_runtime.filter(|_| agent_session_id.is_none() && served.is_none() && crate::agy_modes::pane_mode(runtime.mux, pane) == crate::agy_modes::Mode::Local).map(|agent| crate::install::native_session_setup(agent, runtime.mux.endpoint().kind)),
+                "native_session_setup": agent_runtime.filter(|_| agent_session_id.is_none() && served.is_none() && crate::agy_modes::pane_mode(runtime.mux, pane) != crate::agy_modes::Mode::OutsidePane).map(|agent| crate::install::native_session_setup(agent, runtime.mux.endpoint().kind)),
                 "codex_app_server": served.as_ref().map(|served| served.advice(runtime.mux.endpoint().kind)),
                 "runtime": agent_runtime,
                 "activated": true,
@@ -1490,7 +1490,7 @@ impl PaneLabel {
         mux: &impl MuxRead,
     ) -> Self {
         if served.is_some_and(|served| served.serves(&pane.pane_id))
-            || crate::agy_modes::pane_mode(mux, pane) != crate::agy_modes::Mode::Local
+            || crate::agy_modes::pane_mode(mux, pane) == crate::agy_modes::Mode::OutsidePane
         {
             Self::SharedAppServer
         } else if pane.agent.is_some() && pane.agent_session_id().is_none() {
@@ -2006,7 +2006,7 @@ fn address_rows(
             record["registered"] = Value::Bool(registered);
             record["selection"] = if setup.panes.iter().any(|pane| {
                 address.pane_id.as_deref() == Some(&pane.pane_id)
-                    && crate::agy_modes::pane_mode(mux, pane) != crate::agy_modes::Mode::Local
+                    && crate::agy_modes::pane_mode(mux, pane) == crate::agy_modes::Mode::OutsidePane
             }) {
                 crate::agy_modes::ROSTER
             } else {

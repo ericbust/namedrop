@@ -450,8 +450,9 @@ fn a_session_start_inside_codex_s_shared_app_server_gets_its_notice_without_a_ru
 }
 
 #[test]
-fn an_antigravity_hook_with_unknown_mode_never_binds_or_resolves_a_pane() {
+fn an_antigravity_hook_with_unknown_mode_resolves_its_pane() {
     let f = Fixture::new("agy-unknown");
+    f.shell_is_an_ancestor();
     let mut command = binary::namedrop();
     f.host(&mut command)
         .env("NAMEDROP_HOOK_RUNTIME", "antigravity")
@@ -466,6 +467,6 @@ fn an_antigravity_hook_with_unknown_mode_never_binds_or_resolves_a_pane() {
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         serde_json::json!({})
     );
-    assert!(!f.0.join("state").exists());
-    assert!(!f.0.join("herdr-calls").exists());
+    assert!(f.0.join("state").exists());
+    assert!(f.0.join("herdr-calls").exists());
 }

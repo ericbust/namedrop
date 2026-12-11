@@ -1695,12 +1695,13 @@ fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
 }
 
 #[test]
-fn antigravity_outside_pane_or_unknown_mode_never_binds() {
+fn antigravity_only_outside_pane_mode_refuses_binding() {
     let state = std::env::temp_dir().join(format!("nd-agy-no-bind-{}", std::process::id()));
     let process = plain_block().var(HOOK_RUNTIME, "antigravity");
     for mode in [
         crate::agy_modes::Mode::OutsidePane,
         crate::agy_modes::Mode::Unknown,
+        crate::agy_modes::Mode::Local,
     ] {
         let result = context_hook_in_mode(
             &state,
@@ -1710,7 +1711,13 @@ fn antigravity_outside_pane_or_unknown_mode_never_binds() {
             100,
             mode,
         );
-        assert!(result.location.is_none());
-        assert!(!state.exists());
+        assert_eq!(
+            result.location.is_none(),
+            mode == crate::agy_modes::Mode::OutsidePane
+        );
+        if mode == crate::agy_modes::Mode::OutsidePane {
+            assert!(!state.exists());
+        }
     }
+    let _ = std::fs::remove_dir_all(state);
 }

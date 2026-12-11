@@ -654,9 +654,13 @@ where
     for (pane_id, mode) in &agy_modes {
         let mut warning = issue(
             "ND-SESSION-005",
-            HealthSeverity::Blocked,
             if *mode == crate::agy_modes::Mode::Unknown {
-                "Antigravity's mode is unknown; Namedrop cannot confirm this pane's session."
+                HealthSeverity::Notice
+            } else {
+                HealthSeverity::Blocked
+            },
+            if *mode == crate::agy_modes::Mode::Unknown {
+                "Namedrop could not check how agy was started."
             } else {
                 crate::agy_modes::SUMMARY
             },
@@ -666,17 +670,24 @@ where
                 crate::agy_modes::EXPLANATION
             },
             HealthRepairKind::HumanDecision,
-            crate::agy_modes::FIX,
+            if *mode == crate::agy_modes::Mode::Unknown {
+                "Mentions work if Antigravity hooks run in this pane."
+            } else {
+                crate::agy_modes::FIX
+            },
         );
         warning.diagnostic = serde_json::json!({"pane_id":pane_id,"runtime":crate::AgentRuntime::Antigravity,"workspace_id":space_id,"mode":if *mode == crate::agy_modes::Mode::Unknown { "unknown" } else { "outside_pane" }});
         issues.push(warning);
     }
     let served_pane = |pane_id: Option<&str>| {
-        pane_id.is_some_and(|id| agy_modes.iter().any(|(pane_id, _)| *pane_id == id))
-            || served
-                .as_ref()
-                .zip(pane_id)
-                .is_some_and(|(served, pane_id)| served.serves(pane_id))
+        pane_id.is_some_and(|id| {
+            agy_modes.iter().any(|(pane_id, mode)| {
+                *pane_id == id && *mode == crate::agy_modes::Mode::OutsidePane
+            })
+        }) || served
+            .as_ref()
+            .zip(pane_id)
+            .is_some_and(|(served, pane_id)| served.serves(pane_id))
     };
 
     let supported_agents = setup
@@ -1121,7 +1132,7 @@ where
                 .find(|pane| pane.pane_id == pane_id)
         })
         .is_some_and(|pane| {
-            crate::agy_modes::pane_mode(runtime.mux, &pane) != crate::agy_modes::Mode::Local
+            crate::agy_modes::pane_mode(runtime.mux, &pane) == crate::agy_modes::Mode::OutsidePane
         })
     {
         return Err(format!(
