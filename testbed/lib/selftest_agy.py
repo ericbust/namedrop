@@ -1,0 +1,279 @@
+"""Offline agy coverage. All credentials and executables are fake."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import agy
+import livetest as live
+import rex_live
+import testbed
+
+
+def bundle(source):
+    for name in agy.FILES:
+        agy.atomic_private(source / name, ("fake-" + name).encode())
+
+
+def refused(action, text):
+    try:
+        action()
+    except RuntimeError as error:
+        assert text in str(error), error
+    else:
+        raise AssertionError("expected refusal: " + text)
+
+
+def check_auth(scratch):
+    root = scratch.resolve() / "agy-auth"
+    source, home, workspace = root / "auth", root / "profile/home", root / "profile/repo"
+    bundle(source)
+    settings = home / ".gemini/antigravity-cli/settings.json"
+    agy.atomic_private(settings, b'{"permissions":{"allow":["command(keep)"]},"model":"keep"}')
+    agy.seed(home, workspace, source)
+    config = json.loads(settings.read_text())
+    assert config["trustedWorkspaces"] == [str(workspace.resolve())]
+    assert config["permissions"]["allow"] == ["command(keep)"] and config["model"] == "keep"
+    assert (home / ".gemini/config").is_dir()
+    for name, relative in agy.FILES.items():
+        target = home / relative
+        assert target.read_bytes() == (source / name).read_bytes()
+        assert not target.is_symlink() and target.stat().st_ino != (source / name).stat().st_ino
+        assert target.stat().st_mode & 0o777 == 0o600
+    token = home / agy.FILES[agy.TOKEN]
+    token.write_bytes(b"fake-refreshed")
+    agy.seed(home, workspace, source)
+    assert token.read_bytes() == b"fake-refreshed", "resuming must keep the refreshed token"
+    assert (source / agy.TOKEN).read_bytes() != b"fake-refreshed"
+    (source / agy.TOKEN).chmod(0o644)
+    inode = (source / agy.TOKEN).stat().st_ino
+    agy.copy_back(home, source)
+    assert (source / agy.TOKEN).read_bytes() == b"fake-refreshed"
+    assert (source / agy.TOKEN).stat().st_mode & 0o777 == 0o600
+    assert (source / agy.TOKEN).stat().st_ino != inode
+    assert sorted(p.name for p in source.iterdir()) == sorted(agy.FILES)
+    empty = root / "missing"
+    refused(lambda: agy.seed(empty, workspace, root / "absent"), "agy-login")
+    assert not empty.exists(), "validate all source files before writing the profile"
+    linked = root / "linked"
+    linked.symlink_to(source, target_is_directory=True)
+    refused(lambda: agy.seed(home, workspace, linked), "symlinks")
+    token.unlink()
+    token.symlink_to(source / agy.TOKEN)
+    refused(lambda: agy.seed(home, workspace, source), "symlinks")
+    refused(lambda: agy.copy_back(home, source), "symlinks")
+    refused(lambda: agy.private_path(Path.home() / ".gemini/antigravity-cli/settings.json"), "real configuration")
+    refused(lambda: agy.private_path(Path.home() / "Code/../.gemini/antigravity-cli/settings.json"), "real configuration")
+    with patch.dict(os.environ, {"TESTBED_AGY_AUTH_DIR": str(source)}):
+        assert agy.auth_dir(root) == source
+    return "agy auth: copies the full bundle, preserves settings and refreshed tokens, atomically returns a 0600 token, refuses missing files and links"
+
+
+def check_login(scratch):
+    root = scratch.resolve() / "agy-login"
+    seen = []
+
+    def login(command, cwd, check):
+        env = dict(item.split("=", 1) for item in command[2:-1])
+        assert command[:2] == ["env", "-i"] and command[-1] == "/fake/agy"
+        assert all(env[key] == value for key, value in agy.SSH.items())
+        home = Path(env["HOME"])
+        assert root in home.parents and home != Path.home()
+        assert not (home / "Library/Keychains").exists()
+        assert str(Path(cwd).resolve()) in json.loads(
+            (home / ".gemini/antigravity-cli/settings.json").read_text())["trustedWorkspaces"]
+        for name, relative in agy.FILES.items():
+            agy.atomic_private(home / relative, ("fake-login-" + name).encode())
+        seen.append(home)
+        return SimpleNamespace(returncode=0)
+
+    with patch.dict(os.environ, {"TESTBED_HOME": str(root), "TESTBED_AGY_AUTH_DIR": str(root / "auth")}), \
+            patch.object(testbed, "real_tool", return_value="/fake/agy"), \
+            patch.object(subprocess, "run", login), contextlib.redirect_stdout(io.StringIO()) as output:
+        testbed.cmd_agy_login(SimpleNamespace())
+    assert seen and not seen[0].exists(), "temporary login HOME removed"
+    for name in agy.FILES:
+        path = root / "auth" / name
+        assert path.read_bytes() == ("fake-login-" + name).encode()
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert "fake-login-" not in output.getvalue()
+    return "agy-login: env -i, isolated HOME, SSH file storage, all three files saved privately, no secret output"
+
+
+def check_profile(scratch):
+    root = scratch.resolve() / "agy-profile"
+    source = root / "auth"
+    bundle(source)
+    fake = root / "fake-agy"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME" "$SSH_CONNECTION" "$SSH_CLIENT" "$SSH_TTY" "$@"\n')
+    fake.chmod(0o700)
+    tools = {name: str(fake) for name in ("agy", "claude", "codex", "herdr", "git", "cargo")}
+    with patch.dict(os.environ, {"TESTBED_HOME": str(root), "TESTBED_AGY_AUTH_DIR": str(source)}), \
+            patch.object(testbed, "host_tools", side_effect=lambda *args: dict(tools)), \
+            patch.object(testbed.Profile, "auth_links"):
+        rejected = testbed.Profile("test-agy-default-login")
+        rejected.create()
+        with patch.object(testbed, "claude_auth", return_value="default"):
+            refused(lambda: rejected.prepare(("claude", "agy")), "keychain")
+        profile = testbed.Profile("test-agy")
+        profile.create()
+        profile.prepare(("agy",))
+        profile.state.update(workspace="w", panes={"agy": "p"})
+        commands = []
+        with patch.object(profile, "herdr", return_value={"panes": [{"pane_id": "p"}]}), \
+                patch.object(profile, "type_line", lambda pane, command: commands.append(command)):
+            profile.launch("agy", "agy --model 'fake model'")
+            refused(lambda: profile.launch("agy", "env agy"), "must start with agy")
+        argv = shlex.split(commands[0])
+        assert argv == [str(profile.dir / "bin/agy"), "--model", "fake model"]
+        result = subprocess.run(argv, env={"PATH": "/usr/bin:/bin", "HOME": "/wrong"},
+                                capture_output=True, text=True, check=True)
+        assert result.stdout.splitlines() == [str(profile.dir / "home"), agy.SSH["SSH_CONNECTION"],
+            agy.SSH["SSH_CLIENT"], agy.SSH["SSH_TTY"], "--model", "fake model"]
+        assert all(profile.env[key] == value for key, value in agy.SSH.items())
+        installs = []
+        with patch.object(profile, "run", lambda command, **kw: installs.append(command)):
+            profile.install_integrations(("agy",))
+        assert installs == [["herdr", "integration", "install", "antigravity-cli"]]
+        profile.sync_agy_auth()
+        with patch.dict(os.environ, {"TESTBED_AGY_CMD": "agy --model fake"}):
+            assert rex_live.agent_command(profile, "agy") == (str(profile.dir / "bin/agy"), "--model", "fake")
+        with patch.object(profile, "running", return_value=True):
+            refused(lambda: profile.prepare(("codex",)), "stop the profile before removing agy")
+        with patch.object(profile, "running", return_value=False):
+            profile.prepare(("codex",))
+        assert "agy_auth_dir" not in profile.state and not (profile.dir / "bin/agy").exists()
+    assert testbed.chosen_agents(None, None) == ("claude", "codex")
+    assert testbed.chosen_agents("claude,codex,agy", None) == ("claude", "codex", "agy")
+    return "agy profile: opt-in only, full-path wrapper pins HOME and SSH, Herdr installs antigravity-cli, Rex uses the wrapper"
+
+
+def check_screens():
+    ready = "─" * 40 + "\n>\n" + "─" * 40 + "\n? for shortcuts   auto · Gemini\n"
+    cases = [(ready, "ready"), ("? for shortcuts", None), ("Working…\n>", None),
+             (ready + "You are currently not signed in", "login"),
+             (ready + "Select login method", "login"),
+             (ready + "Auto is now the default agent mode … esc to dismiss", "auto-notice"),
+             (" ┃ Auto is now the\n ┃ default agent mode\n ┃ esc to dismiss\n" + ready, "auto-notice"),
+             (ready + "Do you trust the contents of this project?", "folder-trust"),
+             (ready + "Yes, I trust this folder", "folder-trust"),
+             (ready + "Run this command?", "permission"),
+             (ready + "Allow access to this URL?", "permission"),
+             (ready + "Allow calling this tool?", "permission"),
+             ("[testbed test-agy] /repo $", "exited")]
+    for text, wanted in cases:
+        row = live.classify(text, live.screens_for("agy"))
+        assert (row.name if row else None) == wanted, (text, row)
+    return "agy screens: composer needs rules, prompt and footer; login, trust and permission beat ready; only the auto notice gets Esc"
+
+
+def check_transcript():
+    policy, roster = live.MARKERS["policy"], live.MARKERS["roster"] + "\n- @agy (you)"
+    entries = [
+        {"type": "USER_INPUT", "content": "<USER_REQUEST>reply ready</USER_REQUEST>"},
+        {"type": "SYSTEM_MESSAGE", "source": "SYSTEM_SDK", "content": policy},
+        {"type": "SYSTEM_MESSAGE", "source": "SYSTEM_SDK", "content": roster},
+        {"type": "GENERIC", "content": policy},
+        {"type": "PLANNER_RESPONSE", "step_index": 3, "model": "fake-model", "content": "tool request",
+         "tool_calls": [{"arguments": {"CommandLine": "namedrop address list", "BypassSandbox": True}}]},
+        {"type": "PLANNER_RESPONSE", "step_index": 4, "content": "ready", "tool_calls": []},
+        {"type": "PLANNER_RESPONSE", "step_index": 5, "content": "last ready"},
+    ]
+    parse = lambda rows: agy.parse([json.dumps(row) for row in rows], "fake-session", Path("/fake"))
+    tx = parse(entries)
+    assert live.last_answer(tx) == "last ready"
+    assert tx.turns[0].prompt == "reply ready" and tx.turns[0].answers == ("ready", "last ready")
+    assert tx.models == {"fake-model"} and tx.turns[0].calls == 3
+    assert tx.turns[0].commands == ("namedrop address list",)
+    assert all(check.ok for check in live.judge_hooks("agy", tx))
+    assert not all(check.ok for check in live.judge_hooks("agy", parse(entries + [entries[1]])))
+    no_sdk = [dict(row, source="USER_EXPLICIT") if row["type"] == "SYSTEM_MESSAGE" else row
+              for row in entries]
+    assert not all(check.ok for check in live.judge_hooks("agy", parse(no_sdk)))
+    fixture = testbed.KIT.parent / "experimental/agy/fixtures/transcript.jsonl"
+    recorded = agy.parse(fixture.read_text().splitlines(), "fixture", fixture)
+    assert recorded.turns[0].answers == ("MAPLE-42 AZURE-17",)
+    refused(lambda: agy.transcript_path(Path("/fake"), "../escape"), "conversation id")
+    return "agy transcripts: recorded JSONL, only SYSTEM_SDK hook proof, once-only policy, final tool-free replies and command evidence"
+
+
+def check_gates(scratch):
+    mode = live.MODES["no-daemon"]
+    original, enabled = live.plan(mode), live.plan(mode, with_agy=True)
+    assert not any(step.key.startswith("agy") for step in original)
+    assert {"agy-ready", "agy-hooks", "agy-to-claude", "claude-to-agy"} <= {s.key for s in enabled}
+    assert [s.key for s in enabled].index("agy-ready") < [s.key for s in enabled].index("names")
+    runner = SimpleNamespace(profile=SimpleNamespace(state={}))
+    class PromptReached(Exception):
+        pass
+    def prompt(*args):
+        raise PromptReached()
+    runner.prompt = prompt
+    for mention in live.AGY_MENTIONS:
+        try:
+            live.step_mention(mention)(runner)
+            raise AssertionError("agy round trip did not reach prompt")
+        except PromptReached:
+            pass
+    events = []
+    profile = SimpleNamespace(state={}, launch=lambda *args: events.append("launch"), save=lambda: None)
+    def name(*args):
+        assert events[-1] == "first prompt"
+        events.append("name")
+        return SimpleNamespace(returncode=0, stdout="named @agy")
+    profile.namedrop = name
+    ready = SimpleNamespace(profile=profile, mode=mode,
+        settle_screens=lambda alias: live.FirstRun(alias, (), "ready", False),
+        warm_up=lambda alias: events.append("first prompt") or "session",
+        wait_agent=lambda *args: True,
+        pane=lambda alias: "pane", save=lambda *args: None,
+        prompt=lambda *args: events.append("second prompt"),
+        transcript=lambda alias: live.Transcript("agy", "session", Path("/fake"), (),
+            (live.Turn("warm-up", (), ("@agy",)),), frozenset()))
+    assert all(check.ok for check in live.step_agy_ready(ready))
+    named_wrong = ready.transcript
+    ready.transcript = lambda alias: named_wrong(alias)._replace(turns=(live.Turn("warm-up", (), ("ready",)),))
+    events.clear()
+    assert not all(check.ok for check in live.step_agy_ready(ready))
+    assert events == ["launch", "first prompt", "name", "second prompt"]
+    return "agy gates: default plan unchanged, both round trips reach the driver"
+
+
+def check_cleanup(scratch):
+    root = scratch.resolve() / "agy-cleanup"
+    source, home = root / "auth", root / "profile/home"
+    bundle(source)
+    agy.seed(home, root / "repo", source)
+    marker = root / "profile/marker"
+    marker.write_text("fake")
+    profile = SimpleNamespace(marker=marker, state={},
+        sync_agy_auth=lambda: agy.copy_back(home, source))
+    for result in (True, False):
+        (home / agy.FILES[agy.TOKEN]).write_bytes(str(result).encode())
+        assert testbed.run_test(profile, lambda: result) == result
+        assert (source / agy.TOKEN).read_bytes() == str(result).encode()
+    def failed():
+        (home / agy.FILES[agy.TOKEN]).write_bytes(b"exception-refresh")
+        raise RuntimeError("fake run failure")
+    refused(lambda: testbed.run_test(profile, failed), "fake run failure")
+    assert (source / agy.TOKEN).read_bytes() == b"exception-refresh"
+    profile.state["inside_rex"] = True
+    cleaned = []
+    with patch.object(testbed, "discard_failed", lambda p: cleaned.append(p)), \
+            patch.object(profile, "sync_agy_auth", side_effect=RuntimeError("fake copy-back failure")):
+        refused(lambda: testbed.run_test(profile, lambda: False), "copy-back failure")
+    assert cleaned == [profile], "copy-back failure must not skip server cleanup"
+    return "agy cleanup: successful, failed and interrupted runs save refreshed tokens; a save failure cannot bypass inside-Rex cleanup"
+
+
+def checks(scratch):
+    return [("agy auth", lambda: check_auth(scratch)), ("agy login", lambda: check_login(scratch)),
+            ("agy profile", lambda: check_profile(scratch)), ("agy screens", check_screens),
+            ("agy transcripts", check_transcript), ("agy gates", lambda: check_gates(scratch)),
+            ("agy cleanup", lambda: check_cleanup(scratch))]

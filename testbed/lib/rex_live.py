@@ -19,9 +19,10 @@ import livetest
 import rex_lane
 import source as sources
 import testbed
+import agy
 
 SESSION = "testbed-rex"
-AGENTS = {"claude": ("claude",), "codex": ("codex", "--no-daemon")}
+AGENTS = {"claude": ("claude",), "codex": ("codex", "--no-daemon"), "agy": ("agy",)}
 KEYS = {"enter": "enter", "down": "down", "esc": "escape", "c-c": "ctrl+c", "ctrl+u": "ctrl+u"}
 FIRST_RUN_SECONDS = 180
 # The startup files a login zsh, bash or sh reads from HOME after /etc's path_helper has put the
@@ -271,8 +272,12 @@ def agent_command(profile, agent):
     """The agent's command, with the profile's claude named in full, because a block's shell can
     put another claude ahead of the profile's bin."""
     command = AGENTS[agent]
-    if agent == "claude":
-        return (str(profile.dir / "bin/claude"),) + command[1:]
+    if agent == "agy":
+        command = tuple(shlex.split(os.environ.get("TESTBED_AGY_CMD") or "agy"))
+        if not command or command[0] != "agy":
+            testbed.fail("TESTBED_AGY_CMD must start with agy, the profile's isolated launcher")
+    if agent in ("claude", "agy"):
+        return (str(profile.dir / "bin" / agent),) + command[1:]
     return command
 
 
@@ -298,6 +303,21 @@ def start_agent(lane, session, blocks, agent):
 def hook_ran(profile, agent, before):
     """How this agent's Namedrop SessionStart hook is known to have run, from a script baked to
     the profile's state directory, or None while it has not."""
+    if agent == "agy":
+        paths = (profile.dir / "home/.gemini/antigravity-cli/brain").glob(
+            "*/.system_generated/logs/transcript_full.jsonl")
+        for path in paths:
+            if before.get("agy_transcripts", {}).get(str(path)) == path.stat().st_mtime_ns:
+                continue
+            tx = agy.parse(path.read_text().splitlines(), path.parents[2].name, path)
+            contexts = list(tx.session_contexts) + [text for turn in tx.turns for text in turn.contexts]
+            if sum("policy" in livetest.markers(text) for text in contexts) == 1:
+                script = profile.dir / "home/.gemini/config/skills/namedrop/scripts/session-start"
+                baked = "--state-directory '{}'".format(state_directory(profile))
+                if baked not in script.read_text():
+                    testbed.fail("agy hook is not baked to the scratch state directory")
+                return "SYSTEM_MESSAGE/SYSTEM_SDK policy in " + str(path)
+        return None
     if agent == "codex":
         roots = [root for name, root in hook_runs(profile).items()
                  if before.get(name) != root and "/codex/plugins/" in root]
@@ -344,7 +364,7 @@ def first_run(lane, session, blocks, agent, before):
                 block = start_agent(lane, session, blocks, agent)
                 answered.append("restarted in " + block)
             continue
-        if row and row.outcome == livetest.READY and agent == "codex" and "warm-up" not in answered:
+        if row and row.outcome == livetest.READY and agent in ("codex", "agy") and "warm-up" not in answered:
             lane.rex("send", "-s", session, "-b", block, livetest.WARM_UP_PROMPT)
             lane.rex("send-key", "-s", session, "-b", block, "enter")
             answered.append("warm-up")
@@ -372,6 +392,10 @@ def up(profile, request, agents):
             if agent in blocks:
                 lane.rex("block", "close", "-s", session, blocks.pop(agent), check=False)
             before = hook_runs(profile)
+            if agent == "agy":
+                before["agy_transcripts"] = {str(path): path.stat().st_mtime_ns for path in
+                    (profile.dir / "home/.gemini/antigravity-cli/brain").glob(
+                        "*/.system_generated/logs/transcript_full.jsonl")}
             start_agent(lane, session, blocks, agent)
             answered, evidence = first_run(lane, session, blocks, agent, before)
             testbed.say("{} runs in Rex block {}; answered {}; {}".format(
@@ -394,6 +418,8 @@ def down(profile):
     finally:
         profile.run(["codex", "app-server", "daemon", "stop"], check=False)
         profile.kill_leftovers()
+        if profile.state.get("agy_auth_dir"):
+            profile.sync_agy_auth()
     profile.state.pop("rex_live_session", None)
     profile.state.pop("rex_live_blocks", None)
     profile.save()
