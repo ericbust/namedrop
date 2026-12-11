@@ -21,6 +21,7 @@ use std::{
 const ASK: &str = r#"{"decision":"ask"}"#;
 const EXECUTION_LIMIT: Duration = Duration::from_secs(20);
 const DUPLICATE_MARGIN: Duration = Duration::from_secs(2);
+const PENDING_EXPIRY: i64 = 45;
 const RETENTION: i64 = 24 * 60 * 60;
 const MAX_RECEIPTS: i64 = 1024;
 const STREAM_ENCODED_BYTES: usize = 60 * 1024;
@@ -130,6 +131,10 @@ fn execute_once(
     let unknown = unconfirmed(identity);
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE calls SET complete=1, created=?1 WHERE complete=0 AND created < ?2",
+        params![now, now - PENDING_EXPIRY],
+    )?;
     tx.execute(
         "DELETE FROM calls WHERE complete=1 AND created < ?1",
         [now - RETENTION],
@@ -623,6 +628,76 @@ mod tests {
     }
 
     #[test]
+    fn expired_pending_receipts_keep_uncertainty_until_completed_retention_ends() {
+        const {
+            assert!(PENDING_EXPIRY > 30);
+            assert!(
+                PENDING_EXPIRY
+                    > (EXECUTION_LIMIT.as_secs() * 2 + DUPLICATE_MARGIN.as_secs()) as i64
+            );
+        }
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let payload = input(&executable, &state, "c", "t", "send");
+        run(&payload, &executable, &state);
+        let db = Connection::open(Path::new(&state).join("antigravity-tool-calls/receipts.sqlite"))
+            .unwrap();
+        let identity = super::super::object::<Identity>(&payload).unwrap();
+        let pending = unconfirmed(&identity);
+        let now = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64
+        };
+        db.execute(
+            "UPDATE calls SET complete=0, created=?1, answer=?2",
+            params![now() - 43, pending],
+        )
+        .unwrap();
+        assert_eq!(
+            run_with_limit(&payload, &executable, &state, Duration::ZERO),
+            pending
+        );
+        assert!(
+            !db.query_row("SELECT complete FROM calls", [], |row| row
+                .get::<_, bool>(0))
+                .unwrap()
+        );
+        db.execute("UPDATE calls SET created=?1", [now() - PENDING_EXPIRY - 1])
+            .unwrap();
+        let before = now();
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(replay(&pending, "/bin/sh").status.code(), Some(125));
+        let (complete, created): (bool, i64) = db
+            .query_row("SELECT complete, created FROM calls", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert!(complete);
+        assert!(created >= before);
+        assert_eq!(run(&payload, &executable, &state), pending);
+        assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
+        db.execute("UPDATE calls SET created=?1", [now() - RETENTION - 1])
+            .unwrap();
+        run(
+            &input(&executable, &state, "c", "next", "send"),
+            &executable,
+            &state,
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM calls WHERE key=?1",
+                [digest((&identity.conversation_id, &identity.tool_call.id))],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn capacity_evicts_oldest_completed_receipts_and_retains_pending_calls() {
         let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
         let payload = input(&executable, &state, "c", "t", "send");
@@ -661,8 +736,14 @@ mod tests {
         let identity = super::super::object::<Identity>(&payload).unwrap();
         let pending = unconfirmed(&identity);
         db.execute(
-            "UPDATE calls SET created=0, complete=0, answer=?1",
-            [&pending],
+            "UPDATE calls SET created=?1, complete=0, answer=?2",
+            params![
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64,
+                pending
+            ],
         )
         .unwrap();
         let result = run_with_limit(&payload, &executable, &state, Duration::ZERO);
@@ -684,7 +765,11 @@ mod tests {
                 .unwrap(),
             MAX_RECEIPTS + 1
         );
-        db.execute("UPDATE calls SET complete=1", []).unwrap();
+        db.execute(
+            "UPDATE calls SET complete=1, created=0 WHERE complete=0",
+            [],
+        )
+        .unwrap();
         let final_call = input(&executable, &state, "c", "final", "send");
         assert!(
             replay(&run(&final_call, &executable, &state), "/bin/sh")
