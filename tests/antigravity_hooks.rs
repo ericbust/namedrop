@@ -194,7 +194,7 @@ fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_pre
     };
     let root = binary::scratch_home().join("gate-wrapper");
     let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(root.join(".gemini/antigravity-cli")).unwrap();
     let shim = root.join("fake namedrop");
     let package = namedrop::install_integration_package(
         &root,
