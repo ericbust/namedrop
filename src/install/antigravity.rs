@@ -375,9 +375,15 @@ output=$(
   exit "$child_status"
 ) || output=''
 case "$output" in
-  '{{"decision":"allow"}}'|'{{"decision":"ask"}}'|'{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'"}}}}') printf '%s' "$output" ;;
-  *) printf '%s' '{{"decision":"ask"}}' ;;
+  '{{"decision":"allow"}}'|'{{"decision":"ask"}}') ;;
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*)
+    case "${{output##*'; exit '}}" in
+      [0-9]'"}}}}'|[0-9][0-9]'"}}}}'|[0-9][0-9][0-9]'"}}}}') ;;
+      *) output='{{"decision":"ask"}}' ;;
+    esac ;;
+  *) output='{{"decision":"ask"}}' ;;
 esac
+printf '%s' "$output"
 exit 0
 "#
         ));
