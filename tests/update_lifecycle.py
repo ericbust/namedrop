@@ -193,7 +193,7 @@ def case(mode, answer=b'yes\n', ref='main', subdir=None, interactive=True, choic
             if mode == 'uncertain':
                 db.execute("INSERT INTO mailbox_deliveries VALUES ('socket','w','d','a',1,'m',?,0)",
                            ('settled' if mode == 'uncertain' else 'held',))
-            if mode == 'schema': db.execute('PRAGMA user_version=99')
+            if mode == 'schema': db.execute(f'PRAGMA user_version={SCHEMA_VERSION + 1}')
             if mode.startswith(('receipt-', 'cleanup-')) or mode in ('held', 'wait-handoff'):
                 # Settled delivery with no disposition; only its original session can supply one.
                 db.execute("INSERT INTO pane_roles VALUES ('socket','w','a','agent','')")

@@ -18,6 +18,7 @@ import unittest
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
+CURRENT_SCHEMA = json.loads((REPO / 'runtime.json').read_text())['state_schema']
 BINARY = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else REPO / 'target/debug/namedrop'
 sys.path.insert(0, str(REPO / 'tests'))
 from runtime_activation import environment, schema, rex_agent, rex_server
@@ -29,7 +30,7 @@ from runtime_install import Install
 from support.scripted_rex import InstallServer
 
 
-def fixture(root, number=1, state_schema=8, failure=False, live=True):
+def fixture(root, number=1, state_schema=CURRENT_SCHEMA, failure=False, live=True):
     """A release whose `namedrop` is a script. Each FIXTURE_* variable makes
     one of its steps act as a failure or a concurrent writer would."""
     (root / 'bin').mkdir(parents=True, exist_ok=True)
@@ -37,7 +38,7 @@ def fixture(root, number=1, state_schema=8, failure=False, live=True):
         shutil.copytree(REPO / 'scripts', root / 'scripts')
     (root / 'herdr-plugin.toml').write_text(f'version = "1.7.{number}"\n')
     contract = dict(json.loads((REPO / 'runtime.json').read_text()), state_schema=state_schema,
-                    live_migrate_from=([8] if live else []) if state_schema == 9 else [3, 4, 5, 6, 7])
+                    live_migrate_from=list(range(3, state_schema)) if live else [])
     (root / 'runtime.json').write_text(json.dumps(contract))
     executable = root / 'bin/namedrop'
     executable.write_text(f'''#!{sys.executable}
@@ -264,7 +265,7 @@ class StandaloneChecks(unittest.TestCase):
         endpoint = self.env['SURVEY_ENDPOINT']
         self.env['SURVEY_PANES'] = json.dumps([dict(endpoint=endpoint, space='s', block='busy',
                                                   agent='codex', session=None, status='working')])
-        fixture(self.root, number=2, state_schema=9)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1)
         result = invoke(self.root, self.env)
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn('Some Rex sessions still use pre-launcher tools', result.stderr)
@@ -468,13 +469,13 @@ class StandaloneChecks(unittest.TestCase):
     def test_failed_install_after_migration_keeps_new_schema_and_source(self):
         selected = self.publish()
         before = os.readlink(selected / 'current')
-        fixture(self.root, number=2, state_schema=9, failure=True)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1, failure=True)
         result = invoke(self.root, self.env)
         self.assertEqual(result.returncode, 7, (result.stdout, result.stderr))
         self.assertIn('new runtime remains selected', result.stderr)
         self.assertNotEqual(os.readlink(selected / 'current'), before)
         with contextlib.closing(sqlite3.connect(selected.parent / 'namedrop.sqlite3')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], CURRENT_SCHEMA + 1)
         self.assertEqual(json.loads((selected / 'source.json').read_text())['version'], '1.7.2')
 
     def test_initial_store_migration_recovers_after_interruption(self):
@@ -500,7 +501,7 @@ class StandaloneChecks(unittest.TestCase):
         self.publish()
         self.assertFalse((selected / 'migration.json').exists())
         with contextlib.closing(sqlite3.connect(store)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], CURRENT_SCHEMA)
 
     def test_real_incoming_survey_bypasses_current_and_gate_without_writing(self):
         selected = self.base / 'state/runtime'
@@ -538,7 +539,7 @@ class StandaloneChecks(unittest.TestCase):
         self.env['SURVEY_ENDPOINT'] = 'rex:' + str(server.socket)
         selected = self.publish()
         with contextlib.closing(sqlite3.connect(selected.parent / 'namedrop.sqlite3')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], CURRENT_SCHEMA)
         self.assertFalse((selected / 'migration.json').exists())
         cached = self.base / 'cached-session-start.sh'
         package = self.base / 'home/.agents/skills/namedrop'
@@ -633,7 +634,7 @@ class StandaloneChecks(unittest.TestCase):
         store = (selected.parent / 'namedrop.sqlite3').read_bytes()
         with (selected / 'commands.lock').open('w+') as tour:
             fcntl.flock(tour, fcntl.LOCK_SH)
-            fixture(self.root, number=2, state_schema=9)
+            fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1)
             with mock.patch.dict(os.environ, self.env, clear=True):
                 started = time.monotonic()
                 with self.assertRaisesRegex(RuntimeError, '[Cc]lose .*Namedrop screen.*tour'):
@@ -655,13 +656,13 @@ class StandaloneChecks(unittest.TestCase):
         # migration that follows it, and the launcher's `install`.
         surveyed = ['--runtime-info retired', 'sessions live']
         installed = ['--runtime-info retired', 'install live']
-        cases = [('refused preflight', dict(state_schema=9), dict(SURVEY_PANES=busy), 'Some Rex sessions still use', surveyed),
-                 ('failed survey', dict(state_schema=9), dict(FIXTURE_FAIL='survey'), 'Could not survey Rex agents', surveyed),
+        cases = [('refused preflight', dict(state_schema=CURRENT_SCHEMA + 1), dict(SURVEY_PANES=busy), 'Some Rex sessions still use', surveyed),
+                 ('failed survey', dict(state_schema=CURRENT_SCHEMA + 1), dict(FIXTURE_FAIL='survey'), 'Could not survey Rex agents', surveyed),
                  ('failed launcher', dict(failure=True), {}, 'Installation did not complete. Namedrop stays removed from Rex.',
                   installed),
                  ('failed verification', {}, dict(FIXTURE_FAIL='record'), 'Installation did not verify the Rex registration',
                   installed),
-                 ('failed launcher after the migration', dict(state_schema=9, failure=True), {},
+                 ('failed launcher after the migration', dict(state_schema=CURRENT_SCHEMA + 1, failure=True), {},
                   'The new runtime remains selected', [*surveyed, '--migrate-runtime-state live', 'install live'])]
         for number, (name, release, knobs, words, steps) in enumerate(cases, start=2):
             with self.subTest(name):
@@ -674,7 +675,7 @@ class StandaloneChecks(unittest.TestCase):
                 self.assertRetired(selected, result)
                 self.assertEqual(log.read_text().splitlines(), steps)
         with contextlib.closing(sqlite3.connect(selected.parent / 'namedrop.sqlite3')) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], CURRENT_SCHEMA + 1)
 
     def test_marker_written_during_the_reinstall_wins(self):
         selected = self.publish()
@@ -711,7 +712,7 @@ class StandaloneChecks(unittest.TestCase):
         aside = selected / 'retired.aside.json'
         endpoint = self.env['SURVEY_ENDPOINT']
         busy = json.dumps([dict(endpoint=endpoint, space='s', block='busy', agent='codex', session=None, status='working')])
-        fixture(self.root, number=2, state_schema=9)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1)
         # As a reinstall killed while it held the marker aside leaves it.
         aside.write_text(REMOVED)
         result = invoke(self.root, dict(self.env, SURVEY_PANES=busy))
@@ -763,7 +764,7 @@ class StandaloneChecks(unittest.TestCase):
         self.assertEqual((selected / 'retired.aside.json').read_text(), REMOVED)
         endpoint = self.env['SURVEY_ENDPOINT']
         busy = json.dumps([dict(endpoint=endpoint, space='s', block='busy', agent='codex', session=None, status='working')])
-        fixture(self.root, number=3, state_schema=9)
+        fixture(self.root, number=3, state_schema=CURRENT_SCHEMA + 1)
         result = invoke(self.root, dict(self.env, SURVEY_PANES=busy))
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertRetired(selected, result)
@@ -809,7 +810,7 @@ class StandaloneChecks(unittest.TestCase):
         self.assertEqual(json.loads((selected / 'legacy-sessions.json').read_text())['sessions'],
                          [[endpoint, 'bound-session']])
         # A later live update still waits for them, as for any agent from before the install.
-        fixture(self.root, number=2, state_schema=9)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1)
         result = invoke(self.root, self.env)
         self.assertEqual(result.returncode, 2, result.stderr)
         for line in ('An agent (claude-code, idle) in block claude', 'An agent (codex, working) in block codex'):
@@ -818,7 +819,7 @@ class StandaloneChecks(unittest.TestCase):
     def test_first_publish_over_a_store_it_cannot_migrate_is_withdrawn(self):
         store = self.base / 'state/namedrop.sqlite3'
         with contextlib.closing(sqlite3.connect(store)) as db:
-            db.execute('PRAGMA user_version=9')
+            db.execute(f'PRAGMA user_version={CURRENT_SCHEMA + 1}')
             db.commit()
         selected = self.base / 'state/runtime'
         digest = hashlib.sha256((self.root / 'bin/namedrop').read_bytes()).hexdigest()
@@ -830,16 +831,16 @@ class StandaloneChecks(unittest.TestCase):
                     (selected / 'migration.json').write_text(json.dumps(dict(previous=None, target='releases/' + digest)))
                 result = invoke(self.root, self.env)
                 self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn('database schema 9 is not supported; expected 8', result.stderr)
+                self.assertIn(f'database schema {CURRENT_SCHEMA + 1} is not supported; expected {CURRENT_SCHEMA}', result.stderr)
                 self.assertFalse((selected / 'current').is_symlink())
                 self.assertFalse((selected / 'migration.json').exists())
                 self.assertEqual((selected / 'owner').read_text(), 'standalone\n')
-        fixture(self.root, number=2, state_schema=9)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1)
         self.publish()
         digest = hashlib.sha256((self.root / 'bin/namedrop').read_bytes()).hexdigest()
         self.assertEqual(os.readlink(selected / 'current'), 'releases/' + digest)
         with contextlib.closing(sqlite3.connect(store)) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], CURRENT_SCHEMA + 1)
 
     def test_session_refresh_reinstall_waits_for_every_open_session(self):
         selected = self.publish()
@@ -847,13 +848,13 @@ class StandaloneChecks(unittest.TestCase):
         # A session from after the install: no update that runs live waits for it.
         rex_agent(selected.parent / 'namedrop.sqlite3', endpoint, 'later', alias='worker', runtime='codex', status='idle')
         before = snapshot(selected.parent)
-        fixture(self.root, number=2, state_schema=9, live=False)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1, live=False)
         result = invoke(self.root, self.env)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('This update needs a session refresh. Finish the work in each Rex session below', result.stderr)
         self.assertIn(f'- @worker (codex, idle) in block later on {endpoint}', result.stderr)
         self.assertEqual(apart(snapshot(selected.parent), unpacked(selected.parent, self.root)), before)
-        fixture(self.root, number=3, state_schema=9)
+        fixture(self.root, number=3, state_schema=CURRENT_SCHEMA + 1)
         self.publish()
 
     def test_default_socket_is_surveyed_without_rex_server(self):
@@ -885,7 +886,7 @@ class StandaloneChecks(unittest.TestCase):
         # Removal leaves the store's bindings, so a reinstall brings the sessions back.
         rex_agent(selected.parent / 'namedrop.sqlite3', endpoint, 'gone', alias='gone', runtime='claude-code', status='idle')
         marker = self.remove(selected)
-        fixture(self.root, number=2, state_schema=10, live=False)
+        fixture(self.root, number=2, state_schema=CURRENT_SCHEMA + 1, live=False)
         result = invoke(self.root, self.env)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(f'- @gone (claude, idle) in block gone on {endpoint}', result.stderr)

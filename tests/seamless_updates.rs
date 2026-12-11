@@ -63,6 +63,7 @@ fn live_schema_migration_preserves_commands_and_recovers_interruption() {
     };
     for marker in [
         "LIVE_SCHEMA_GATED_OK",
+        "LIVE_SCHEMA_GATED_SCHEMA8_OK",
         history,
         "LIVE_SCHEMA_PROCESS_AND_RECOVERY_OK",
     ] {

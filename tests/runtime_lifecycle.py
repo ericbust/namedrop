@@ -428,7 +428,7 @@ else:
             assert runtime.current(launcher.parent) == active_before
             assert subprocess.check_output(cached_command, text=True).strip() == 'second'
             runtime.preflight = lambda: ({'other_servers': [], 'stopped_rex_servers': [], 'unchecked_rex_servers': [], 'unfinished':0, 'joins':0}, [])
-            future = release('future', failure=True, epoch=2, schema=6)
+            future = release('future', failure=True, epoch=2, schema=declared['state_schema'] + 1)
             assert runtime.activate(future, ['activate']) == 7
             assert runtime.current(launcher.parent) != active_before
             assert subprocess.check_output(cached_command, text=True).strip() == 'future'

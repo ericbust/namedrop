@@ -1053,12 +1053,18 @@ fn unreadable_namedrop_state_is_unavailable_evidence_not_zero_dependencies() {
 
     // State written by a newer Namedrop is reported, never migrated or guessed.
     let database = rusqlite::Connection::open(directory.state.join("namedrop.sqlite3")).unwrap();
-    database.pragma_update(None, "user_version", 10).unwrap();
+    let current_schema: u32 = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let future_schema = current_schema + 1;
+    database
+        .pragma_update(None, "user_version", future_schema)
+        .unwrap();
     drop(database);
     let newer = collect(&lead, "terminal-lead", Some("session-lead"), None, &open).unwrap();
     assert_eq!(newer["handoffs_available"], false);
     assert!(
-        warnings(&newer).contains("schema 10"),
+        warnings(&newer).contains(&format!("schema {future_schema}")),
         "{}",
         warnings(&newer)
     );
@@ -1068,7 +1074,10 @@ fn unreadable_namedrop_state_is_unavailable_evidence_not_zero_dependencies() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10, "active state must not be migrated by a read");
+    assert_eq!(
+        version, future_schema,
+        "active state must not be migrated by a read"
+    );
 }
 
 #[test]

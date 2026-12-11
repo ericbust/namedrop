@@ -2672,7 +2672,13 @@ fn state_newer_than_the_executable_is_refused_instead_of_downgraded() {
     let before = durable_records(&directory);
     let database = directory.state.join("namedrop.sqlite3");
     let connection = rusqlite::Connection::open(&database).unwrap();
-    connection.execute_batch("PRAGMA user_version=10;").unwrap();
+    let current_schema: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let future_schema = current_schema + 1;
+    connection
+        .pragma_update(None, "user_version", future_schema)
+        .unwrap();
     drop(connection);
 
     let writable = StateStore::open(&directory.state)
@@ -2680,9 +2686,9 @@ fn state_newer_than_the_executable_is_refused_instead_of_downgraded() {
         .expect("a newer schema must not open writable");
     assert_eq!(writable.kind(), namedrop::StoreErrorKind::UnsupportedSchema);
     assert!(
-        writable
-            .message()
-            .contains("database schema 10 is not supported; expected 9"),
+        writable.message().contains(&format!(
+            "database schema {future_schema} is not supported; expected {current_schema}"
+        )),
         "{}",
         writable.message()
     );
@@ -2694,9 +2700,9 @@ fn state_newer_than_the_executable_is_refused_instead_of_downgraded() {
         namedrop::StoreErrorKind::UnsupportedSchema
     );
     assert!(
-        read_only
-            .message()
-            .contains("state has schema 10; expected 9"),
+        read_only.message().contains(&format!(
+            "state has schema {future_schema}; expected {current_schema}"
+        )),
         "{}",
         read_only.message()
     );
@@ -2717,10 +2723,9 @@ fn state_newer_than_the_executable_is_refused_instead_of_downgraded() {
         .find(|issue| issue["code"] == "ND-INSPECT-001")
         .unwrap_or_else(|| panic!("doctor did not report the schema it cannot read: {report}"));
     assert!(
-        issue["explanation"]
-            .as_str()
-            .unwrap()
-            .contains("state has schema 10; expected 9"),
+        issue["explanation"].as_str().unwrap().contains(&format!(
+            "state has schema {future_schema}; expected {current_schema}"
+        )),
         "{issue}"
     );
 
@@ -2729,7 +2734,10 @@ fn state_newer_than_the_executable_is_refused_instead_of_downgraded() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     drop(connection);
-    assert_eq!(version, 10, "a refused open rewrote the schema version");
+    assert_eq!(
+        version, future_schema,
+        "a refused open rewrote the schema version"
+    );
     assert_eq!(
         durable_records(&directory),
         before,
