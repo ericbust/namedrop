@@ -447,11 +447,12 @@ where
             )?;
             let served =
                 crate::codex_app_server::served_codex_panes(runtime, std::slice::from_ref(pane));
+            let agy_mode = crate::agy_modes::pane_mode(runtime.mux, pane);
             publish_pane_address_metadata(
                 runtime,
                 pane_id,
                 &alias,
-                PaneLabel::for_pane(pane, served.as_ref()),
+                PaneLabel::for_pane(pane, served.as_ref(), agy_mode),
             )?;
             let addresses = store
                 .transaction(|transaction| transaction.list_pane_addresses(&namespace))
@@ -495,7 +496,7 @@ where
                 "type_override": "name <alias> --type terminal|agent",
                 "pane_id": pane_id,
                 "agent_session_id": agent_session_id,
-                "native_session_setup": agent_runtime.filter(|_| agent_session_id.is_none() && served.is_none()).map(|agent| crate::install::native_session_setup(agent, runtime.mux.endpoint().kind)),
+                "native_session_setup": agent_runtime.filter(|_| agent_session_id.is_none() && served.is_none() && agy_mode != crate::agy_modes::Mode::OutsidePane).map(|agent| crate::install::native_session_setup(agent, runtime.mux.endpoint().kind)),
                 "codex_app_server": served.as_ref().map(|served| served.advice(runtime.mux.endpoint().kind)),
                 "runtime": agent_runtime,
                 "activated": true,
@@ -781,6 +782,7 @@ where
             require_activated(&mut store, &namespace)?;
             match input.workspaces {
                 None => address_rows(
+                    runtime.mux,
                     &discovered,
                     runtime.session_socket_id,
                     &mut store,
@@ -1475,8 +1477,7 @@ pub(crate) enum PaneLabel {
     /// Codex can show its composer before running SessionStart, so the human
     /// must submit a first prompt before the pane can register.
     AwaitingSession,
-    /// Codex's shared app-server serves this pane, so a prompt cannot connect
-    /// it; Doctor explains the fix.
+    /// Hooks run outside this pane; Doctor explains how to reconnect it.
     SharedAppServer,
 }
 
@@ -1486,8 +1487,11 @@ impl PaneLabel {
     pub(crate) fn for_pane(
         pane: &DiscoveredPane,
         served: Option<&crate::codex_app_server::ServedPanes>,
+        agy_mode: crate::agy_modes::Mode,
     ) -> Self {
-        if served.is_some_and(|served| served.serves(&pane.pane_id)) {
+        if served.is_some_and(|served| served.serves(&pane.pane_id))
+            || agy_mode == crate::agy_modes::Mode::OutsidePane
+        {
             Self::SharedAppServer
         } else if pane.agent.is_some() && pane.agent_session_id().is_none() {
             Self::AwaitingSession
@@ -1976,6 +1980,7 @@ fn role_input(input: AddressCreateInput) -> Result<ResolvedRoleInput, String> {
 /// The refresh a coordinator is told to run immediately before every
 /// selection, so it must answer availability itself.
 fn address_rows(
+    mux: &impl MuxRead,
     discovered: &DiscoveredWorktree,
     session_socket_id: &str,
     store: &mut StateStore,
@@ -1992,6 +1997,7 @@ fn address_rows(
         .worktree_state
         .as_ref()
         .is_some_and(|state| state.paused);
+    let agy_modes = crate::agy_modes::modes(mux, &setup.panes);
     let records = setup
         .addresses
         .iter()
@@ -1999,8 +2005,14 @@ fn address_rows(
             let registered = setup.registered_address_ids.contains(&address.id);
             let mut record = serde_json::to_value(address)?;
             record["registered"] = Value::Bool(registered);
-            record["selection"] =
-                crate::persona::selection_note(address, registered, paused).into();
+            record["selection"] = if address.pane_id.as_deref().and_then(|id| agy_modes.get(id))
+                == Some(&crate::agy_modes::Mode::OutsidePane)
+            {
+                crate::agy_modes::ROSTER
+            } else {
+                crate::persona::selection_note(address, registered, paused)
+            }
+            .into();
             // Only a registered address is proven to hold the live pane's
             // own session, so only its transcript is read.
             if registered
@@ -2088,6 +2100,7 @@ where
             "current": current,
             "paused": state.paused,
             "addresses": address_rows(
+                runtime.mux,
                 &discovered,
                 runtime.session_socket_id,
                 store,

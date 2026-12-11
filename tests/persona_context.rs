@@ -15,6 +15,8 @@ mod dispatch;
 #[path = "support/executable.rs"]
 mod executable;
 
+#[path = "support/agy_modes.rs"]
+mod agy_modes;
 #[path = "support/codex_app_server.rs"]
 mod codex_app_server;
 use namedrop::{
@@ -2431,6 +2433,21 @@ fn antigravity_roster_and_selection_offer_incoming_work() {
         "pane-reviewer",
         Some(namedrop::mux::AgentKind::Known(AgentRuntime::Antigravity)),
     );
+    let process = agy_modes::process(
+        &directory.root.join("fake-process"),
+        &[],
+        false,
+        |program| binary::command(program),
+    );
+    herdr.space.set_process(
+        "pane-reviewer",
+        Some(namedrop::mux::PaneProcess {
+            shell_pid: Some(1),
+            foreground_group: Some(process.pid()),
+            foreground_pids: vec![process.pid()],
+            tty: None,
+        }),
+    );
     let ids = SequenceIds(AtomicU64::new(1));
     let lead = runtime(&directory, &herdr, &ids, "pane-lead");
     let reviewer = runtime(&directory, &herdr, &ids, "pane-reviewer");
@@ -2446,4 +2463,18 @@ fn antigravity_roster_and_selection_offer_incoming_work() {
     let note = record["selection"].as_str().unwrap();
     assert_eq!(note, "available now", "{record}");
     assert!(context(&hook("Plain prompt.", &lead).unwrap()).contains(note));
+    herdr.space.set_process("pane-reviewer", None);
+    let listed = execute_lifecycle_operation("address.list", json!({}), &lead).unwrap();
+    let record = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["alias"] == "reviewer")
+        .unwrap();
+    assert_eq!(record["selection"], "available now");
+    let roster = context(&hook("Another prompt.", &lead).unwrap());
+    assert!(
+        !roster.contains("Antigravity hooks run outside the pane"),
+        "{roster}"
+    );
 }

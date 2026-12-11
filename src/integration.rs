@@ -687,6 +687,9 @@ where
     if installation.failed(agent_runtime) {
         return Ok(());
     }
+    if crate::agy_modes::pane_mode(runtime.mux, pane) == crate::agy_modes::Mode::OutsidePane {
+        return Ok(());
+    }
     let address = StateStore::open(runtime.state_directory)
         .map_err(|error| error.to_string())?
         .transaction(|transaction| {
@@ -1148,6 +1151,24 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                 clock: &crate::SystemClock,
                 ids: &crate::ProcessIds::default(),
             };
+            let agy = (agent_runtime == AgentRuntime::Antigravity).then(|| {
+                let process = crate::agy_modes::fixture::process(
+                    &state.join("fake-process"),
+                    &[],
+                    false,
+                    crate::agy_modes::fixture_command,
+                );
+                host.set_process(
+                    "pane",
+                    Some(crate::mux::PaneProcess {
+                        shell_pid: Some(1),
+                        foreground_group: Some(process.pid()),
+                        foreground_pids: vec![process.pid()],
+                        tty: None,
+                    }),
+                );
+                process
+            });
             let discovered = integration_discovery(&runtime).unwrap();
             let installation = crate::refresh_user_integration_packages(
                 &runtime,
@@ -1189,6 +1210,44 @@ fn custom_role_registration_is_automatic_on_hc_and_declined_challenges_retry_on_
                     &json!({"session_id":"session", "antigravity":true}).to_string(),
                     &state,
                     None,
+                );
+                let remote = crate::agy_modes::fixture::process(
+                    &state.join("fake-remote"),
+                    &["acp"],
+                    false,
+                    crate::agy_modes::fixture_command,
+                );
+                for pid in [Some(remote.pid()), None] {
+                    host.set_process(
+                        "pane",
+                        pid.map(|pid| crate::mux::PaneProcess {
+                            shell_pid: Some(1),
+                            foreground_group: Some(pid),
+                            foreground_pids: vec![pid],
+                            tty: None,
+                        }),
+                    );
+                    onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();
+                    assert_eq!(
+                        StateStore::open(&state)
+                            .unwrap()
+                            .transaction(|tx| {
+                                tx.active_integration_registration(&namespace, &address, &session)
+                            })
+                            .unwrap()
+                            .is_none(),
+                        pid.is_some()
+                    );
+                }
+                let pid = agy.as_ref().unwrap().pid();
+                host.set_process(
+                    "pane",
+                    Some(crate::mux::PaneProcess {
+                        shell_pid: Some(1),
+                        foreground_group: Some(pid),
+                        foreground_pids: vec![pid],
+                        tty: None,
+                    }),
                 );
             }
             onboard_settled_integration(&address, pane, &runtime, &installation).unwrap();

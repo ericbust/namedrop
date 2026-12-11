@@ -5,6 +5,7 @@ pub use agent_status::collect_agent_status;
 pub use agent_status_model::{
     AGENT_SESSION_MARKERS, runs_in_agent_session, suggest_agent_persona, summarize_agent_status,
 };
+mod agy_modes;
 pub mod antigravity_gate;
 mod codex_app_server;
 mod context;

@@ -94,6 +94,12 @@ impl HookAdapter {
         self == Self::Antigravity && crate::hook_runs::ran(state, session)
     }
 
+    pub fn hooks_in_pane(self, inherited: &dyn crate::mux::home::Inherited) -> bool {
+        self != Self::Antigravity
+            || crate::agy_modes::hook_mode(&inherited.ancestors())
+                != crate::agy_modes::Mode::OutsidePane
+    }
+
     pub fn blocks_prompt(self) -> bool {
         self == Self::Native
     }

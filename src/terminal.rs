@@ -279,7 +279,7 @@ pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
 
 /// A process's argv, or `None` when the process is gone or unreadable.
 #[cfg(target_os = "macos")]
-pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
+fn process_arguments_environment(pid: u32) -> Option<Vec<u8>> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut argument_max: libc::c_int = 0;
     let mut size = std::mem::size_of::<libc::c_int>();
@@ -317,13 +317,45 @@ pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
         return None;
     }
     buffer.truncate(size);
-    // KERN_PROCARGS2 is argc, the executable path, NUL padding, then argv.
+    Some(buffer)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
+    let buffer = process_arguments_environment(pid)?;
+    let (arguments, _) = mac_arguments_environment(&buffer)?;
+    Some(arguments)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_arguments_environment(buffer: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
     let (argc, rest) = buffer.split_first_chunk::<4>()?;
     let argc = usize::try_from(libc::c_int::from_ne_bytes(*argc)).ok()?;
     let rest = &rest[rest.iter().position(|b| *b == 0)?..];
     let rest = &rest[rest.iter().position(|b| *b != 0)?..];
-    let arguments = split_arguments(rest).take(argc).collect::<Vec<_>>();
-    (arguments.len() == argc).then_some(arguments)
+    let mut fields = split_arguments(rest);
+    let arguments = fields.by_ref().take(argc).collect::<Vec<_>>();
+    (arguments.len() == argc).then(|| (arguments, fields.take_while(|s| !s.is_empty()).collect()))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_argv_environment(pid: u32) -> Option<(Vec<String>, Option<Vec<String>>)> {
+    let buffer = process_arguments_environment(pid)?;
+    let (argv, environment) = mac_arguments_environment(&buffer)?;
+    Some((argv, (!environment.is_empty()).then_some(environment)))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_argv_environment(pid: u32) -> Option<(Vec<String>, Option<Vec<String>>)> {
+    let argv = process_arguments(pid)?;
+    let environment = std::fs::read(format!("/proc/{pid}/environ"))
+        .ok()
+        .map(|bytes| {
+            split_arguments(&bytes)
+                .take_while(|s| !s.is_empty())
+                .collect()
+        });
+    Some((argv, environment))
 }
 
 fn split_arguments(bytes: &[u8]) -> impl Iterator<Item = String> {
@@ -458,6 +490,21 @@ mod tests {
     use super::*;
     use crate::{ProcessIds, SystemClock, mux::fake::FakeMux};
     use std::path::Path;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_environment_stops_before_kernel_trailer() {
+        let mut buffer = 2_i32.to_ne_bytes().to_vec();
+        buffer.extend_from_slice(
+            b"/opt/agy\0\0agy\0--sandbox\0NAMEDROP_FIXTURE=1\0\0AGY_ENABLE_SHARED_SERVER=1\0",
+        );
+        let (argv, env) = mac_arguments_environment(&buffer).unwrap();
+        assert_eq!(argv, ["agy", "--sandbox"]);
+        assert_eq!(env, ["NAMEDROP_FIXTURE=1"]);
+        let mut empty = 1_i32.to_ne_bytes().to_vec();
+        empty.extend_from_slice(b"/opt/agy\0agy\0\0trailer\0");
+        assert!(mac_arguments_environment(&empty).unwrap().1.is_empty());
+    }
 
     /// The line a terminal attempt types names its location with the flags of
     /// the endpoint's kind: Herdr's for Herdr, as before, and the neutral

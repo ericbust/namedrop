@@ -1693,3 +1693,29 @@ fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
         }
     }
 }
+
+#[test]
+fn antigravity_hook_guard_uses_inherited_ancestors() {
+    let root = std::env::temp_dir().join(format!("nd-agy-inherited-{}", std::process::id()));
+    for (args, enabled, allowed) in [
+        (vec!["remote-control"], false, false),
+        (vec!["server", "status"], false, false),
+        (vec!["--sandbox"], false, true),
+        (vec![], true, true),
+    ] {
+        let process = crate::agy_modes::fixture::process(
+            &root,
+            &args,
+            enabled,
+            crate::agy_modes::fixture_command,
+        );
+        let inherited = Scripted::default().ancestors(&[u32::MAX, process.pid()]);
+        assert_eq!(
+            crate::hook_adapter::HookAdapter::Antigravity.hooks_in_pane(&inherited),
+            allowed
+        );
+        assert!(crate::hook_adapter::HookAdapter::Native.hooks_in_pane(&inherited));
+    }
+    assert!(crate::hook_adapter::HookAdapter::Antigravity.hooks_in_pane(&Scripted::default()));
+    std::fs::remove_dir_all(root).unwrap();
+}

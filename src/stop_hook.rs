@@ -83,6 +83,9 @@ pub fn run(state: &Path, inherited: &dyn Inherited) {
     if !adapter.blocks_prompt() {
         let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
     }
+    if !adapter.hooks_in_pane(inherited) {
+        return;
+    }
     let Some(mut input) = read_input_for(io::stdin().lock(), adapter) else {
         return;
     };

@@ -448,3 +448,25 @@ fn a_session_start_inside_codex_s_shared_app_server_gets_its_notice_without_a_ru
     let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"hello","session_id":"s1"}"#;
     assert_eq!(hook("user-prompt-submit", prompt, true), "");
 }
+
+#[test]
+fn an_antigravity_hook_with_unknown_mode_resolves_its_pane() {
+    let f = Fixture::new("agy-unknown");
+    f.shell_is_an_ancestor();
+    let mut command = binary::namedrop();
+    f.host(&mut command)
+        .env("NAMEDROP_HOOK_RUNTIME", "antigravity")
+        .args(["hook", "session-start", "--state-directory"])
+        .arg(f.0.join("state"));
+    let output = codex_app_server::run_with_stdin(
+        &mut command,
+        include_str!("../experimental/agy/fixtures/hook-SessionStart.json"),
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!({})
+    );
+    assert!(f.0.join("state").exists());
+    assert!(f.0.join("herdr-calls").exists());
+}

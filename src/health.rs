@@ -643,11 +643,52 @@ where
             runtime.mux.endpoint().kind,
         ));
     }
+    let agy_modes = crate::agy_modes::modes(runtime.mux, &setup.panes);
+    for (pane_id, mode) in &agy_modes {
+        let shared = *mode == crate::agy_modes::Mode::SharedServerVariable;
+        if !shared && *mode != crate::agy_modes::Mode::OutsidePane {
+            continue;
+        }
+        let mut warning = issue(
+            if shared {
+                "ND-SESSION-006"
+            } else {
+                "ND-SESSION-005"
+            },
+            if shared {
+                HealthSeverity::Info
+            } else {
+                HealthSeverity::Blocked
+            },
+            if shared {
+                "Antigravity's shared-server variable is set."
+            } else {
+                crate::agy_modes::SUMMARY
+            },
+            if shared {
+                crate::agy_modes::SHARED_SERVER
+            } else {
+                crate::agy_modes::EXPLANATION
+            },
+            HealthRepairKind::HumanDecision,
+            if shared {
+                "If mentions do not arrive, start agy directly in this pane without AGY_ENABLE_SHARED_SERVER."
+            } else {
+                crate::agy_modes::FIX
+            },
+        );
+        warning.diagnostic = serde_json::json!({"pane_id":pane_id,"runtime":crate::AgentRuntime::Antigravity,"workspace_id":space_id,"mode":if shared { "shared_server_variable" } else { "outside_pane" }});
+        issues.push(warning);
+    }
+    let outside_pane = |pane_id: Option<&str>| {
+        pane_id.and_then(|id| agy_modes.get(id)) == Some(&crate::agy_modes::Mode::OutsidePane)
+    };
     let served_pane = |pane_id: Option<&str>| {
-        served
-            .as_ref()
-            .zip(pane_id)
-            .is_some_and(|(served, pane_id)| served.serves(pane_id))
+        outside_pane(pane_id)
+            || served
+                .as_ref()
+                .zip(pane_id)
+                .is_some_and(|(served, pane_id)| served.serves(pane_id))
     };
 
     let supported_agents = setup
@@ -659,7 +700,11 @@ where
     // wrote, so an agent's block with no session says why when its live
     // foreground's hook was refused.
     let mut refused = Vec::new();
-    for pane in setup.panes.iter().filter(|_| rex) {
+    for pane in setup
+        .panes
+        .iter()
+        .filter(|pane| rex && !outside_pane(Some(&pane.pane_id)))
+    {
         let Some(crate::mux::SessionClaim::Unreported { incarnation }) =
             pane.agent.as_ref().map(|agent| &agent.session)
         else {
@@ -844,15 +889,13 @@ where
             );
             issues.push(disconnected);
         } else if setup.registered_address_ids.contains(&address.id)
+            && !outside_pane(address.pane_id.as_deref())
             && !setup
                 .panes
                 .iter()
                 .find(|pane| address.pane_id.as_deref() == Some(pane.pane_id.as_str()))
                 .and_then(pane_agent_runtime)
-                .is_some_and(|agent_runtime| {
-                    agent_runtime == crate::AgentRuntime::Antigravity
-                        || failed_packages.contains(&agent_runtime)
-                })
+                .is_some_and(|agent_runtime| failed_packages.contains(&agent_runtime))
         {
             available_agents += 1;
         }
@@ -1075,22 +1118,28 @@ where
             "Asking the agent requires the screen's invoking pane",
             "Asking the agent requires the screen's invoking pane",
         ))?;
-    // A pane opened before its agent's first turn has no identity yet, which is
-    // ordinary: the first prompt establishes one. Reinstalling or restarting is
-    // the remedy only once a turn has passed without one appearing.
     if expected_session_id.is_empty() {
-        if invoking_pane_is_served(runtime, space_id, pane_id) {
-            return Err(format!(
-                "Nothing was sent: {} Follow the steps Doctor lists.",
-                crate::codex_app_server::summary(runtime.mux.endpoint().kind)
-            ));
+        if let Some(advice) = invoking_pane_advice(runtime, space_id, pane_id) {
+            return Err(advice);
         }
+        // A first prompt establishes the identity; reinstalling is a later remedy.
         return Err(
             runtime.mux.endpoint().kind.text("Submit the first prompt in this pane, then open Doctor again: Namedrop has no session identity for it yet. If it is still missing after a turn, check or reinstall the Herdr native integration and restart the agent.", "Submit the first prompt in this Rex pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent.", "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent.")
                 .to_owned(),
         );
     }
     let report = diagnose_collaboration(runtime);
+    if report
+        .issues
+        .iter()
+        .any(|issue| issue.code == "ND-SESSION-005" && issue.diagnostic["pane_id"] == pane_id)
+    {
+        return Err(format!(
+            "Nothing was sent: {} {}",
+            crate::agy_modes::ROSTER,
+            crate::agy_modes::FIX
+        ));
+    }
     if report
         .issues
         .iter()
@@ -1181,11 +1230,11 @@ where
     }
 }
 
-fn invoking_pane_is_served<M: crate::mux::Mux, C, I>(
+fn invoking_pane_advice<M: crate::mux::Mux, C, I>(
     runtime: &LifecycleRuntime<'_, M, C, I>,
     space_id: &str,
     pane_id: &str,
-) -> bool {
+) -> Option<String> {
     discover_worktree_for_workspace(runtime.mux, space_id)
         .ok()
         .and_then(|discovered| {
@@ -1193,9 +1242,24 @@ fn invoking_pane_is_served<M: crate::mux::Mux, C, I>(
                 .panes
                 .into_iter()
                 .find(|p| p.pane_id == pane_id)?;
-            crate::codex_app_server::served_codex_panes(runtime, std::slice::from_ref(&pane))
+            if crate::agy_modes::pane_mode(runtime.mux, &pane)
+                == crate::agy_modes::Mode::OutsidePane
+            {
+                return Some(format!(
+                    "Nothing was sent: {} {}",
+                    crate::agy_modes::ROSTER,
+                    crate::agy_modes::FIX
+                ));
+            }
+            crate::codex_app_server::served_codex_panes(runtime, std::slice::from_ref(&pane)).map(
+                |_| {
+                    format!(
+                        "Nothing was sent: {} Follow the steps Doctor lists.",
+                        crate::codex_app_server::summary(runtime.mux.endpoint().kind)
+                    )
+                },
+            )
         })
-        .is_some()
 }
 
 /// The Agent Session live in `pane_id` right now and the agent that holds it,

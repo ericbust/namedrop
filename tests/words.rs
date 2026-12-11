@@ -1664,6 +1664,7 @@ fn rex_words_sweep() {
     }
     static_surfaces(&mut words);
     homes(&mut words, &root);
+    antigravity_mode_warning_words(&mut words, &root);
     sessions(&mut words, &root);
     long_waits(&mut words, &root);
     status_panel(&mut words, &root);
@@ -2033,5 +2034,82 @@ fn nouns_preserve_protocol_identifiers() {
         "{space}",
     ] {
         assert_eq!(violation(identifier), None, "{identifier}");
+    }
+}
+
+#[path = "support/agy_modes.rs"]
+mod agy_modes;
+
+fn antigravity_mode_warning_words(words: &mut Words, root: &Path) {
+    for endpoint in ["rex:/tmp/words.sock", "hc:words"] {
+        let f = Fixture::new(
+            root,
+            endpoint.split(':').next().unwrap(),
+            Some("standalone"),
+        );
+        let mux = FakeMux::world()
+            .endpoint(endpoint)
+            .space("s1")
+            .pane("p1")
+            .antigravity()
+            .build();
+        let ids = ProcessIds::default();
+        let clock = SystemClock;
+        let runtime = f.runtime(&mux, &clock, &ids, endpoint, Some("s1"), Some("p1"));
+        execute_lifecycle_operation("activate", json!({"confirmed":true}), &runtime).unwrap();
+        for (known, shared) in [(false, false), (true, false), (true, true)] {
+            let process = known.then(|| {
+                agy_modes::process(
+                    &f.root.join("fake-process"),
+                    if shared { &[] } else { &["remote-control"] },
+                    shared,
+                    |program| binary::command(program),
+                )
+            });
+            if let Some(process) = &process {
+                mux.set_process(
+                    "p1",
+                    Some(PaneProcess {
+                        shell_pid: Some(1),
+                        foreground_group: None,
+                        foreground_pids: vec![process.pid()],
+                        tty: None,
+                    }),
+                );
+            }
+            let report = diagnose_collaboration(&runtime);
+            assert_eq!(
+                known && !shared,
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "ND-SESSION-005")
+            );
+            assert_eq!(
+                shared,
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "ND-SESSION-006")
+            );
+            if endpoint.starts_with("hc:") {
+                let text = render_health_report_to_text(&report);
+                assert_eq!(hc_violation(&text), None, "{text}");
+                let assistance = request_doctor_assistance(&runtime, "")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|error| error);
+                assert_eq!(hc_violation(&assistance), None, "{assistance}");
+                continue;
+            }
+            words.json("agy mode warning", &serde_json::to_value(&report).unwrap());
+            words.check(
+                "agy mode warning text",
+                render_health_report_to_text(&report),
+            );
+            match request_doctor_assistance(&runtime, "") {
+                Ok(result) => words.check("agy mode assistance", result),
+                Err(error) => words.check("agy mode assistance", error),
+            }
+        }
     }
 }
