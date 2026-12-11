@@ -500,7 +500,7 @@ fn a_contended_pane_defers_only_its_mailbox_until_the_next_drain() {
         mailbox_state(),
         vec![
             (blocked.id.as_str().into(), "queued".into(), 0),
-            (free.id.as_str().into(), "acknowledged".into(), 1),
+            (free.id.as_str().into(), "submitted".into(), 1),
         ]
     );
     let envelopes = || {
@@ -533,8 +533,8 @@ fn a_contended_pane_defers_only_its_mailbox_until_the_next_drain() {
     assert_eq!(
         mailbox_state(),
         vec![
-            (blocked.id.as_str().into(), "acknowledged".into(), 1),
-            (free.id.as_str().into(), "acknowledged".into(), 1),
+            (blocked.id.as_str().into(), "submitted".into(), 1),
+            (free.id.as_str().into(), "submitted".into(), 1),
         ]
     );
     let submitted = envelopes();
@@ -1004,11 +1004,17 @@ fn human_mention_round_trip(hold_report: bool) {
             .is_none(),
         "native delivery receipts must retain their pre-scheduler JSON shape"
     );
-    assert_eq!(clock.waits.lock().unwrap().as_slice(), [500]);
+    let waits = clock.waits.lock().unwrap().clone();
+    assert_eq!(waits[0], 500);
+    assert_eq!(waits[1..].iter().sum::<u64>(), 2_500);
     assert_eq!(first.submitted.len(), 1);
     let prompts = herdr.prompts();
     assert_eq!(prompts.len(), 1);
     let envelope: serde_json::Value = delivered::envelope_of(&prompts[0]);
+    assert!(namedrop::execute_user_prompt_submit_hook(
+        &serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"session-recipient", "prompt":prompts[0]}).to_string(),
+        &runtime,
+    ).is_some());
     assert_eq!(envelope["control"]["protocol_version"], "collab/v1");
     assert_eq!(envelope["control"]["reply_mode"], "return_to_source");
     assert_eq!(envelope["control"]["thread_id"], "thread-1");
@@ -1083,7 +1089,7 @@ fn human_mention_round_trip(hold_report: bool) {
             })
             .unwrap(),
         DeliveryState::Acknowledged,
-        "the router must record receipt when agent.prompt accepts the envelope"
+        "the prompt hook must record receipt after seeing the pointer"
     );
     let disposition = namedrop::execute_message_operation(
         "reply",
@@ -1234,6 +1240,10 @@ fn human_mention_round_trip(hold_report: bool) {
         })
         .unwrap();
     let submitted_before_restart = drain_mailboxes(&runtime).unwrap().submitted[0].clone();
+    assert!(namedrop::execute_user_prompt_submit_hook(
+        &serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"session-recipient", "prompt":herdr.prompts().last().unwrap()}).to_string(),
+        &runtime,
+    ).is_some());
 
     execute_lifecycle_operation("reconcile", serde_json::json!({}), &runtime).unwrap();
 
@@ -1689,6 +1699,10 @@ fn status_events_preserve_busy_fifo_then_hold_a_submitted_attempt_on_session_cha
     let retry = drain_mailboxes(&runtime).unwrap();
     let attempt_id = retry.submitted[0].clone();
     assert_eq!(herdr.prompt_count(), 2);
+    assert!(namedrop::execute_user_prompt_submit_hook(
+        &serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"session-1", "prompt":prompts_tried(&herdr)[1]}).to_string(),
+        &runtime,
+    ).is_some());
     let rejected_attempt = event_result["drain"]["requeued"][0].as_str().unwrap();
     let attention = StateStore::open(directory.path())
         .unwrap()

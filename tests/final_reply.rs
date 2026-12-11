@@ -356,6 +356,12 @@ impl Space {
         self.submitted(pane, session, turn, &self.as_typed(prompt))
     }
 
+    fn receive(&self, pane: &str, session: &str, envelope: &Value) {
+        let input = json!({"hook_event_name":"UserPromptSubmit", "session_id":session,
+            "prompt":self.as_typed(&envelope.to_string())});
+        assert!(execute_user_prompt_submit_hook(&input.to_string(), &self.runtime(pane)).is_some());
+    }
+
     fn submitted(&self, pane: &str, session: &str, turn: (&str, &str), prompt: &str) -> String {
         let mut input =
             json!({"hook_event_name":"UserPromptSubmit","prompt":prompt,"session_id":session});
@@ -2103,6 +2109,7 @@ fn two_older_holds_each_take_their_own_answer_in_either_order() {
     // mailbox moves on to the second.
     let asked_first = space.herdr.envelope_for("pane-lead");
     assert_eq!(asked_first["untrusted_body"], "Question one?");
+    space.receive("pane-lead", "session-lead", &asked_first);
     space.settle_attempt_at(asked_first["control"]["attempt_id"].as_str().unwrap(), 250);
     dispatch::wake(&space.pane_at("pane-lead", &At(260)));
 
@@ -2346,6 +2353,8 @@ fn a_turn_that_replies_to_the_helper_and_asks_again_holds_without_a_warning() {
         &space.pane_at("pane-reviewer", &At(102_000)),
     )
     .unwrap();
+    let thanks = space.herdr.envelope_for("pane-lead");
+    space.receive("pane-lead", "session-lead", &thanks);
     space.reviewer_sends_at(103_000, "@lead And what about option C?");
     space.observe_at(108_000);
     space.reviewer_stop_at(120_000, "answer-turn", "Asked a follow-up; waiting.");
@@ -2449,6 +2458,7 @@ fn a_reply_to_an_earlier_delivery_does_not_hold_the_turn() {
     )
     .unwrap();
     let earlier = space.herdr.envelope_for("pane-reviewer");
+    space.receive("pane-reviewer", "session-reviewer", &earlier);
     StateStore::open(&space.directory.state)
         .unwrap()
         .transaction(|transaction| {

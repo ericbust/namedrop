@@ -6098,6 +6098,7 @@ impl StateTransaction<'_> {
     /// The Delivery Attempts one exact Agent Session still owes at one Pane
     /// Address, in mailbox order. A settled attempt stays owed until a
     /// disposition or a human acknowledgement closes it.
+    // A host's prompt hook can run before the mux call returns.
     pub(crate) fn outstanding_delivery_attempts(
         &self,
         namespace: &StateNamespace,
@@ -6121,7 +6122,7 @@ impl StateTransaction<'_> {
                      AND p.worktree_id = a.worktree_id
                      AND p.attempt_id = a.attempt_id
                )
-               AND s.state IN ('submitted', 'acknowledged', 'settled')
+               AND s.state IN ('dispatching', 'submitted', 'acknowledged', 'settled')
                AND NOT EXISTS (
                    SELECT 1 FROM attention_items i
                    WHERE i.session_socket_id = a.session_socket_id

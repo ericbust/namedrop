@@ -2652,8 +2652,8 @@ fn a_replacement_installation_preserves_every_durable_record_and_resends_nothing
          resend assertions above could not have observed one"
     );
     assert!(
-        durable_records(&directory).contains("|address-researcher|acknowledged"),
-        "the released delivery never reached its recipient: {}",
+        durable_records(&directory).contains("|address-researcher|submitted"),
+        "the released delivery was never submitted: {}",
         durable_records(&directory)
     );
 }

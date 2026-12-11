@@ -861,10 +861,13 @@ fn outstanding_requests_report_delivery_truth_and_never_pane_text() {
     assert!(waits[0]["reason"].as_str().unwrap().contains("held"));
     assert_eq!(waits[0]["pane_id"], "pane-tests");
 
-    // Delivered, and honestly described as unanswered rather than as working.
+    // A write without a hook receipt is still unconfirmed.
     assert_eq!(waits[1]["alias"], "reviewer");
-    assert_eq!(waits[1]["state"], "acknowledged");
-    assert_eq!(waits[1]["reason"], "receipt recorded; no result yet");
+    assert_eq!(waits[1]["state"], "submitted");
+    assert_eq!(
+        waits[1]["reason"],
+        "submitted to the recipient's session; no receipt recorded yet"
+    );
     assert!(
         waits[1]["description"]
             .as_str()

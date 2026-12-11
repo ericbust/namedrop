@@ -125,9 +125,30 @@ impl StateTransaction<'_> {
             .map_err(StoreError::from)
     }
 
+    pub(crate) fn unconfirmed_pointer_for_pane(
+        &self,
+        namespace: &StateNamespace,
+        pane: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delivery_attempt_state s
+             JOIN delivery_attempts a USING (session_socket_id, worktree_id, attempt_id, address_id)
+             JOIN pane_bindings b USING (session_socket_id, worktree_id, binding_id, address_id)
+             WHERE s.session_socket_id = ?1 AND s.worktree_id = ?2 AND b.pane_id = ?3
+               AND s.state IN ('dispatching', 'submitted', 'held')
+               AND s.pointer_nonce IS NOT NULL AND s.pointer_presented_at_ms IS NULL)",
+            params![
+                namespace.session_socket_id,
+                namespace.space_id.as_str(),
+                pane
+            ],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Records the one presentation a hook attests. Later ones find it set.
     pub(crate) fn mark_pointer_presented(
-        &self,
+        &mut self,
         namespace: &StateNamespace,
         attempt_id: &crate::DeliveryAttemptId,
         now_ms: u64,
@@ -143,6 +164,35 @@ impl StateTransaction<'_> {
                 to_i64(now_ms)?
             ],
         )?;
+        let state = self.delivery_attempt_state(namespace, attempt_id)?;
+        if matches!(state, DeliveryState::Dispatching | DeliveryState::Submitted) {
+            let session = self.transaction.query_row(
+                "SELECT agent_session_id FROM delivery_attempts
+                 WHERE session_socket_id = ?1 AND worktree_id = ?2 AND attempt_id = ?3",
+                params![
+                    namespace.session_socket_id,
+                    namespace.space_id.as_str(),
+                    attempt_id.as_str()
+                ],
+                |row| row.get::<_, String>(0),
+            )?;
+            let attribution =
+                MutationAttribution::new(ActorKind::Plugin, "namedrop-prompt-hook", now_ms);
+            if state == DeliveryState::Dispatching {
+                self.transition_delivery_attempt(
+                    namespace,
+                    attempt_id,
+                    DeliveryState::Submitted,
+                    &attribution,
+                )?;
+            }
+            self.ensure_delivery_attempt_acknowledged(
+                namespace,
+                attempt_id,
+                &crate::AgentSessionId::new(session),
+                &attribution,
+            )?;
+        }
         Ok(())
     }
 }

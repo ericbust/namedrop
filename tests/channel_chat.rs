@@ -1464,16 +1464,21 @@ fn claude_registered_elsewhere_routes_to_an_unregistered_unbound_local_member() 
 #[test]
 fn implicit_followups_reach_all_agent_authors_and_recipients_without_a_model() {
     let f = fixture();
-    // The planner never acknowledges the root. The server sends the planner
-    // anything after it only once the root's acknowledgement grace is over.
+    // The planner receives the root but never completes it. The next prompt
+    // waits until its acknowledgement grace is over.
     f.rewind(31_000);
-    let server = Server::start(&f, "not json", false);
     let root = f.agent_send(
         "w1",
         "pane-1-lead",
         "agent-root",
         "@planner Please inspect.",
     );
+    let root_prompt = f.herdr.last_envelope("pane-1-planner");
+    assert!(
+        f.hook("w1", "pane-1-planner", &root_prompt.to_string())
+            .is_some()
+    );
+    let server = Server::start(&f, "not json", false);
     let (status, continuation) = post(
         &server,
         "join-thread",
@@ -2251,8 +2256,8 @@ fn an_agents_reminder_stays_out_of_the_recap() {
     assert_eq!(
         f.text("SELECT state FROM mailbox_deliveries WHERE delivery_id = 'reminder-delivery'")
             .unwrap(),
-        "acknowledged",
-        "delivered, so only its grammar keeps it out"
+        "submitted",
+        "dispatched, so only its grammar keeps it out"
     );
 
     person_says(&f, "w2", "what", "@lead what did @scout say?");

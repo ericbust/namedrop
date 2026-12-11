@@ -1215,7 +1215,7 @@ fn reminder_clock_singleton_wakes_early_and_releases_runtime_gate_while_asleep()
             == 1
     });
     wait_for(|| {
-        connection.query_row("SELECT count(*) FROM delivery_attempts a JOIN delivery_attempt_state s USING(session_socket_id,worktree_id,attempt_id,address_id) JOIN reminder_fires f USING(session_socket_id,worktree_id,delivery_id) WHERE f.reminder_id=?1 AND s.state='acknowledged'",[second_id],|r|r.get::<_,i64>(0)).unwrap()==1
+        connection.query_row("SELECT count(*) FROM delivery_attempts a JOIN delivery_attempt_state s USING(session_socket_id,worktree_id,attempt_id,address_id) JOIN reminder_fires f USING(session_socket_id,worktree_id,delivery_id) WHERE f.reminder_id=?1 AND s.state='submitted'",[second_id],|r|r.get::<_,i64>(0)).unwrap()==1
     });
     let id = second_id.to_owned();
     clock.0.kill().unwrap();
@@ -1643,7 +1643,7 @@ fn reminder_common_command_recovers_clock_without_socket_hint() {
     wait_for(|| {
         connection
             .query_row(
-                "SELECT count(*) FROM delivery_attempt_state WHERE state='acknowledged'",
+                "SELECT count(*) FROM delivery_attempt_state WHERE state='submitted'",
                 [],
                 |r| r.get::<_, i64>(0),
             )

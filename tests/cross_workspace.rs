@@ -2440,6 +2440,12 @@ fn a_remote_request_that_settles_unanswered_shows_its_attempt_to_the_author() {
     fixture.register_all();
     let sent = fixture.agent_send("w1", "pane-1-lead", "settle-1", "#ws2 @tester Check this.");
     fixture.drain("w2");
+    let prompt = fixture.herdr.last_envelope("pane-2-tester");
+    assert!(
+        fixture
+            .hook("w2", "pane-2-tester", &prompt.to_string())
+            .is_some()
+    );
     let attempt = copy_attempt(&fixture, "w2", "tester");
     let before = results(&fixture, "w1", "pane-1-lead", &sent["message_id"]);
     assert_eq!(before["recipients"][0]["attempt_id"], Value::Null);
@@ -2483,7 +2489,19 @@ fn purging_a_workspace_cancels_the_deliveries_its_copies_still_owed() {
     );
     let local = fixture.herdr.last_envelope("pane-1-planner");
     fixture.reply_to("w1", "pane-1-planner", &local, "@lead Release checked.");
+    let local_reply = fixture.herdr.last_envelope("pane-1-lead");
+    assert!(
+        fixture
+            .hook("w1", "pane-1-lead", &local_reply.to_string())
+            .is_some()
+    );
     fixture.drain("w2");
+    let prompt = fixture.herdr.last_envelope("pane-2-tester");
+    assert!(
+        fixture
+            .hook("w2", "pane-2-tester", &prompt.to_string())
+            .is_some()
+    );
     fixture.advance(31_000);
     fixture.drain("w2");
     assert!(
@@ -3085,6 +3103,8 @@ fn a_single_workspace_terminal_issues_the_same_herdr_commands_as_before() {
         &[prompt_box],
         &discover,
         &[prompt_box, "prompt pane-1-lead"],
+        &discover,
+        &[prompt_box],
         &metadata,
     ]
     .concat();

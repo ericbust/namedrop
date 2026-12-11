@@ -1100,7 +1100,7 @@ fn conflicting_operator_pane_receives_ordinary_alias_send_without_silent_settlem
     let sent = f.agent_send("w1", "pane-1-planner", "legacy-send", "@lead inspect");
     assert_eq!(
         f.delivery_states("w1", &sent["message_id"]),
-        ["acknowledged"],
+        ["submitted"],
         "the conflicting reserved address is an ordinary pane recipient"
     );
     assert_eq!(f.herdr.envelopes("pane-1-lead").len(), 1);
@@ -2335,6 +2335,11 @@ else:
             &f.runtime("w1", "unused"),
         )
         .unwrap();
+        let envelope = f.herdr.last_envelope("pane-1-planner");
+        assert!(
+            f.hook("w1", "pane-1-planner", &envelope.to_string())
+                .is_some()
+        );
         assert_eq!(
             f.texts("SELECT state FROM mailbox_deliveries"),
             ["acknowledged"]

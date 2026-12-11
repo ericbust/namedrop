@@ -507,6 +507,16 @@ impl PaneEffects {
         ))
     }
 
+    pub(crate) fn submit_prompt(&self, mux: &impl MuxInput) -> InputOutcome {
+        mux.deliver(PaneInput::new(
+            self,
+            InputKind::Keys {
+                recipient: Recipient::Agent,
+                keys: &[Key::Enter],
+            },
+        ))
+    }
+
     pub(crate) fn run_terminal(
         &self,
         mux: &impl MuxInput,

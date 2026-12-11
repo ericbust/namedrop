@@ -1928,7 +1928,7 @@ where
 fn with_outstanding_envelopes<M, C, I, T>(
     runtime: &LifecycleRuntime<'_, M, C, I>,
     read: impl FnOnce(
-        &crate::StateTransaction<'_>,
+        &mut crate::StateTransaction<'_>,
         &StateNamespace,
         &AgentSessionId,
         Vec<DeliveryEnvelope>,

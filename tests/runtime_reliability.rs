@@ -1051,6 +1051,24 @@ fn blocked_recipients_requeue_while_uncertain_prompt_results_stay_held() {
                 (1 + dispatches, dispatches),
                 "{code} round {round} must reach the recipient exactly once"
             );
+            if requeues && round == 0 {
+                StateStore::open(fixture.state())
+                    .unwrap()
+                    .transaction(|tx| {
+                        tx.acknowledge_delivery_attempt(
+                            &fixture.namespace(),
+                            &DeliveryAttemptId::new(drain["submitted"][0].as_str().unwrap()),
+                            "fixture-receipt",
+                            &AgentSessionId::new("session-1"),
+                            &MutationAttribution::new(
+                                ActorKind::AgentSession,
+                                "session-1",
+                                now_ms(),
+                            ),
+                        )
+                    })
+                    .unwrap();
+            }
         }
 
         let inbox = fixture
@@ -1202,9 +1220,8 @@ fn a_restarted_session_holds_its_attempt_and_the_reply_behind_it_waits_for_a_hum
             .unwrap()
             .to_owned(),
     );
-    // Reading the inbox is what records receipt, so the attempt is
-    // acknowledged; whether the session acted on it is still unknown.
-    assert_eq!(fixture.attempt_state(&held), DeliveryState::Acknowledged);
+    // Reading the inbox does not attest prompt submission.
+    assert_eq!(fixture.attempt_state(&held), DeliveryState::Submitted);
 
     // The helper restarts: same pane, same address, new Agent Session. The
     // reconcile that observes the new session is also what holds the attempt

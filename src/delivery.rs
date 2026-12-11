@@ -1,3 +1,5 @@
+mod confirmation;
+
 use crate::lifecycle::PaneLabel;
 use crate::mux::{AgentState, Badge, Effect, Gone, InputOutcome, MuxError, PaneId, Retry};
 use crate::store::LostSettle;
@@ -604,6 +606,7 @@ where
         ..DrainReport::default()
     };
 
+    let served_codex = crate::codex_app_server::served_codex_panes(runtime, &first_discovery.panes);
     for address_id in addresses {
         let first = store
             .transaction(|transaction| transaction.dispatch_candidate(&namespace, &address_id))
@@ -821,6 +824,10 @@ where
             report.failed.push(leased.attempt_id);
             continue;
         };
+        let confirm_submission = second.pane_type == crate::PaneType::Agent
+            && !served_codex
+                .as_ref()
+                .is_some_and(|served| served.serves(&second.pane_id));
         let owner = crate::pane_effects::InputOwner::delivery(
             &namespace,
             &leased.attempt_id,
@@ -862,6 +869,17 @@ where
             // A runner's durable claim/result outranks a late transport error.
             continue;
         }
+        let outcome = if second.pane_type == crate::PaneType::Agent
+            && outcome != InputOutcome::Delivered
+            && store
+                .transaction(|tx| tx.delivery_pointer(&namespace, &leased.attempt_id))
+                .map_err(|error| error.to_string())?
+                .is_some_and(|pointer| pointer.presented)
+        {
+            InputOutcome::Delivered
+        } else {
+            outcome
+        };
         match outcome {
             InputOutcome::Delivered => {
                 store
@@ -879,20 +897,41 @@ where
                             }
                             return Ok(());
                         }
-                        transaction.transition_delivery_attempt(
-                            &namespace,
-                            &leased.attempt_id,
-                            DeliveryState::Submitted,
-                            &attribution,
-                        )?;
-                        transaction.ensure_delivery_attempt_acknowledged(
-                            &namespace,
-                            &leased.attempt_id,
-                            &leased.agent_session_id,
-                            &attribution,
-                        )
+                        if transaction.delivery_attempt_state(&namespace, &leased.attempt_id)?
+                            == DeliveryState::Dispatching
+                        {
+                            transaction.transition_delivery_attempt(
+                                &namespace,
+                                &leased.attempt_id,
+                                DeliveryState::Submitted,
+                                &attribution,
+                            )?;
+                        }
+                        if !confirm_submission
+                            || transaction
+                                .delivery_pointer(&namespace, &leased.attempt_id)?
+                                .is_some_and(|pointer| pointer.presented)
+                        {
+                            transaction.ensure_delivery_attempt_acknowledged(
+                                &namespace,
+                                &leased.attempt_id,
+                                &leased.agent_session_id,
+                                &attribution,
+                            )?;
+                        }
+                        Ok(())
                     })
                     .map_err(|error| error.to_string())?;
+                if confirm_submission {
+                    confirmation::confirm(
+                        runtime,
+                        &namespace,
+                        &second,
+                        &leased.attempt_id,
+                        &prompt,
+                        &effects,
+                    )?;
+                }
                 report.submitted.push(leased.attempt_id);
             }
             InputOutcome::Declined(retry, _) => {
@@ -1237,7 +1276,13 @@ where
         // Herdr's idle is the proof a prompt may go in, as it was before
         // Namedrop read the box, so a screen it doesn't recognize never
         // strands the mail. Between turns the empty box is the only proof.
-        PromptBox::Unseen if opening == Opening::Settled && !box_policy(agent).required => None,
+        PromptBox::Unseen if opening == Opening::Settled && !box_policy(agent).required => {
+            match confirmation::unconfirmed(runtime, pane) {
+                Ok(false) => None,
+                Ok(true) => Some(AgentWait::PromptBoxUnseen(agent)),
+                Err(why) => Some(AgentWait::ScreenUnread(agent, why)),
+            }
+        }
         PromptBox::Unseen => Some(AgentWait::PromptBoxUnseen(agent)),
         PromptBox::Unread(why) => Some(AgentWait::ScreenUnread(agent, why)),
     }
@@ -2134,6 +2179,13 @@ mod observation_tests {
                 "idle",
                 10_000,
                 pending,
+            ),
+            (
+                DeliveryState::Submitted,
+                "session-1",
+                "idle",
+                30_000,
+                Observation::Hold,
             ),
             (
                 DeliveryState::Acknowledged,

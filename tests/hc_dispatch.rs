@@ -344,14 +344,14 @@ fn dispatch_observer(
     assert_eq!(sends.len(), usize::from(expected));
     if expected {
         assert_eq!(receipt["drain"]["submitted"].as_array().unwrap().len(), 1);
-        let acknowledged: i64 = db
+        let submitted: i64 = db
             .query_row(
-                "SELECT count(*) FROM delivery_attempt_state WHERE state='acknowledged'",
+                "SELECT count(*) FROM delivery_attempt_state WHERE state='submitted'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(acknowledged, 1);
+        assert_eq!(submitted, 1);
         let sent = &sends[0];
         let text = sent["text"].as_str().unwrap();
         assert!(sent.get("caller").is_none());
