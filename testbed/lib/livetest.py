@@ -1078,7 +1078,7 @@ class Run:
         rows = screens_for(alias)
         screens = ScreenWatch()
         answered, dropped = [], set()
-        deadline = time.monotonic() + self.budget(TIMEOUTS.screen)
+        deadline = time.monotonic() + self.budget(TIMEOUTS.screen * (len(rows) + 2))
         while time.monotonic() < deadline:
             pending = [row for row in rows if row.name not in answered and row.name not in dropped]
             if not self.wait_text(alias, union_pattern(pending), TIMEOUTS.screen):
