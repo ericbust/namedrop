@@ -9,7 +9,7 @@ You need:
 - macOS on Apple silicon. Herdr app support has not been tested on other platforms.
 - herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. To update an older core, run `hc update`.
 - Python 3.9 or newer. On macOS, `xcode-select --install` installs Python 3 with the Command Line Tools.
-- Claude Code, Codex, or both.
+- Claude Code, Codex, or [Antigravity CLI (beta)](antigravity.md). Agy needs a Namedrop build from `experimental`; follow its guide instead of using a released 1.14.x archive.
 
 If Namedrop is already installed in Herdr, follow [Use Namedrop already installed in Herdr](#use-namedrop-already-installed-in-herdr) after step 1.
 
@@ -39,6 +39,8 @@ If Namedrop is already installed in Herdr, follow [Use Namedrop already installe
 
 	Use `--yes --host hc` for an unattended install. `--herdr-app` is an alias for `--host hc`. Use `--host rex` to select Rex explicitly. Without a host flag, the installer uses integrations recorded for the selected state directory. With only `hc.json` recorded, it repairs app support and does not add Rex. With no recorded integration, it tries `rex` on `PATH`, then `$REX_BIN_DIR/rex`, then `herdr-app` on `PATH`. If neither host is found, it stops with `No host found. Put rex on PATH or set REX_BIN_DIR; choose --host rex or --host hc explicitly.` With `--yes`, an automatically detected host is printed before the installer writes. [Host selection](rex-reference.md#host-selection) gives the full rules.
 3. Read the report. It lists the agent hook steps as JSON, under `codex` and `claude-code`. Do the `codex` steps in order: run any `codex plugin` commands, then start a new Codex session and approve Namedrop in `/hooks` if Codex asks. Codex's shared app-server stops Namedrop from telling which pane a Codex session is in, so start that session in the app as `codex --no-daemon`, or turn the app-server off as [Compatibility](compatibility.md#codex-0162-and-later-the-shared-app-server) describes. For Claude Code, start a new session, or run `/reload-plugins` in a running one.
+
+	For Antigravity CLI, the report includes `antigravity` steps. Start a new `agy` session and submit a first prompt so its session binds. See the [Antigravity CLI guide](antigravity.md#herdr-app) for installation and Auto mode.
 4. In the Herdr app, open the command palette and run **Namedrop: Activate**, then **Namedrop: Name this pane**. Give peers names such as `@build` and `@review`.
 5. Open a new Herdr app terminal, so that `~/.local/bin/namedrop` is on your `PATH`, and run `namedrop doctor`. The installer adds `~/.local/bin` to `PATH` in your zsh or bash startup files only. For another shell, add it yourself. Doctor never starts a core or opens an app window. The [Doctor checks](#doctor-checks) explain its ND-HC codes.
 
@@ -79,7 +81,7 @@ Use `namedrop-manage`, `namedrop-doctor`, `namedrop-status`, or `namedrop-tour` 
 
 ## Name panes and send mentions
 
-The naming screen can activate the current space before you name its pane. Name Claude Code and Codex with `@name`, then mention either from the other's prompt. Replies return to the sender.
+The naming screen can activate the current space before you name its pane. Name Claude Code, Codex, or [Antigravity CLI (beta)](antigravity.md) with `@name`, then send a mention from another agent's prompt. Submit a first prompt in a new agy pane so its session binds. Replies return to the sender.
 
 ### Popups and notices
 
@@ -98,6 +100,8 @@ For an agent that has finished its turn, Namedrop types a short note starting wi
 - `ND-HC-005` reports effective key bindings and unmapped keys.
 - `ND-HC-006` reports when the socket reaches a different core than the selected endpoint.
 - `ND-HC-007` checks the bridge connection through a recent event or heartbeat, with a short startup grace period.
+
+For agy's first-prompt notice, blocked remote modes (`ND-SESSION-005`), and shared-server information (`ND-SESSION-006`), see the [Antigravity Doctor checks](antigravity.md#doctor-checks).
 
 When Doctor lists an issue, press **A** for **ask an agent to help**. It asks the agent in the pane that opened Doctor to investigate the report, after checking its session identity. For a done agent, a short safe Doctor note starts the turn and the report arrives through the hook once. Acceptance does not mean an issue is fixed; return to the invoking pane for the agent's report.
 

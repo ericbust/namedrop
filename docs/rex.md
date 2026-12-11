@@ -13,7 +13,7 @@ You need:
 - macOS on Apple silicon, or Linux on x86_64 or aarch64 with glibc.
 - Rex, with its server running. Namedrop needs a Rex server that supports control API revision 12, 13 or 14. `rex version` prints the range that a server supports.
 - Python 3.9 or newer. On macOS, `xcode-select --install` installs Python 3 with the Command Line Tools.
-- Claude Code, Codex, or both.
+- Claude Code, Codex, or [Antigravity CLI (beta)](antigravity.md). Agy needs a Namedrop build from `experimental`; follow its guide instead of using a released 1.14.x archive.
 
 Do these steps on each machine that runs agents.
 
@@ -85,10 +85,12 @@ Namedrop's palette actions and keys were tested in the Rex app on Rex Server pre
 
 ## Start Claude Code and Codex in a Rex pane
 
+You can also use [Antigravity CLI (beta)](antigravity.md#rex). After installing a build with agy support, start `agy` in its own pane and submit one prompt before naming it. The steps below use Claude Code and Codex as examples.
+
 1. Start each agent at the shell of its own Rex pane, as the pane's program.
 	- Claude Code: start it, or run `/reload-plugins` in a Claude Code that is running.
 	- Codex: start it as `codex --no-daemon`, or turn off its shared app-server as [Compatibility](compatibility.md#codex-0162-and-later-the-shared-app-server) describes. Namedrop cannot tell which pane an agent session of the shared app-server runs in, and Doctor reports `ND-SESSION-003` for it. In a new Codex session, approve Namedrop's hooks in `/hooks` if Codex asks.
-2. Send each agent one prompt. Its hook then records which pane its agent session runs in. Codex runs its hooks only from its first prompt.
+2. Send each agent one prompt. Its hook then records which pane its agent session runs in. Codex and agy run their session-start hooks only from the first prompt.
 3. Name Claude Code's pane `claude` and Codex's pane `codex`, and keep the pane type `agent`. Use **Name this pane**, or `namedrop name` with `--pane` as in [Activate Namedrop and name your panes](#activate-namedrop-and-name-your-panes).
 4. Type a mention at the start of Claude Code's prompt:
 
@@ -146,6 +148,7 @@ Run **Namedrop Doctor** from the palette, press `alt+shift+cmd+h`, or run `named
 | `ND-SESSION-002`, no session identity for a pane | Send the agent a prompt. If it still has none after a turn, run **Activate Namedrop** again and restart the agent |
 | `ND-SESSION-003`, a Codex session runs through Codex's shared app-server | Start Codex as `codex --no-daemon`, or follow [the shared app-server fix](compatibility.md#codex-0162-and-later-the-shared-app-server) |
 | `ND-SESSION-004`, Namedrop refused to bind the agent session | Start the agent as the pane's own program, at its shell, then send it one prompt |
+| `ND-SESSION-005` or `ND-SESSION-006`, agy remote or shared-server mode | Follow the [Antigravity Doctor checks](antigravity.md#doctor-checks). `--sandbox` is supported |
 | `ND-INTEGRATION-003`, a hook wrapper does not name its agent | Run **Activate Namedrop** again, then restart the agent |
 | `ND-SPACE-001`, Namedrop is paused in this Rex session | Run **Resume Namedrop** |
 | `ND-MODEL-002`, Namedrop's own Claude Code calls cannot run | Read the reason. Fix the settings file it names, or move `claude_command` to the file it says your install reads. Use a program name on the Rex server's `PATH` or an absolute path |

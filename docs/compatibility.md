@@ -13,7 +13,7 @@ Nobody has tried musl (Alpine), NixOS or other Linux setups.
 ## Requirements
 
 - Herdr 0.7.5 or newer. Namedrop needs `agent prompt` and `agent send-keys`, which 0.7.4 doesn't have.
-- Codex or Claude Code, and Python 3.9 or newer on `PATH`.
+- Codex, Claude Code, or [Antigravity CLI (beta)](#antigravity-cli-beta), and Python 3.9 or newer on `PATH`.
 - Rust 1.97 or newer to build from source. The prebuilt archive doesn't need Rust.
 - On Linux with Codex, agent-status summaries and persona suggestions also need Landlock and the official static Codex binary. `namedrop doctor` tells you what's missing.
 
@@ -33,6 +33,23 @@ Nobody has tried musl (Alpine), NixOS or other Linux setups.
 - **macOS 27.2.1 on Apple silicon, 2026-12-09**, Namedrop 1.14.0 from the `experimental` branch at commit 9e00adf: Herdr 0.9.5, Codex 0.175.0 with gpt-6-sol, and Claude Code 2.1.340 with claude-sonnet-5-5. Codex's shared app-server warning appeared and cleared after its fix. Mentions went both ways between Claude and Codex, and each reply arrived once. @shell ran a command for Claude. The typed-mention, cross-workspace and update-notice probes passed, and the final-message probe passed 7 of 8 cases, with the eighth passing twice when rerun alone.
 
 Herdr 0.7.5 was only checked for loading the plugin and parsing commands. The full runs above used 0.8.2, 0.9.1 and 0.9.5.
+
+## Antigravity CLI (beta)
+
+Antigravity CLI support is beta and under active development. It requires a Namedrop build from `experimental`; released 1.14.x does not include it. See [Run Namedrop with Antigravity CLI](antigravity.md) for setup and limits, and [Roll back](operations.md#roll-back) before returning to 1.14.x.
+
+| Agent | Host | Date | Evidence |
+|---|---|---|---|
+| Antigravity CLI 1.5.28 | Herdr 0.9.5 and Rex | 2026-12-10 | macOS spike checks verified hooks in the pane, context injection, final text at Stop, and Rex agent status. This was not a full Namedrop round trip. |
+| Antigravity CLI 1.5.29 | Herdr | 2026-12-11 | Live mentions to Claude Code and back passed. The first prompt established the agy session. A separate `--sandbox` check verified that hooks ran in the pane and supplied policy and roster. Herdr was slow to report idle. |
+| Antigravity CLI 1.5.29 | Rex (beta) | 2026-12-11 | Live round trips between agy and Claude Code passed in both directions. |
+| Antigravity CLI 1.5.29 | Herdr app (beta) | 2026-12-11 | Live round trips passed. |
+
+These checks ran on macOS on Apple silicon. Agy support has not been tested live on Linux. The policy arrives once per conversation and the roster when it changes. Leading typed mentions are routed, but the prompt still reaches agy with a message-sent notice. Auto mode stays on; Namedrop commands run through the command gate without permission prompts. Other commands follow agy's own permission policy.
+
+`agy --sandbox` is supported. `remote-control`, `--remote-agent`, `acp`, and `agy server` cannot bind to a pane and have not been verified live. `AGY_ENABLE_SHARED_SERVER=1` alone produces informational `ND-SESSION-006` and permits binding. See [Doctor checks](antigravity.md#doctor-checks).
+
+Maintainers use the [Antigravity testbed instructions](../testbed/README.md#antigravity-cli) and [verification checklist](../.claude/skills/verify/SKILL.md#antigravity-cli).
 
 ## Codex 0.162 and later: the shared app-server
 

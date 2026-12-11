@@ -8,7 +8,7 @@ You need:
 
 - **macOS on Apple silicon** or **Linux on x86_64** with glibc.
 - **[Herdr](https://herdr.dev) 0.7.5 or newer**.
-- **Codex or Claude Code**, and **Python 3.9 or newer** on `PATH`.
+- **Codex, Claude Code, or [Antigravity CLI (beta)](antigravity.md)**, and **Python 3.9 or newer** on `PATH`. For agy, use the experimental build and version guidance in its guide.
 - **Git, Rust 1.97 or newer, and a C compiler and linker**, because Herdr builds Namedrop from source. On macOS, Apple's command-line developer tools provide the compiler. A [release archive](#install-from-a-release-archive) doesn't need these.
 
 On Linux, install from a local Herdr workspace. A remote workspace installs Namedrop on the remote host. With Codex on Linux, Agent status summaries and persona suggestions also need Landlock and the official static Codex executable. `namedrop doctor` tells you what's missing. Linux aarch64 builds pass CI but nobody has tested them by hand yet.
@@ -53,7 +53,7 @@ Setup checks that the executable runs on your machine, links the directory with 
 
 An archive installation doesn't use **Update Namedrop**. To update, extract the new release to a new directory and follow the [manual upgrade steps](operations.md#manual-upgrade). To remove it, use `herdr plugin unlink namedrop`, as [Uninstall](#uninstall) describes. The archives aren't signed or notarized, and nobody has tested a downloaded copy on macOS yet.
 
-The archive's `scripts/install.sh` is the installer for Rex, not for Herdr. See [Run Namedrop on Rex](rex.md).
+The archive's `scripts/install.sh` installs Rex or Herdr app support. For Herdr, use `scripts/setup.sh` as above. See [Run Namedrop on Rex](rex.md) or [Run Namedrop on Herdr app](herdr-app.md).
 
 ### Check the shell command
 
@@ -73,6 +73,7 @@ Follow the instructions that activation prints, then start **fresh agent session
 
 - **Codex.** When `codex` is on `PATH`, activation installs or refreshes the local Namedrop plugin for you. Start a new session. If Codex asks, review and trust the Namedrop entries in `/hooks`.
 - **Claude Code.** Start a new session, or run `/reload-plugins` to load the Namedrop integration.
+- **Antigravity CLI (beta).** Run `herdr integration install antigravity-cli`, then activate a Namedrop build with agy support. Start a new `agy` session and submit its first prompt before naming it. See the [Antigravity CLI guide](antigravity.md#herdr) for installation, Auto mode, and limits.
 
 To confirm the setup works, name two agents as the [README](../README.md) shows at the top. Send a short request from one to the other, check that the reply comes back, and then try the other direction. A clean install or health check alone doesn't prove that the hooks fired.
 
@@ -137,7 +138,9 @@ If your installed version has no **Update** action, finish your handoffs, exit y
 
 ### Reinstall an existing installation
 
-These steps remove Herdr's managed checkout and install the latest `main`. Your saved names and message history stay. Before you start, finish active handoffs and exit your Claude Code and Codex sessions. Keep Herdr running. In a shell tab in the workspace you want to activate, run:
+If you use experimental agy support, keep `--ref experimental` when reinstalling. Returning to released 1.14.x requires the state backup described in [Roll back](operations.md#roll-back).
+
+These steps remove Herdr's managed checkout and install the latest `main`. Your saved names and message history stay. Before you start, finish active handoffs and exit your Claude Code, Codex, and agy sessions. Keep Herdr running. In a shell tab in the workspace you want to activate, run:
 
 ```sh
 cd "$HOME"
@@ -158,7 +161,7 @@ If the `namedrop` command isn't available, open a new terminal tab inside Herdr.
 
 ## Uninstall
 
-Finish active handoffs and exit your Claude Code and Codex sessions. Keep Herdr running. If several workspaces use Namedrop, run `namedrop deactivate` in each one before you disable the plugin. Then, in a Herdr shell tab, run:
+Finish active handoffs and exit your Claude Code, Codex, and agy sessions. Keep Herdr running. If several workspaces use Namedrop, run `namedrop deactivate` in each one before you disable the plugin. Then, in a Herdr shell tab, run:
 
 ```sh
 cd "$HOME"

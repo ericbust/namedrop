@@ -6,7 +6,7 @@
 
 <h1 align="center">Namedrop</h1>
 
-<p align="center"><strong>@mentions for Codex, Claude Code, and your terminal.</strong></p>
+<p align="center"><strong>@mentions for Codex, Claude Code, Antigravity CLI (beta), and your terminal.</strong></p>
 
 <p align="center">
   <a href="https://github.com/ericbust/namedrop/blob/main/docs/assets/namedrop-overview.mp4"><img height="36" alt="Watch the 2½-minute narrated overview" src="https://img.shields.io/badge/%E2%96%B6%20Watch%20the%20overview-2%C2%BD%20min%20video-7de2d1?style=for-the-badge"></a>
@@ -26,6 +26,7 @@
   <a href="docs/herdr.md">Herdr guide</a> ·
   <a href="docs/rex.md">Rex guide (beta)</a> ·
   <a href="docs/herdr-app.md">Herdr app guide (beta)</a> ·
+  <a href="docs/antigravity.md">Antigravity CLI guide (beta)</a> ·
   <a href="#examples">Examples</a> ·
   <a href="#mention-agents-in-other-workspaces">Other workspaces</a> ·
   <a href="#agent-status">Agent status</a> ·
@@ -64,6 +65,8 @@ Your agent delegates the review and keeps working toward your goal. To hand off 
 @reviewer Check the retry logic and report any bugs.
 ```
 
+In agy, Namedrop routes a leading mention and tells agy that it was sent. The prompt still reaches agy. See [Antigravity CLI (beta)](docs/antigravity.md#send-mentions-and-get-replies).
+
 Mentions also reach agents in your other workspaces. Put the workspace label before the name, or use `#all` to reach that name in every workspace:
 
 ```text
@@ -100,7 +103,7 @@ Namedrop runs inside a terminal that hosts your agents' panes. Pick the one you 
 | [Rex](https://www.superlogical.com/rex/docs) | **Beta**, under active development | [Run Namedrop on Rex](docs/rex.md) installs a release archive in Rex without Herdr, and covers the palette, keys, updates, removal, and mentions to agents on another machine |
 | Herdr app 0.1.20 or newer, with herdr-core 0.1.23 or newer | **Beta**, under active development | [Run Namedrop on Herdr app](docs/herdr-app.md) installs Namedrop for the app's local terminals, and covers the palette, keys, Doctor checks, and limits |
 
-In Herdr and Rex, Namedrop runs on macOS on Apple silicon and on Linux with glibc, with Claude Code, Codex, or both. Herdr app support has been tested only on macOS on Apple silicon. Each guide lists what else you need.
+Namedrop supports Claude Code, Codex, and [Antigravity CLI (beta)](docs/antigravity.md) in Herdr, Rex, and the Herdr app. In Herdr and Rex, Namedrop runs on macOS on Apple silicon and on Linux with glibc. Antigravity CLI and Herdr app support have been tested only on macOS on Apple silicon. Agy support requires an experimental build; released 1.14.x does not include it. Each guide lists what else you need.
 
 **Rex support is beta and under active development.** Namedrop 1.12.0 is the first release that includes it. Rex Server is itself a preview, so a new Rex preview can change behavior that Namedrop relies on. [Compatibility](docs/compatibility.md#rex-beta) lists the Rex versions that were tested, and [Limits of Rex support](docs/rex-reference.md#limits-of-rex-support) lists what doesn't work on Rex yet.
 
@@ -112,7 +115,7 @@ The rest of this page describes Namedrop in Herdr and Rex. [Herdr app (beta)](#h
 
 Herdr app support is beta and under active development. Namedrop 1.14.0 is the first release that includes it. Namedrop runs in its local terminals with herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. Download and unpack a [release archive](https://github.com/ericbust/namedrop/releases), run `sh scripts/install.sh --host hc` in its directory, and follow the agent hook setup report. [Install Namedrop](docs/herdr-app.md#install-namedrop) in the Herdr app guide gives each step. In the Herdr app, open the command palette and run **Namedrop: Activate**, then **Namedrop: Name this pane**. The palette and keys open Namedrop's screens as centered dialogs over the app. Press Esc or click outside a dialog to close it. Existing key bindings are preserved.
 
-Name Claude Code and Codex panes, then send `@mentions` in either direction. When an agent has finished its turn, a short safe note starts its next turn; the message itself arrives through Namedrop's hook. Doctor's `ND-HC-001` through `ND-HC-007` check the core, launchers, keys, and bridge, and **ask an agent to help** sends the report to the invoking pane's agent. See [Run Namedrop on Herdr app](docs/herdr-app.md) for the code list, keys, the optional `notes = false` setting, and beta limits. Maintainers use the isolated [testbed hc lane](testbed/README.md#the-herdr-app-lane).
+Name Claude Code, Codex, or [Antigravity CLI (beta)](docs/antigravity.md) panes, then send `@mentions` in either direction. In a new agy pane, submit a first prompt so its session binds. When an agent has finished its turn, a short safe note starts its next turn; the message itself arrives through Namedrop's hook. Doctor's `ND-HC-001` through `ND-HC-007` check the core, launchers, keys, and bridge, and **ask an agent to help** sends the report to the invoking pane's agent. See [Run Namedrop on Herdr app](docs/herdr-app.md) for the code list, keys, the optional `notes = false` setting, and beta limits. Maintainers use the isolated [testbed hc lane](testbed/README.md#the-herdr-app-lane).
 
 ## Keyboard shortcuts
 
@@ -443,7 +446,7 @@ Removing Namedrop keeps your names, groups, and message history, so a reinstall 
 
 ## Contributing
 
-Bug reports and focused pull requests are welcome. When you [open an issue](https://github.com/ericbust/namedrop/issues), include your Herdr or Rex, Namedrop, Codex, or Claude Code versions, the steps to reproduce, and any errors. Remove credentials and private conversation text from logs before you share them.
+Bug reports and focused pull requests are welcome. When you [open an issue](https://github.com/ericbust/namedrop/issues), include your terminal host, Namedrop, and agent versions, the steps to reproduce, and any errors. Remove credentials and private conversation text from logs before you share them.
 
 To build and test from source, install the [prerequisites](docs/herdr.md#install) and run:
 
