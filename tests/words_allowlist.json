@@ -1063,7 +1063,7 @@
       "file": "src/health.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [950, "The Namedrop plugin changed after this session started, and a running session doesn't pick up the change. An answer it gives as its final message won't reach anyone."]
+        [947, "The Namedrop plugin changed after this session started, and a running session doesn't pick up the change. An answer it gives as its final message won't reach anyone."]
       ]
     },
     {
@@ -1079,8 +1079,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1866, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1868, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1863, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1865, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1088,7 +1088,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1872, "plugin_root"]
+        [1869, "plugin_root"]
       ]
     },
     {
@@ -1639,13 +1639,13 @@
         [298, "Namedrop is not active in this Herdr app space."],
         [456, "Herdr app pane"],
         [518, "Namedrop is paused in this Herdr app space."],
-        [918, "No supported agents are open in this Herdr app space."],
-        [923, "Start Codex or Claude Code in a Herdr app pane, then check again."],
-        [929, "Start an agent in this Herdr app space?"],
-        [1130, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
-        [1219, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
-        [1300, "No Namedrop session identity for this Herdr app pane now."],
-        [1588, "Namedrop could not inspect this Herdr app space safely."]
+        [915, "No supported agents are open in this Herdr app space."],
+        [920, "Start Codex or Claude Code in a Herdr app pane, then check again."],
+        [926, "Start an agent in this Herdr app space?"],
+        [1127, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
+        [1216, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
+        [1297, "No Namedrop session identity for this Herdr app pane now."],
+        [1585, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -2431,7 +2431,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1587,
+      "line": 1584,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2443,7 +2443,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 2065,
+      "line": 2062,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },
