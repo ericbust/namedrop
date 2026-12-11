@@ -7489,7 +7489,8 @@ fn antigravity_normalized_delivery_arms_the_shared_claim_and_settles_at_stop() {
         context.contains("your final message is your reply"),
         "{context}"
     );
-    assert!(context.contains("BypassSandbox"), "{context}");
+    assert!(context.contains("the hook carries them out"), "{context}");
+    assert!(context.contains("report it instead of retrying with BypassSandbox"));
     assert!(context.contains("complete.no-reply:"), "{context}");
     assert_eq!(space.claims().len(), 1);
     let turn = HostTurn::antigravity("session-reviewer", 1);
@@ -7596,4 +7597,61 @@ fn antigravity_repeated_turn_does_not_send_or_allocate_a_request_id() {
     payload["initialNumSteps"] = json!(2);
     assert!(route(&payload).is_some());
     assert!(requests() > before);
+}
+
+#[test]
+fn antigravity_gate_send_reaches_the_fake_host_once_and_replays_the_real_result() {
+    let space = Space::new();
+    let executable = binary::namedrop_path();
+    let state = space.directory.state.to_str().unwrap();
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\"'\"'"));
+    let command = format!("{} --plugin-state {} send --endpoint socket-a --space workspace-1 --pane pane-lead --input-json {}", quote(executable), quote(state), quote(&json!({"request_id":"gated-send","source":"@reviewer Reply with pong.","author_kind":"agent_session"}).to_string()));
+    let payload = json!({"hookEventName":"PreToolUse","conversationId":"session-lead","toolCall":{"id":"gated-call","name":"run_command","args":{"CommandLine":command}}});
+    let start = || {
+        let mut child = space
+            .command()
+            .args(["--antigravity-pre-tool-use", executable, state])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .unwrap();
+        child
+    };
+    let first = start();
+    let duplicate = start();
+    let first = first.wait_with_output().unwrap();
+    let duplicate = duplicate.wait_with_output().unwrap();
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(first.stdout, duplicate.stdout);
+    let result: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(result["overwrite"]["BypassSandbox"], false);
+    let replay = binary::command("/bin/sh")
+        .args(["-c", result["overwrite"]["CommandLine"].as_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    let receipt: Value = serde_json::from_slice(&replay.stdout).unwrap();
+    assert_eq!(receipt["status"], "ok", "{receipt}");
+    assert_eq!(receipt["operation"], "send", "{receipt}");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        space.prompted_by_binary("pane-reviewer").len(),
+        1,
+        "{receipt}"
+    );
+    let stored =
+        space.rows("SELECT message_id FROM collaboration_messages WHERE request_id='gated-send'");
+    assert_eq!(stored.len(), 1);
+    assert!(String::from_utf8_lossy(&replay.stdout).contains(&stored[0][0]));
 }

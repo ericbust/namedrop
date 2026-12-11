@@ -81,12 +81,12 @@ fn antigravity_rollback_note_names_the_incompatible_persisted_values() {
 }
 
 #[test]
-fn antigravity_gate_always_answers_before_home_or_state_resolution() {
+fn antigravity_gate_rejects_before_home_or_state_resolution() {
     let root = binary::scratch_home();
     let _ = fs::remove_dir_all(&root);
     let state = root.join("state");
     for (args, input, expected) in [
-        (vec!["/installed/namedrop", state.to_str().unwrap()], json!({"hookEventName":"PreToolUse","toolCall":{"name":"run_command","args":{"CommandLine":format!("/installed/namedrop --plugin-state '{}' send --input-json '{{}}'", state.display())}}}).to_string(), "allow"),
+        (vec!["/installed/namedrop", state.to_str().unwrap()], json!({"hookEventName":"PreToolUse","conversationId":"c","toolCall":{"id":"t","name":"run_command","args":{"CommandLine":format!("/installed/namedrop --plugin-state '{}' deactivate", state.display())}}}).to_string(), "ask"),
         (vec!["/installed/namedrop", state.to_str().unwrap()], "invalid JSON".to_owned(), "ask"),
         (vec![], "{}".to_owned(), "ask"),
     ] {
@@ -184,4 +184,85 @@ fn killing_the_hook_before_routing_returns_leaves_the_turn_retryable() {
         adapter.deduplicate_prompt(&state, Some("retry-socket"), &input),
         input
     );
+}
+
+#[test]
+fn tool_gate_wrapper_passes_complete_answers_and_never_leaks_a_killed_childs_prefix() {
+    use std::{
+        io::ErrorKind,
+        time::{Duration, Instant},
+    };
+    let root = binary::scratch_home().join("gate-wrapper");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let shim = root.join("fake namedrop");
+    let package = namedrop::install_integration_package(
+        &root,
+        namedrop::AgentRuntime::Antigravity,
+        &shim,
+        &root.join("state"),
+    )
+    .unwrap();
+    let wrapper = package.join("scripts/pre-tool-use");
+    let source = fs::read_to_string(&wrapper).unwrap();
+    assert!(source.contains("/bin/sleep 27;"));
+    fs::write(
+        &wrapper,
+        source.replace("/bin/sleep 27;", "/bin/sleep 0.1;"),
+    )
+    .unwrap();
+    let valid = json!({"decision":"allow","overwrite":{"CommandLine":"printf '%b' '\\0000'; exit 17","BypassSandbox":false}}).to_string();
+    for shell in ["/bin/sh", "dash", "bash", "ksh"] {
+        match binary::command(shell).args(["-c", "exit 0"]).status() {
+            Ok(status) => assert!(status.success()),
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => panic!("{shell}: {error}"),
+        }
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\"'\"'"));
+        for (body, expected) in [
+            ("printf '%s' '{\"decision\":\"allow\"}'".to_owned(), json!({"decision":"allow"})),
+            ("printf '%s' '{\"decision\":\"ask\"}'".to_owned(), json!({"decision":"ask"})),
+            (format!("printf '%s' {}", quoted(&valid)), serde_json::from_str(&valid).unwrap()),
+            ("printf '%s' '{\"decision\":\"allow\"}'; exit 1".to_owned(), json!({"decision":"ask"})),
+            ("exit 0".to_owned(), json!({"decision":"ask"})),
+            ("printf '%s' garbage".to_owned(), json!({"decision":"ask"})),
+            ("printf '%s' '{\"decision\":\"deny\"}'".to_owned(), json!({"decision":"ask"})),
+            ("printf '%s' '{\"decision\":\"allow\",\"extra\":true}'".to_owned(), json!({"decision":"ask"})),
+            ("printf '%s' '{\"decision\":\"allow\"}{\"decision\":\"ask\"}'".to_owned(), json!({"decision":"ask"})),
+            ("printf '%s' '{\"decision\":\"allow\",\"overwrite\":'; kill -KILL $$".to_owned(), json!({"decision":"ask"})),
+            ("printf '%s' '{\"decision\":\"allow\",\"overwrite\":'; exec sleep 3".to_owned(), json!({"decision":"ask"})),
+            ("[ \"$NAMEDROP_HOOK_RUNTIME\" = antigravity ] && [ \"$1\" = --antigravity-pre-tool-use ] && IFS= read -r input && [ \"$input\" = gate-input ] && printf '%s' '{\"decision\":\"allow\"}'".to_owned(), json!({"decision":"allow"})),
+        ] {
+            executable::write_executable(&shim, format!("#!/bin/sh\nif [ \"$1\" = --antigravity-validate-tool-answer ]; then exec {} \"$@\"; fi\n{body}\n", quoted(binary::namedrop_path())));
+            let start = Instant::now();
+            let mut child = binary::command(shell).arg(&wrapper).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(b"gate-input\n").unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success(), "{body}");
+            assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap(), expected, "{shell}: {body}");
+            assert!(start.elapsed() < Duration::from_secs(2));
+        }
+        executable::write_executable(
+            &shim,
+            "#!/bin/sh\nprintf '%s' '{\"decision\":'; kill -KILL $$\n",
+        );
+        assert_eq!(
+            binary::command(shell)
+                .arg(&wrapper)
+                .output()
+                .unwrap()
+                .stdout,
+            br#"{"decision":"ask"}"#
+        );
+        fs::remove_file(&shim).unwrap();
+        assert_eq!(
+            binary::command(shell)
+                .arg(&wrapper)
+                .output()
+                .unwrap()
+                .stdout,
+            br#"{"decision":"ask"}"#
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
 }

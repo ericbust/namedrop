@@ -8,8 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const SANDBOX_NOTE: &str =
-    "Antigravity: run every Namedrop command through run_command with BypassSandbox set to true.";
+pub(crate) const SANDBOX_NOTE: &str = "Antigravity: run Namedrop commands normally in the sandbox; the hook carries them out. If a Namedrop command fails with a socket or permission error, report it instead of retrying with BypassSandbox.";
 const SENT_CONTEXT: &str = "Namedrop already sent this message. Give only a one-line acknowledgement; do not carry out the request or send it again.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

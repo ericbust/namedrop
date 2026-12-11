@@ -2142,13 +2142,13 @@ mod permission_tests {
         assert_eq!(hooks["namedrop"]["PreToolUse"][0]["matcher"], "run_command");
         assert_eq!(
             hooks["namedrop"]["PreToolUse"][0]["hooks"][0]["timeout"],
-            10
+            30
         );
         assert!(package.join(PRE_TOOL_SCRIPT_FILE).is_file());
         assert!(!package.join(SUBAGENT_SCRIPT_FILE).exists());
         assert!(!package.join(SUBAGENT_OWNERSHIP_FILE).exists());
         let instructions = fs::read_to_string(package.join(INSTRUCTIONS_FILE)).unwrap();
-        assert!(instructions.contains("BypassSandbox"));
+        assert!(instructions.contains(crate::hook_adapter::SANDBOX_NOTE));
         assert!(!instructions.contains("Codex: Activation"));
         assert!(
             fs::read_to_string(package.join(STOP_SCRIPT_FILE))

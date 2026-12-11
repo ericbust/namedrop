@@ -43,6 +43,20 @@ type Runtime<'a> = LifecycleRuntime<'a, Arc<dyn Mux>, SystemClock, ProcessIds>;
 
 fn main() -> ExitCode {
     let gate_args: Vec<_> = env::args_os().skip(1).collect();
+    if gate_args.as_slice() == ["--antigravity-validate-tool-answer"] {
+        let mut input = Vec::new();
+        let answer = io::stdin()
+            .take(512 * 1024 + 1)
+            .read_to_end(&mut input)
+            .ok()
+            .filter(|_| input.len() <= 512 * 1024)
+            .and_then(|_| namedrop::antigravity_gate::validate_answer(&input));
+        if let Some(answer) = answer {
+            println!("{answer}");
+            return ExitCode::SUCCESS;
+        }
+        return ExitCode::FAILURE;
+    }
     if gate_args
         .first()
         .is_some_and(|arg| arg == "--antigravity-pre-tool-use")
@@ -52,12 +66,12 @@ fn main() -> ExitCode {
             [_, executable, state] if io::stdin().read_to_end(&mut input).is_ok() => {
                 match (executable.to_str(), state.to_str()) {
                     (Some(executable), Some(state)) => {
-                        namedrop::antigravity_gate::decision(&input, executable, state)
+                        namedrop::antigravity_gate::run(&input, executable, state)
                     }
-                    _ => r#"{"decision":"ask"}"#,
+                    _ => r#"{"decision":"ask"}"#.to_owned(),
                 }
             }
-            _ => r#"{"decision":"ask"}"#,
+            _ => r#"{"decision":"ask"}"#.to_owned(),
         };
         println!("{decision}");
         return ExitCode::SUCCESS;

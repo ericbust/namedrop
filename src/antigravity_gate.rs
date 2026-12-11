@@ -1,3 +1,6 @@
+mod execution;
+pub use execution::{run, validate_answer};
+
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::path::Path;
@@ -28,14 +31,23 @@ fn object<T: DeserializeOwned>(input: &[u8]) -> Option<T> {
     serde_json::from_slice(input).ok()
 }
 
+#[cfg(test)]
 pub fn decision(input: &[u8], executable: &str, state: &str) -> &'static str {
-    let allowed = object::<ToolInput>(input)
+    if allowed_argv(input, executable, state).is_some() {
+        r#"{"decision":"allow"}"#
+    } else {
+        r#"{"decision":"ask"}"#
+    }
+}
+
+fn allowed_argv(input: &[u8], executable: &str, state: &str) -> Option<Vec<String>> {
+    object::<ToolInput>(input)
         .filter(|input| input.hook_event_name == "PreToolUse")
         .and_then(|input| object::<ToolCall>(input.tool_call.get().as_bytes()))
         .filter(|call| call.name == "run_command")
         .and_then(|call| object::<ToolArgs>(call.args.get().as_bytes()))
         .and_then(|args| tokenize(&args.command_line))
-        .is_some_and(|argv| {
+        .filter(|argv| {
             crate::install::collaboration_permission_patterns(
                 Path::new(executable),
                 Path::new(state),
@@ -44,13 +56,8 @@ pub fn decision(input: &[u8], executable: &str, state: &str) -> &'static str {
             .any(|prefix| {
                 argv.starts_with(prefix)
                     && valid_arguments(&argv[prefix.len()..], prefix[3] == "describe")
-            }) || argv == [executable, "--plugin-state", state, "doctor"]
-        });
-    if allowed {
-        r#"{"decision":"allow"}"#
-    } else {
-        r#"{"decision":"ask"}"#
-    }
+            }) || argv.as_slice() == [executable, "--plugin-state", state, "doctor"]
+        })
 }
 
 fn valid_arguments(mut args: &[String], describe: bool) -> bool {
