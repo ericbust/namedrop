@@ -101,19 +101,8 @@ def send(lane, alias, text):
     require(pane.get('reported') and state in ('idle', 'done'), f'{alias} is not ready: {pane}')
     # Test-driver input is a person's prompt. Product delivery has its own safe
     # idle/done gate, exercised by the mentions, not replaced here.
-    require(text and all(' ' <= char <= '~' for char in text), 'driver prompts must be one ASCII line')
-    screens = livetest.ScreenWatch()
-    watch_agy(lane, screens)
-    lane.rpc.ok('terminal.keys', {'terminal': pane['address'],
-                                 'keys': ['space' if char == ' ' else char for char in text]})
-    compact = ''.join(text.split())
-    def visible():
-        watch_agy(lane, screens)
-        return screen(lane, pane['address'])
-    wait(visible,
-         lambda view: any(glyph + compact in ''.join(view.split()) for glyph in ('❯', '›', '>')), 10)
-    require(status(lane, alias) in ('idle', 'done'), f'{alias} became busy before Enter')
-    return lane.rpc.ok('terminal.keys', {'terminal': pane['address'], 'keys': ['enter']})
+    watch_agy(lane, livetest.ScreenWatch())
+    return lane.rpc.ok('terminal.send', {'terminal': pane['address'], 'text': text})
 
 
 def first_run(lane, agent, timeout=120):
@@ -297,7 +286,7 @@ def agy_environment(lane):
         'HOME': str(home), 'installed_executable': str(program), 'wrapper': str(wrapper),
         'auth_dir': str(source), 'SSH': agy.SSH}, indent=2))
     environment = lane.environment()
-    environment.update(agy.SSH, HOME=str(home), DISABLE_AUTOUPDATER='1',
+    environment.update(agy.ENV, HOME=str(home), DISABLE_AUTOUPDATER='1',
         PATH=str(wrapper.parent) + os.pathsep + environment['PATH'],
         NAMEDROP_ENDPOINT=lane.endpoint, NAMEDROP_SPACE_ID=lane.state.get('space', ''))
     lane.validate_home()

@@ -394,7 +394,7 @@ class Profile:
                 self.name, self.name))
         env = clean_environment(self.dir, self.socket, self.state["toolchain"])
         if "agy" in self.state.get("agents", ()):
-            env.update(agy.SSH)
+            env.update(agy.ENV)
         # So env.sh, `testbed shell` and every command the testbed runs in a Rex lane profile
         # see the Rex lane's environment.
         return rex_environment(env, self.dir) if self.state.get("purpose") == "rex" else env
@@ -1507,7 +1507,7 @@ def cmd_agy_login(args):
         home.mkdir(mode=0o700)
         workspace.mkdir(mode=0o700)
         agy.trust(home, workspace)
-        env = dict(clean_environment(base, base / "unused.sock", host_toolchain()), **agy.SSH)
+        env = dict(clean_environment(base, base / "unused.sock", host_toolchain()), **agy.ENV)
         say("Sign in to agy in this temporary HOME, then exit agy to save the file login. "
             "SSH session variables force file token storage; no keychain is linked.")
         result = subprocess.run(env_command(env, [program]), cwd=workspace, check=False)

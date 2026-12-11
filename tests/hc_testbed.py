@@ -508,8 +508,8 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             content = (self.lane.root / 'work' / name).read_bytes()
             self.assertEqual(content, (testbed.KIT / 'seed' / name).read_bytes())
             self.assertNotRegex(content.decode(), r'(?i)\b(?:never|do not|don\x27t)\b[^\n]*\b(?:send|reply|complete)\b')
-        prompts = [''.join(c.args[1]['keys']) for c in self.lane.rpc.ok.call_args_list
-                   if c.args[0] == 'terminal.keys' and c.args[1]['keys'] == ['h', 'i']]
+        prompts = [c.args[1]['text'] for c in self.lane.rpc.ok.call_args_list
+                   if c.args[0] == 'terminal.send' and c.args[1]['text'] == 'hi']
         self.assertEqual(prompts, [livetest.WARM_UP_PROMPT] * 2)
         self.assertEqual(livetest.WARM_UP_PROMPT, 'hi')
 
@@ -531,7 +531,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             self.assertTrue(params['no_parent'])
         calls = self.lane.rpc.ok.call_args_list
         self.assertEqual([c.args[1]['terminal'] for c in calls if c.args[0] == 'terminal.kill'], ['t3'])
-        self.assertEqual([c.args[1]['terminal'] for c in calls if c.args[0] == 'terminal.keys' and c.args[1]['keys'] == ['h', 'i']], ['t2', 't4'])
+        self.assertEqual([c.args[1]['terminal'] for c in calls if c.args[0] == 'terminal.send' and c.args[1]['text'] == 'hi'], ['t2', 't4'])
         self.lane.app.assert_any_call('terminal.park', terminal='t3')
         receipt = json.loads((self.lane.root / 'codex-trust-restart.json').read_text())
         self.assertEqual(receipt['reason'], 'restarted for trust')
@@ -2108,7 +2108,7 @@ class AntigravityLane(unittest.TestCase):
             self.assertEqual(params['size'], hc_live.AGENT_SIZE)
         calls = self.lane.rpc.ok.call_args_list
         self.assertEqual([call.args[1]['terminal'] for call in calls
-                          if call.args[0] == 'terminal.keys' and call.args[1]['keys'] == ['h', 'i']],
+                          if call.args[0] == 'terminal.send' and call.args[1]['text'] == 'hi'],
                          ['t2', 't4', 't5'])
         self.assertFalse(any(call.args[0] == 'name' for call in self.lane.namedrop.call_args_list))
 
@@ -2132,19 +2132,14 @@ class AntigravityLane(unittest.TestCase):
             self.assertEqual(hc_live.first_run(self.lane, 'agy'), ['auto-notice'])
         self.lane.rpc.ok.assert_called_once_with('terminal.keys', {'terminal': 't1', 'keys': ['escape']})
 
-    def test_send_waits_for_visible_text_and_enters_once(self):
+    def test_send_submits_one_prompt_through_terminal_send(self):
         self.lane.state['terminals'] = {'codex': 't1'}
         pane = dict(hc_live.AGENT_SIZE, address='t1', reported=True, status={'state': 'idle'})
         self.lane.rpc = mock.Mock()
-        def screen(lane, address):
-            self.assertEqual(len(lane.rpc.ok.call_args_list), 1)
-            return '› Ask @agy.'
-        with mock.patch.object(hc_live, 'terminal', return_value=pane), \
-             mock.patch.object(hc_live, 'screen', side_effect=screen):
+        with mock.patch.object(hc_live, 'terminal', return_value=pane):
             hc_live.send(self.lane, 'codex', 'Ask @agy.')
         self.assertEqual(self.lane.rpc.ok.call_args_list, [
-            mock.call('terminal.keys', {'terminal': 't1', 'keys': list('Ask') + ['space'] + list('@agy.')}),
-            mock.call('terminal.keys', {'terminal': 't1', 'keys': ['enter']})])
+            mock.call('terminal.send', {'terminal': 't1', 'text': 'Ask @agy.'})])
 
     def test_hc_transcript_reads_only_the_bound_scratch_agy_session(self):
         self.lane.state['agent_sessions'] = {'agy': 'conversation'}

@@ -9,6 +9,8 @@ import tempfile
 
 SSH = {"SSH_CONNECTION": "127.0.0.1 50000 127.0.0.1 22",
        "SSH_CLIENT": "127.0.0.1 50000 22", "SSH_TTY": "/dev/ttys999"}
+# agy updates itself beside the shared executable in ~/.local/bin unless told not to.
+ENV = dict(SSH, AGY_CLI_DISABLE_AUTO_UPDATE="1")
 FILES = {
     "antigravity-oauth-token": ".gemini/antigravity-cli/antigravity-oauth-token",
     "credential-user-scope": "Library/Application Support/antigravity/credential-user-scope",
@@ -88,7 +90,7 @@ def copy_back(home, source):
 
 
 def wrapper(home, program):
-    environment = dict(SSH, HOME=str(home))
+    environment = dict(ENV, HOME=str(home))
     return '#!/bin/sh\nexec env ' + shlex.join(
         ["{}={}".format(*item) for item in sorted(environment.items())] + [program]) + ' "$@"\n'
 
