@@ -119,6 +119,10 @@ def exchange(asker, helper, token, line):
             ended = claim and claim['state'] != 'open'
             if ended and claim['state'] != {'left': 'held'}:
                 break
+            # An agent that runs its reply line itself settles with no final-message claim.
+            if not claim and rows("select 1 from delivery_dispositions where attempt_id = :a",
+                                  a=sent[0][1]):
+                break
         time.sleep(2)
     else:
         return None, None, []
@@ -158,7 +162,13 @@ for asker, helper in (('claude', 'codex'), ('codex', 'claude')):
               and claim and claim['state'] == {'done': 'replied'}
               and disposition == [('reply',)] and not warnings,
               f'body {body!r}; to {recipients}; claim {claim and claim["state"]}; '
-              f'disposition {disposition}; warnings {warnings}')
+              f'disposition {disposition}; warnings {warnings}'
+              + ('; answered with its reply command, not its final message'
+                 if attempt and not claim and disposition else ''))
+
+if not results:
+    sys.exit(f'no case matches {" ".join(sys.argv[2:])}; HELPER is claude or codex and CASE is '
+             + ', '.join(slug for _, slug, _, _ in CASES))
 
 print(f"{'PASS' if all(results) else 'FAIL'} {sum(results)}/{len(results)}")
 sys.exit(0 if all(results) else 1)

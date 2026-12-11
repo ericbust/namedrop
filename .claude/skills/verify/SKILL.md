@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Prove a Namedrop change on real Claude Code and Codex panes by running the maintainer's testbed checklist with one command and reporting its evidence. Use for /verify, "does this branch work with real agents", or before a pull request that changes runtime behavior merges.
+description: Prove a Namedrop change on real Claude Code and Codex panes, and opt-in Antigravity CLI (agy) panes, by running the maintainer's testbed checklist with one command and reporting its evidence. Use for /verify, "does this branch work with real agents", or before a pull request that changes runtime behavior merges.
 ---
 
 # Verify Namedrop with real agents
@@ -8,10 +8,10 @@ description: Prove a Namedrop change on real Claude Code and Codex panes by runn
 Namedrop's runtime surface is Herdr panes with real agents in them. Unit tests and
 `cargo test` are not evidence here. The handle is the testbed in this repository,
 [testbed/](../../../testbed/README.md), a kit that builds the branch into an isolated Herdr
-profile, starts Claude Code and Codex, answers their first-run screens, sends the
-CHECKLIST mentions both ways, and checks every result in Namedrop's own database and the
-agents' transcripts. Nothing it does touches the real `~/.herdr`, `~/.claude` or
-`~/.codex`.
+profile, starts Claude Code and Codex (and Antigravity CLI when you add it), answers their
+first-run screens, sends the CHECKLIST mentions both ways, and checks every result in
+Namedrop's own database and the agents' transcripts. Nothing it does touches the real
+`~/.herdr`, `~/.claude`, `~/.codex` or `~/.gemini`, or the login keychain.
 
 ## Find the change
 
@@ -66,7 +66,10 @@ have open writes files such as `telemetry/today.json` there and fails `safety` a
 lane, whose app writes under its scratch home, did not cause it. Read
 `safety-attribution.json` for the classification and the paths before you call a safety
 failure a lane fault, and close your own Herdr app before the run starts (the baseline is
-taken at startup) for a clean run. The report is
+taken at startup) for a clean run. `~/.local/bin` is always protected too, down to the
+directory's own modification time, so nothing may install or update a tool there during the
+run (the 2026-12-10 run failed that way). The lane drives Claude Code and Codex only; it has no
+agy lane yet. The report is
 `~/.namedrop-testbed/reports/<profile>-<UTC stamp>.txt` (with a `.json` beside it), written
 on a failure too. The default profile is `hc-<checkout name>`, and `hc test` has no
 `--keep`. `hc up` starts a profile that stays up until `hc down --link .` (or
@@ -82,8 +85,10 @@ isolation and attribution rules offline; it does not certify the live exchanges.
 testbed/testbed check && testbed/testbed list
 ```
 
-`check passed` means the tools, Python and socket path are fine and the kit's offline
-self-test passes. `list` shows every profile and whether it is running; a leftover
+`check passed` means the tools, Python and socket path are fine and the kit's self-tests
+pass, the Antigravity ones included. Where `rex` is on `PATH`, `check` also starts scratch Rex
+servers for three of them; `check --offline` skips those and the tool-version calls. `list`
+shows every profile and whether it is running; a leftover
 `test-*` profile from a failed run or `--keep` is yours to inspect or destroy.
 
 ## Launch and drive
@@ -136,6 +141,34 @@ reported, never judged. It does not
 show the update notice (Namedrop 1.3.0 and later): a `--link` install never checks for
 updates. Use the update notice probe under **Push on it** for that.
 
+### Antigravity CLI
+
+Run the checklist with Antigravity CLI (`agy`) as a third agent for any change that touches
+agy, the hook adapter, or anything an agy pane shares with the others:
+
+```sh
+testbed/testbed test --link . --fresh --yes --agents claude,codex,agy
+```
+
+It needs `agy` on `PATH` and a one-time `testbed/testbed agy-login`, which saves a file login
+under `~/.namedrop-testbed/antigravity`. Setup fails and names `agy-login` when that login is
+missing. The profile copies the login into its own HOME and sets `SSH_CONNECTION`,
+`SSH_CLIENT` and `SSH_TTY` so agy stores its token in a file, never in the keychain. A
+sign-in, trust or permission screen (`Run this command?`) fails the step and is never
+answered; the run presses Esc only on the "Auto is now the default agent mode" notice. The run adds four
+steps: `agy ready + first prompt` (agy is named only after its first prompt, and must know it
+is `@agy`), `agy hooks loaded` (policy once, roster with `(you)`), `agy to claude` and
+`claude to agy`, judged like the Claude and Codex round trips; `settled` then covers agy too.
+That is 14 steps in plain mode and 13 with `--codex no-daemon`. A fresh run took about 3
+minutes on 2026-12-11 and a kept rerun about 2. The compatibility line names
+`Antigravity CLI <version>`.
+
+A kept profile remembers its agents, so a rerun without `--agents` still runs agy. The
+daily-use and upgrade lanes refuse agy, and `--fresh` deletes the old profile before that
+refusal. The refreshed agy token returns to the login directory when the run ends, and on
+`stop`, `destroy` and `rex down`; stop a kept agy profile before another run uses the same
+login. [testbed/README.md](../../../testbed/README.md#antigravity-cli) has the details.
+
 ## Daily-use lane
 
 The checklist run proves one ping and pong. Run this lane as well when a change touches
@@ -147,7 +180,8 @@ testbed/testbed test --link . --fresh --yes --daily-use
 ```
 
 It uses the same isolated profile, real Claude Code and Codex, report and evidence
-directories as `test`, with Codex always `--no-daemon` (it refuses `--codex plain`). A fresh run takes 20 to 30 minutes, about
+directories as `test`, with Codex always `--no-daemon` (it refuses `--codex plain`). It refuses
+agy. A fresh run takes 20 to 30 minutes, about
 10 of them in session continuity, and has a 40-minute budget after the build. A failed setup step skips the rest. A
 failed check doesn't stop the next one, because a run on a buggy build should report
 everything it finds, and exit 1 means at least one check failed. After a failed check, a
@@ -188,12 +222,13 @@ testbed/testbed test --link . --fresh --yes --upgrade-check
 
 It installs the newest `v*` release below the checkout's version from GitHub, or
 `--upgrade-from REF`, in a new profile named `test-upgrade-link-<checkout name>`; it
-refuses an existing profile without `--fresh`. It leaves a 60-second tool call open on both
+refuses an existing profile without `--fresh`. It needs `--link`, cannot run with
+`--daily-use`, and refuses agy; `--upgrade-from` needs `--upgrade-check`. It leaves a 60-second tool call open on both
 agents, links and activates the build under test while both are open, within a 25-minute
-budget (one 1.12.0 run took about 4 minutes), and checks the version rose, the agents stayed up (same
+budget (1.13.0 to 1.14.0 took about 3 minutes on 2026-12-11 and passed 12/12), and checks the version rose, the agents stayed up (same
 sessions and pids), the open deliveries settle once and a fresh message works in the old
 sessions. The old sessions' model calls are reported and never fail it. A new Codex session
-must then answer a message (settled, one answer); whether it showed the hooks review is only
+must then answer a message (settled, disposition `no_reply`, one answer); whether it showed the hooks review is only
 reported. The run ends with the daily lane's backlog and no `ND-SETUP-004` in Doctor. A
 release that changes the agent hook wrappers, as 1.12.0 does, fails the old Codex session's
 open delivery and its fresh message, with `ND-SETUP-005` and `ND-DELIVERY-003` in Doctor, and
@@ -213,7 +248,8 @@ after the run. A failed run deletes its profile too, and keeps the profile's log
 `~/.namedrop-testbed/reports/<profile>-<time>-failed/`. Herdr, its panes, its plugin processes and every agent and hook then carry the
 block's `REX_BLOCK` and `REX_SERVER`, and `REX_SESSION` on Rex before preview.23, which every other lane's clean environment
 drops. The build step's line says which Rex block runs the Herdr server. Run it beside the
-checklist run for any change to how Namedrop decides which multiplexer it runs in. It needs `rex` on `PATH`.
+checklist run for any change to how Namedrop decides which multiplexer it runs in. It accepts
+`--agents claude,codex,agy`; with agy it passed 14/14 on 2026-12-11. It needs `rex` on `PATH`.
 
 ### Agents in Rex
 
@@ -227,13 +263,15 @@ archive with `scripts/package-release.sh` and runs its `scripts/install.sh --yes
 profile, with no `herdr` on the profile's `PATH` or beside its `rex`. The profile's login startup
 files filter `PATH` too, so a login shell, as Codex's and Claude Code's tool shells are, finds no
 `herdr` either, and `up` checks a login `zsh`, `bash` and `sh`. It then starts Claude Code and
-Codex in blocks of a scratch Rex server, with no Herdr names and with hooks baked to the
-profile's state directory, and proves each agent's hook ran from that script. It ends with a
+Codex (and agy with `--agents claude,codex,agy`) in blocks of a scratch Rex server, with no Herdr names and with hooks baked to the
+profile's state directory, and proves each agent's hook ran from that script; for agy the proof
+is the policy in its transcript after a warm-up prompt, and nothing sends it a mention. It ends with a
 `Ready:` line, the state directory, the session with each `@alias` and its block, the `rex new`
 lines that start more agents, and the `rex down` line. If `up` fails, it runs `down` itself.
 The profile keeps the first `rex` it found on `PATH`, for `--inside-rex` too, so pass `--fresh`
 to test another Rex build. `up` is not a checklist run and has no PASS line: it only prepares
-the lane. Run it for any change to the Rex host, the installer, or the archive, then run the
+the lane. `rex down` stops the lane's processes and keeps the profile, `rex-link-<checkout
+name>`; `testbed/testbed destroy --profile rex-link-<checkout name> --yes` deletes it. Run `up` for any change to the Rex host, the installer, or the archive, then run the
 driver scripts on the profile it made, from the repository root:
 
 - `python3 -I testbed/rex-step6-live.py --profile <profile> --out <dir>` runs the palette's
@@ -244,11 +282,26 @@ driver scripts on the profile it made, from the repository root:
   makes its own profiles and checks install orders (`herdr-first`, `old-herdr`, `rex-first`,
   `stopped-server`, `two-lanes`); `--out <dir> down` cleans up.
 - `testbed/testbed rex-remote up|check|down` adds a Linux Rex host in Docker for mentions to
-  another machine.
+  another machine. It needs a running Docker daemon, Git, Cargo and a macOS `rex`.
 
-The three Python drivers print `RESULT PASS` or `RESULT FAIL` and exit 0 or 1; `rex-remote
-check` prints `ok` and `FAIL` lines and a `Report:` path, and exits 0 or 1. `testbed/README.md`, "The
-Rex lane", has their options.
+The step6 and cross-session drivers drive only `@claude` and `@codex`; agy round trips on Rex
+are not written yet. Run the cross-session driver on a fresh `rex up`: a session B left by a
+failed run makes its next run fail on `@codex`'s binding. The three Python drivers print
+`RESULT PASS` or `RESULT FAIL` and exit 0 or 1; `rex-remote check` prints `ok`, `known` (a pass
+with a caveat) and `FAIL` lines and a `Report:` path, and exits 0 or 1. `testbed/README.md`,
+"The Rex lane", has their options.
+
+On 2026-12-11, with Codex 0.175.0 and agy 1.5.29, the Rex lane failed before its checks.
+Codex keeps text that arrives with an immediate Enter in its composer, unsent. `rex up`
+(`testbed/lib/rex_live.py`), the cross-session driver's own warm-up and `rex-orders-live.py`'s
+`codex_turn` send that way; only the orders driver's warm-up presses Enter again. With a one-second
+pause before Enter in `rex up` and in the cross-session driver, step6 passed 17 checks and
+cross-session 53. agy
+1.5.29 also shows "You are currently not signed in" with a "Signing in..." spinner for a moment
+before its file login loads, and `rex up --agents claude,codex,agy` stops on it as a rejected
+login; the Herdr checklist with agy passed the same day. Until `testbed/` handles both, a Rex
+lane failure that names Codex's SessionStart hook, Codex finishing its turn, or agy's login is
+this, not the change under test.
 
 ## Read the result
 
@@ -257,7 +310,7 @@ Rex lane", has their options.
   `Deleted profile …` or, with `--keep` or a profile `test` did not make, `Kept profile …`. A JSON copy with the same name
   and a `.json` suffix sits beside that `.txt` under `~/.namedrop-testbed/reports/`; its
   `steps[].checks[]` carry `what`, `ok` and `detail`. Plain mode has ten steps, no-daemon
-  mode nine.
+  mode nine, and agy adds four.
 - Exit 1 is a failure. The report names the failing check and its evidence directory
   (`~/.namedrop-testbed/profiles/<profile>/logs/test-<stamp>/NN-step/` with pane captures,
   doctor JSON, database rows and transcript summaries) and keeps the profile and its
@@ -310,11 +363,19 @@ The harness covers the happy path. Probe around the change at the same surface:
   one that is, opens with a name, or opens with the asker's own name. It checks that each answer arrives as a reply to the asker
   alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
   and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
-  rewords the answer fails the body check although the routing is right. `HELPER CASE`
-  arguments, such as `codex real`, run one case. It takes 1 to 5 minutes. On 2026-12-09
-  `codex real` once recorded no reply in a full run and then passed twice on its own; rerun
-  a failed case alone before you call it a regression, and still report the failed full run,
-  because a solo pass does not clear an order-dependent failure.
+  rewords the answer fails the body check although the routing is right; on 2026-12-11 Codex
+  reworded three of its four. An agent that answers with its reply command instead of its
+  final message leaves no claim, and the check says `answered with its reply command, not its
+  final message`. `HELPER CASE` arguments run one case: HELPER is `claude` or `codex` and CASE
+  is `relayed`, `real`, `opens` or `asker`, as in `codex real`; any other pair exits 1. It
+  takes 1 to 5 minutes. Rerun a failed case alone before you call it a regression, and still
+  report the failed full run, because a solo pass does not clear an order-dependent failure.
+  The full run reads Doctor's `ND-DELIVERY-003` nowhere, so read Doctor after it: on
+  2026-12-11 one delivery to Claude was typed but not submitted until the next one arrived,
+  and its attempt stayed open. Close such an attempt with its bound `complete --no-reply`
+  before the update notice probe, which needs a healthy space.
+- The probes drive `@claude` and `@codex` only. On a profile made with
+  `--agents claude,codex,agy` they leave the agy pane alone and pass as on a two-agent profile.
 - For anything the harness does not assert, pass `--keep` and drive the kept profile by
   hand with [references/manual-drive.md](references/manual-drive.md): pane reads, key
   presses, prompts, popups, Codex's log and pid file.
@@ -324,15 +385,16 @@ The harness covers the happy path. Probe around the change at the same surface:
 A change to any of these needs a drive on a kept profile beyond the checklist, with
 Namedrop run through the profile's `env -i` line as the manual drive notes show:
 
-- Stale runtime (`ND-SETUP-004`, `src/installed_runtime.rs`): replace
+- Stale runtime (`ND-SETUP-004`, `src/installed_runtime.rs`): the native `stale-runtime`
+  feature, or by hand replace
   `<plugin_root>/bin/namedrop` with a copy plus one trailing newline. Doctor shows
   `ND-SETUP-004` (notice) with `sh <plugin_root>/scripts/setup.sh activate --human` as the
   repair; run it with `herdr pane run` in the shell pane, since activation refuses to run
   outside a workspace pane, and the issue clears.
-- Groups (`src/groups.rs`): `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
+- Groups (`src/groups.rs`): the native `groups` feature, or by hand `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
   then `group list` and `group remove --input-json '{"alias":"pair"}'`, all with `--herdr-pane`
   set to the shell pane.
-- Pause (`src/controls.rs`): `space pause --input-json '{}'` adds `ND-SPACE-001` to Doctor;
+- Pause (`src/controls.rs`): the native `controls` feature, or by hand `space pause --input-json '{}'` adds `ND-SPACE-001` to Doctor;
   `space resume` clears it.
 - Tracked handoffs across workspaces, remote terminal commands and the dashboard: the model-free native recipes in [native/README.md](native/README.md). The daily-use
   lane runs the cross-workspace scripts below; to run them on their own, for real agents, run
@@ -360,7 +422,8 @@ Namedrop run through the profile's `env -i` line as the manual drive notes show:
   (`ND-MODEL-002` as a notice; the update notice probe covers only its invalid-settings form), Channels
   still on an old runtime (`ND-CHANNELS-002`), reminders with no clock (`ND-REMINDER-001`) and
   cancelling a reminder. No lane or probe drives these codes on purpose; unit and
-  integration tests cover them. The tour
+  integration tests cover them, except `ND-REMINDER-001`, which no test asserts
+  (`src/health.rs`). The tour
   (`src/tour.rs`), shared checkouts (`ND-INSPECT-001`), rename and personas have native
   features (`tour`, `shared-checkout`, `names`) but no recipe file; their recipes, last
   reconciled at 1.0.2, are in git: `git show 1b1d32a:.agents/skills/verify/features/README.md`.
@@ -386,6 +449,9 @@ A pass destroys its profile unless `--keep`. After a failure or `--keep`:
 ```sh
 testbed/testbed destroy --profile test-link-<name> --yes
 ```
+
+The Rex lane's profile is `rex-link-<name>`, and `rex down` keeps it. Destroying an agy profile
+first returns its refreshed token to the agy login directory.
 
 Where the testbed cannot run, follow `testbed/CHECKLIST.md` by hand and use the manual
 drive notes for the pane mechanics.

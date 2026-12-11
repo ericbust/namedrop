@@ -1,7 +1,7 @@
 # Drive a testbed profile by hand
 
 For probes the harness does not cover. Everything below runs in the profile's own
-environment, never in the real `~/.herdr`, `~/.claude` or `~/.codex`.
+environment, never in the real `~/.herdr`, `~/.claude`, `~/.codex` or `~/.gemini`.
 
 ## Commands in the profile's environment
 
@@ -24,7 +24,9 @@ eval "env -i $vars $ST/runtime/namedrop --plugin-state $ST --herdr-workspace $W 
 
 `--json` gives the structured result under `data`. Naming a pane again
 (`name @codex --human --type agent`) is idempotent and shows its advice. Panes are
-`w1:p1` `@shell`, `w1:p2` `@claude`, `w1:p3` `@codex` on a fresh profile. `testbed/testbed test`
+`w1:p1` `@shell`, `w1:p2` `@claude`, `w1:p3` `@codex` on a fresh profile, and `w1:p4` for agy
+when the profile has it; agy is named `@agy` only after its first prompt, and its profile's
+`env -i` line also carries `SSH_CONNECTION`, `SSH_CLIENT` and `SSH_TTY`. `testbed/testbed test`
 without `--fresh` and `testbed/testbed reset` open a new workspace (`w2`, …); `testbed/testbed up` keeps
 the saved one. The current ids are in `PROFILE/state.json` under `workspace` and `panes`;
 the `w1` below stands for that workspace.
