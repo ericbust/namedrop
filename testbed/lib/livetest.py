@@ -21,6 +21,7 @@ import urllib.parse
 
 import source as sources
 import testbed
+import agy
 
 AGENTS = ("claude", "codex")
 
@@ -90,6 +91,16 @@ SCREENS = (
     # The composer shows while Codex still loads, and its hook review can follow it; the
     # footer's "<model> <effort> · <cwd>" line appears only once startup is done.
     Screen("codex", "ready", r"^  \S.* · [/~]", (), READY, None, ""),
+    # Antigravity CLI 1.5.28. Trust and login are pre-seeded, never answered here.
+    Screen("agy", "login", r"You are currently not signed in|Select login method", (), FATAL, None,
+           "agy rejected the test login; run testbed/testbed agy-login, then retry with --fresh"),
+    Screen("agy", "permission", r"Run this command\?|Allow access to this URL\?|Allow calling this tool\?",
+           (), FATAL, None, "agy permission prompt: check the Namedrop allow rule and BypassSandbox"),
+    Screen("agy", "folder-trust", r"Do you trust the contents of this project\?|Yes, I trust this folder",
+           (), FATAL, None, "agy trust appeared despite trustedWorkspaces seeding"),
+    Screen("agy", "auto-notice", r"Auto is now the", ("esc",), ANSWER, None, ""),
+    Screen("agy", "exited", SHELL_PROMPT, (), EXITED, None, "agy exited to its shell; see the capture"),
+    Screen("agy", "ready", r"^[ \t]*\? for shortcuts", (), READY, None, ""),
 )
 
 # Constructs one of the two engines lacks or reads differently, inline flags (Python refuses
@@ -108,7 +119,12 @@ def union_pattern(rows):
 
 def classify(text, rows):
     lines = text.splitlines()
-    return next((row for row in rows if any(re.search(row.pattern, line) for line in lines)), None)
+    return next((row for row in rows if any(re.search(row.pattern, line) for line in lines)
+                 and (row.agent != "agy" or row.outcome != READY or agy_composer(text))), None)
+
+
+def agy_composer(text):
+    return re.search(r"(?m)^[ \t]*─{3,}[^\n]*\n[ \t]*>[^\n]*\n[ \t]*─{3,}", text) is not None
 
 
 FirstRun = namedtuple("FirstRun", "agent answered ready_row restart")
@@ -163,6 +179,8 @@ def codex_command(base, mode):
 
 
 def launch_command(alias, mode, environ):
+    if alias == "agy":
+        return environ.get("TESTBED_AGY_CMD") or "agy"
     if alias == "claude":
         return environ.get("TESTBED_CLAUDE_CMD") or "claude"
     return codex_command(environ.get("TESTBED_CODEX_CMD") or "codex", mode)
@@ -204,6 +222,8 @@ TERMINAL_PROMPT = "Run `echo hello` on @shell and tell me its output and exit co
 # Neutral on purpose: Codex's approval reviewer reads the last human prompt, and a warm-up
 # that asks for one word made it reject a later Namedrop reply as off-request.
 WARM_UP_PROMPT = "hi"
+AGY_SELF_PROMPT = ("Which @name does the Namedrop roster mark as you? Reply with only that name; "
+                   "run no commands.")
 
 
 Check = namedtuple("Check", "what ok detail")
@@ -368,7 +388,7 @@ MARKERS = {
 }
 # Codex never receives the attestation (Namedrop src/hook.rs), only the commands block that
 # is rendered after the envelope authenticated.
-PROOF = {"claude": "verified", "codex": "commands"}
+PROOF = {"claude": "verified", "codex": "commands", "agy": "verified"}
 
 Turn = namedtuple("Turn", "prompt contexts answers commands calls", defaults=((), 0))
 """prompt: the submitted text, a human prompt or a pasted envelope. contexts: the hook texts
@@ -550,6 +570,14 @@ def repeated_rosters(transcript):
 
 
 def judge_hooks(agent, transcript):
+    if agent == "agy":
+        contexts = list(transcript.session_contexts) + [text for turn in transcript.turns
+                                                       for text in turn.contexts]
+        return [fields("agy hooks (SYSTEM_MESSAGE/SYSTEM_SDK)", [
+            ("policy", sum("policy" in markers(text) for text in contexts), 1),
+            ("roster with (you)", any("roster" in markers(text) and "- @agy (you)" in text
+                                      for text in contexts), True),
+            ("unchanged roster repeated", repeated_rosters(transcript), 0)])]
     policy = sum("policy" in markers(text) for text in transcript.session_contexts)
     first = transcript.turns[0] if transcript.turns else Turn("", (), ())
     you = "- @{} (you)".format(agent)
@@ -728,7 +756,7 @@ def judge_terminal_answer(claude_tx):
 def judge_settled(backlog, doctor, panes, claims):
     awaiting = sorted("{} {}".format(pane.alias, pane.tokens.get("namedrop-awaiting"))
                       for pane in panes.values() if pane.tokens.get("namedrop-awaiting") != "0")
-    states = {alias: panes[alias].status for alias in AGENTS}
+    states = {alias: pane.status for alias, pane in panes.items() if alias != "shell"}
     live_claims = sum(state in LIVE_CLAIMS for state in claims.values())
     return [fields("backlog", [("awaiting", backlog.awaiting, 0),
                                ("attention", backlog.open_attention, 0),
@@ -1188,13 +1216,16 @@ class Run:
             raise StepFailed(Check(alias + " transcript", False, alias + " has no session in Herdr"))
         if alias == "claude":
             found = sorted((self.profile.dir / "home/.claude/projects").glob("*/{}.jsonl".format(session)))
+        elif alias == "agy":
+            path = agy.transcript_path(self.profile.dir / "home", session)
+            found = [path] if path.is_file() else []
         else:
             found = sorted((self.profile.dir / "codex/sessions").glob(
                 "*/*/*/rollout-*-{}.jsonl".format(session)))
         if len(found) != 1:
             raise StepFailed(Check(alias + " transcript", False, "{} transcripts for {} session {}: {}".format(
                 len(found), alias, session, ", ".join(map(str, found)) or "none")))
-        parse = parse_claude if alias == "claude" else parse_codex
+        parse = {"claude": parse_claude, "codex": parse_codex, "agy": agy.parse}[alias]
         transcript = parse(found[0].read_text(errors="replace").splitlines(), session, found[0])
         self.save("transcript-{}.json".format(alias), {
             "path": str(found[0]), "session": session, "models": sorted(transcript.models),
@@ -1209,6 +1240,8 @@ class Run:
         for TIMEOUTS.blocked fails the step, because the driver never answers a tool prompt
         on an agent's behalf."""
         deadline = time.monotonic() + self.budget(seconds)
+        if watch == AGENTS and "agy" in self.profile.state.get("agents", ()):
+            watch += ("agy",)
         blocked = {}
         while True:
             value = read()
@@ -1217,6 +1250,10 @@ class Run:
             if watch:
                 panes = self.panes()
                 for alias in watch:
+                    if alias == "agy" and any(re.search(row.pattern, self.text(alias), re.M)
+                                               for row in screens_for(alias) if row.outcome == FATAL):
+                        raise StepFailed(Check("agy screen", False,
+                                               "agy login, trust or permission prompt; see capture"))
                     if panes[alias].status != "blocked":
                         blocked.pop(alias, None)
                     elif time.monotonic() - blocked.setdefault(alias, time.monotonic()) > TIMEOUTS.blocked:
@@ -1264,7 +1301,7 @@ def step_build(profile, request, codex):
             if head != saved["commit"]:
                 testbed.fail("profile {} was built from {}; pass --fresh to test {}".format(
                     profile.name, saved["commit"][:7], head[:7]))
-        profile.up(request, AGENTS, launch=False)
+        profile.up(request, profile.state.get("agents", AGENTS), launch=False)
         if reused:
             profile.reset()
         feats = features(profile.namedrop_version())
@@ -1334,9 +1371,10 @@ def step_codex_state(state, fix_first):
 def step_names(r):
     addresses = r.addresses()
     doctor = r.doctor("names")
-    rows = [("aliases", " ".join(sorted(addresses)), "claude codex shell"),
+    agents = tuple(r.profile.state.get("agents", AGENTS))
+    rows = [("aliases", " ".join(sorted(addresses)), " ".join(sorted(("shell",) + agents))),
             ("shell type", (addresses.get("shell") or Address(*[None] * 5)).pane_type, "terminal")]
-    for alias in AGENTS:
+    for alias in agents:
         address = addresses.get(alias) or Address(*[None] * 5)
         rows += [(alias + " registered", address.registered, True),
                  (alias + " selection", address.selection, "available now")]
@@ -1358,7 +1396,7 @@ def step_mention(mention):
         exchange = r.settle(lambda: r.store.exchange(mention.sender, since), exchange_done,
                             TIMEOUTS.round_trip)
         r.save("exchange.json", [hop._asdict() for hop in exchange.hops] or {"roots": exchange.root_count})
-        idle = [alias for alias in AGENTS
+        idle = [alias for alias in r.profile.state.get("agents", AGENTS)
                 if not r.wait_agent(alias, ("idle", "done"), TIMEOUTS.idle)]
         if len(exchange.hops) > 1:
             r.settle(lambda: r.transcript(mention.sender),
@@ -1407,27 +1445,71 @@ OUTCOME_FOR = {"plain": "Codex's shared app-server warning appeared and cleared 
                "no-daemon": "Codex ran with --no-daemon."}
 
 
-def plan(mode):
+def step_agy_ready(r):
+    r.profile.launch("agy", launch_command("agy", r.mode, os.environ))
+    first = r.settle_screens("agy")
+    # herdr agent prompt answers agent_not_found until Herdr has recognised the pane as agy.
+    if not r.wait_agent("agy", ("idle", "done"), TIMEOUTS.label):
+        raise StepFailed(Check("agy detected", False, "Herdr never reported agy idle in its pane"))
+    session = r.warm_up("agy")
+    if not session:
+        raise StepFailed(Check("agy session", False, "agy did not bind after its first prompt"))
+    result = r.profile.namedrop("name", "@agy", "--pane", r.pane("agy"), "--type", "agent", "--human")
+    r.save("name-agy.txt", result.stdout)
+    if result.returncode:
+        raise StepFailed(Check("agy name", False, "naming failed after agy's first prompt"))
+    r.profile.state["named_agy"] = True
+    r.profile.save()
+    # Naming changes the roster. The next prompt proves that agy sees itself as @agy.
+    r.prompt("agy", AGY_SELF_PROMPT, TIMEOUTS.warm_up)
+    tx = r.transcript("agy")
+    return [fields("agy ready", [("first prompt bound session", bool(session), True),
+                                  ("knows it is @agy", has_word("agy", last_answer(tx)), True)]),
+            Check("agy screens", True, "agy answered " + (", ".join(first.answered) or "no screens"))]
+
+
+AGY_MENTIONS = (
+    Mention("agy", "claude", "pong", "Use the Namedrop skill to send @claude a request to reply "
+            "with the single word pong. Run the Namedrop send command with BypassSandbox true. "
+            "Wait for the reply and acknowledge it once, including the word pong."),
+    Mention("claude", "agy", "ping", "Ask @agy to reply with the single word ping."),
+)
+
+
+def plan(mode, with_agy=False):
     steps = [Step("first-run", "first run", "4-5", step_first_run, "")]
     for index, state in enumerate(mode.journey):
         title = "codex fix" if index else TITLES[state]
         steps.append(Step("codex-" + ("fix" if index else state), title, "6",
                           step_codex_state(state, fix_first=index > 0),
                           OUTCOME_FOR[mode.name] if index == len(mode.journey) - 1 else ""))
-    return tuple(steps + [
+    if with_agy:
+        steps.append(Step("agy-ready", "agy ready + first prompt", "A1", step_agy_ready, ""))
+    steps += [
         Step("names", "names", "6", step_names, ""),
         Step("hooks", "hooks", "", step_hooks, ""),
         Step("claude-to-codex", "claude to codex", "7", step_mention(MENTIONS[0]),
              "Mentions went both ways between Claude and Codex, and each reply arrived once."),
         Step("codex-to-claude", "codex to claude", "8", step_mention(MENTIONS[1]), ""),
         Step("terminal", "terminal", "9", step_terminal, "@shell ran a command for Claude."),
+    ]
+    if with_agy:
+        steps += [
+            Step("agy-hooks", "agy hooks loaded", "A2",
+                 lambda r: judge_hooks("agy", r.transcript("agy")), "agy loaded Namedrop's hooks."),
+            Step("agy-to-claude", "agy to claude", "A3", step_mention(AGY_MENTIONS[0]),
+                 "agy's request and Claude's reply arrived once and settled."),
+            Step("claude-to-agy", "claude to agy", "A4", step_mention(AGY_MENTIONS[1]),
+                 "Claude's request and agy's reply arrived once and settled."),
+        ]
+    return tuple(steps + [
         Step("settled", "settled", "10", step_settled, ""),
     ])
 
 
 def models_seen(r):
     models = {}
-    for alias in AGENTS:
+    for alias in r.profile.state.get("agents", AGENTS):
         try:
             found = r.transcript(alias).models
         except (StepFailed, RuntimeError, OSError):
@@ -1465,7 +1547,8 @@ def run(profile, request, codex, keep, lane=None):
             r = Run(profile, mode, evidence, lane.budget if lane else TIMEOUTS.run)
             r.request, r.feats = request, feats
             try:
-                drive(r, *((lane.setup, lane.checks) if lane else (plan(mode), ())), results)
+                drive(r, *((lane.setup, lane.checks) if lane else
+                           (plan(mode, "agy" in profile.state.get("agents", ())), ())), results)
             except KeyboardInterrupt:
                 results.append(StepResult(Step("interrupted", "interrupted", "", None, ""),
                                           (Check("run", False, "interrupted with Ctrl-C"),), 0))

@@ -28,10 +28,12 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rex_lane
 import source as sources
+import agy
 
 KIT = Path(__file__).resolve().parent.parent
 VERSION = 1
-AGENTS = ("claude", "codex")
+DEFAULT_AGENTS = ("claude", "codex")
+AGENTS = DEFAULT_AGENTS + ("agy",)
 REQUIRED_TOOLS = ("herdr", "git", "cargo")
 OPTIONAL_TOOLS = ("node", "rustc", "cc")
 TOOLS = REQUIRED_TOOLS + AGENTS + OPTIONAL_TOOLS + ("python3",)
@@ -45,6 +47,8 @@ PANES = (
     PaneSpec("claude", "agent", "TESTBED_CLAUDE_CMD", "claude", (("shell", "right"),)),
     PaneSpec("codex", "agent", "TESTBED_CODEX_CMD", "codex --no-daemon",
              (("claude", "down"), ("shell", "right"))),
+    PaneSpec("agy", "agent", "TESTBED_AGY_CMD", "agy",
+             (("codex", "right"), ("claude", "down"), ("shell", "right"))),
 )
 
 
@@ -347,7 +351,7 @@ class Profile:
         if self.dir == real_home or self.dir in real_home.parents:
             fail("profile must be a dedicated directory, never HOME or its ancestors")
         protected = [real_home / name for name in
-                     (".config", ".local", ".claude", ".codex", ".cargo", ".rustup", "Library")]
+                     (".config", ".local", ".claude", ".codex", ".gemini", ".herdr", ".cargo", ".rustup", "Library")]
         protected.extend(Path(os.environ[key]).expanduser().resolve() for key in
                          ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "CODEX_HOME",
                           "CLAUDE_CONFIG_DIR", "CARGO_HOME", "RUSTUP_HOME") if os.environ.get(key))
@@ -389,6 +393,8 @@ class Profile:
             fail("profile {} never finished setup; run ./testbed up --profile {}".format(
                 self.name, self.name))
         env = clean_environment(self.dir, self.socket, self.state["toolchain"])
+        if "agy" in self.state.get("agents", ()):
+            env.update(agy.SSH)
         # So env.sh, `testbed shell` and every command the testbed runs in a Rex lane profile
         # see the Rex lane's environment.
         return rex_environment(env, self.dir) if self.state.get("purpose") == "rex" else env
@@ -440,10 +446,35 @@ class Profile:
         auth = claude_auth(self.login) if "claude" in agents else None
         if "claude" in self.state.get("tools", {}) and self.state.get("claude_auth", "legacy") != auth \
                 and self.running():
-            # A Claude Code already running keeps its login, and launch never restarts it.
             fail("profile {} runs Claude Code, which keeps the login it started with. Run ./testbed "
                  "stop --profile {} first; the next start launches Claude Code again.".format(
                      self.name, self.name))
+        if "agy" in agents:
+            if auth == "default":
+                fail("agy isolation forbids --claude-default-login because it links the host keychain")
+            source = agy.auth_dir(testbed_home())
+            previous = self.state.get("agy_auth_dir")
+            if previous and previous != str(source):
+                fail("agy auth directory changed; use --fresh to select another login")
+            # Remove legacy Claude keychain links before any agy command can start.
+            self.auth_links(None)
+            agy.seed(self.dir / "home", self.repo, source)
+            self.state["agy_auth_dir"] = str(source)
+            wrappers = self.dir / "wrappers"
+            if wrappers.is_symlink():
+                fail("profile wrappers must not be a symlink")
+            wrappers.mkdir(exist_ok=True, mode=0o700)
+            launcher = wrappers / "agy"
+            write_if_changed(launcher, agy.wrapper(self.dir / "home", tools["agy"]))
+            launcher.chmod(0o700)
+            tools["agy"] = str(launcher)
+        else:
+            tools.pop("agy", None)
+            if self.state.get("agy_auth_dir"):
+                if self.running():
+                    fail("stop the profile before removing agy so its refreshed token can be saved")
+                self.sync_agy_auth()
+                self.state.pop("agy_auth_dir")
         self.state.pop("claude_account", None)
         if auth == "token":
             tools["claude"] = self.claude_wrapper(tools["claude"])
@@ -658,6 +689,11 @@ class Profile:
             say("Server already stopped: " + self.name)
         rex_lane.Lane(self, fail, say).stop()
         self.kill_leftovers()
+        self.sync_agy_auth()
+
+    def sync_agy_auth(self):
+        if self.state.get("agy_auth_dir"):
+            agy.copy_back(self.dir / "home", Path(self.state["agy_auth_dir"]))
 
     def leftover_pids(self):
         """Processes that still run under this profile: agent CLIs, Codex's daemons."""
@@ -775,7 +811,8 @@ class Profile:
         installed = self.state.get("integrations") or []
         for kind in agents:
             if kind not in installed:
-                self.run(["herdr", "integration", "install", kind], capture=False)
+                integration = "antigravity-cli" if kind == "agy" else kind
+                self.run(["herdr", "integration", "install", integration], capture=False)
                 installed.append(kind)
                 self.state["integrations"] = installed
                 self.save()
@@ -886,6 +923,9 @@ class Profile:
             self.state.pop("named_" + spec.alias, None)
             self.save()
         for spec in wanted:
+            # agy binds at its first prompt. The scripted lane names it after that turn.
+            if spec.alias == "agy":
+                continue
             if not self.state.get("named_" + spec.alias):
                 command = ["namedrop", "name", "@" + spec.alias, "--human", "--type", spec.kind]
                 code, text = self.in_pane(panes[spec.alias], shlex.join(command), "name-" + spec.alias)
@@ -931,13 +971,13 @@ class Profile:
             return
         if not command.strip():
             fail("the launch command for @{} must not be empty".format(alias))
-        if alias == "claude":
+        if alias in ("claude", "agy"):
             words = shlex.split(command)
-            if words[0] != "claude":
-                fail("the launch command for @claude must start with claude, the profile's command "
-                     "that signs in with the testbed token: " + command)
+            if not words or words[0] != alias:
+                fail("the launch command for @{} must start with {}, the profile's isolated "
+                     "launcher".format(alias, alias))
             # The pane's PATH may not start with bin, so the profile's claude is named in full.
-            command = shlex.join([str(self.dir / "bin/claude")] + words[1:])
+            command = shlex.join([str(self.dir / "bin" / alias)] + words[1:])
         # No exec: when the CLI exits, the pane keeps its shell and the error stays
         # on screen, and the next `up` sees no agent in the pane and starts it again.
         self.type_line(pane, command)
@@ -1091,7 +1131,7 @@ def requested_source(args):
 
 def chosen_agents(text, saved):
     if text is None:
-        return tuple(saved or AGENTS)
+        return tuple(saved or DEFAULT_AGENTS)
     agents = tuple(dict.fromkeys(part.strip() for part in text.split(",") if part.strip()))
     if not agents or any(agent not in AGENTS for agent in agents):
         fail("--agents takes a comma-separated list of: " + ", ".join(AGENTS))
@@ -1178,6 +1218,11 @@ def cmd_test(args):
         import dailyuse
         lane = dailyuse.lane()
     profile, request = profile_for(args, prefix="test-upgrade-" if args.upgrade_check else "test-")
+    agents = chosen_agents(args.agents, profile.state.get("agents"))
+    if not set(DEFAULT_AGENTS).issubset(agents):
+        fail("test needs claude,codex; add agy with --agents claude,codex,agy")
+    if lane and "agy" in agents:
+        fail("agy is supported by the CHECKLIST lane; daily-use and upgrade agy checks are pending")
     if args.upgrade_check and profile.marker.exists():
         fail("an upgrade check needs a new profile, because its build replaces the release; pass --fresh")
     created = not profile.marker.exists()
@@ -1188,6 +1233,7 @@ def cmd_test(args):
         fail("profile {} runs its server {} Rex; pass --fresh to change lanes".format(
             profile.name, "inside" if profile.state.get("inside_rex") else "outside"))
     profile.state["inside_rex"] = args.inside_rex
+    profile.state.update(agents=list(agents))
     profile.save()
     passed = run_test(profile, lambda: livetest.run(profile, request, args.codex, args.keep, lane))
     sys.exit(0 if passed else 1)
@@ -1200,8 +1246,12 @@ def run_test(profile, run):
     try:
         passed = run()
     finally:
-        if profile.state.get("inside_rex") and not passed:
-            discard_failed(profile)
+        try:
+            if profile.marker.exists():
+                profile.sync_agy_auth()
+        finally:
+            if profile.state.get("inside_rex") and not passed:
+                discard_failed(profile)
     return passed
 
 
@@ -1348,11 +1398,14 @@ def compat_line(profile, models=None):
         found = (models or {}).get(name)
         return "{} {}{}".format(label, profile.tool_version(name), " with " + found if found else "")
 
+    labels = [agent("codex", "Codex"), agent("claude", "Claude Code")]
+    if "agy" in profile.state.get("agents", ()):
+        labels.append(agent("agy", "Antigravity CLI"))
     return "- **{}, {}**, Namedrop {} from {}{}: Herdr {}, {}, and {}.".format(
         host_description(), datetime.date.today().isoformat(), profile.namedrop_version(),
         sources.describe(source) if source else "an unknown source",
         ", commit {}".format(commit[:7]) if commit and source and source["kind"] == "ref" else "",
-        profile.tool_version("herdr"), agent("codex", "Codex"), agent("claude", "Claude Code"))
+        profile.tool_version("herdr"), ", ".join(labels[:-1]), labels[-1])
 
 
 def cmd_report(args):
@@ -1407,16 +1460,16 @@ def cmd_check(args):
         ok = False
     else:
         say("ok   python3 {}".format(platform.python_version()))
-    tools = host_tools(os.environ.get("HERDR_BIN"))
+    tools = {} if args.offline else host_tools(os.environ.get("HERDR_BIN"))
     with tempfile.TemporaryDirectory(prefix="nd-tb-check-") as scratch:
         base = Path(scratch)
         for name in ("bin", "home", "codex"):
             (base / name).mkdir()
         link_tools(base / "bin", tools)
         env = clean_environment(base, base / "none.sock", host_toolchain())
-        for name in REQUIRED_TOOLS + AGENTS + OPTIONAL_TOOLS:
+        for name in (() if args.offline else REQUIRED_TOOLS + DEFAULT_AGENTS + OPTIONAL_TOOLS):
             if name not in tools:
-                required = name in REQUIRED_TOOLS + AGENTS
+                required = name in REQUIRED_TOOLS + DEFAULT_AGENTS
                 ok = ok and not required
                 say("{} {} missing from PATH{}".format("FAIL" if required else "warn", name,
                                                        "" if required else " (optional)"))
@@ -1429,10 +1482,35 @@ def cmd_check(args):
     ok = ok and length < 100
     say("{} socket path is {} bytes: {}".format("ok  " if length < 100 else "FAIL", length, socket))
     import selftest
-    ok = selftest.run(KIT) and ok
+    ok = selftest.run(KIT, offline=args.offline) and ok
     say("check passed" if ok else "check FAILED")
     if not ok:
         sys.exit(1)
+
+
+def cmd_agy_login(args):
+    source = agy.auth_dir(testbed_home())
+    program = real_tool("agy", os.environ.get("PATH", ""))
+    if not program:
+        fail("agy-login needs agy on PATH")
+    root = agy.private_path(testbed_home())
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="agy-login-", dir=root) as directory:
+        base = Path(directory).resolve()
+        home, workspace = base / "home", base / "repo"
+        home.mkdir(mode=0o700)
+        workspace.mkdir(mode=0o700)
+        agy.trust(home, workspace)
+        env = dict(clean_environment(base, base / "unused.sock", host_toolchain()), **agy.SSH)
+        say("Sign in to agy in this temporary HOME, then exit agy to save the file login. "
+            "SSH session variables force file token storage; no keychain is linked.")
+        result = subprocess.run(env_command(env, [program]), cwd=workspace, check=False)
+        if result.returncode:
+            fail("agy-login exited {}; no credentials saved".format(result.returncode))
+        contents = {name: agy.read_auth(home / relative) for name, relative in agy.FILES.items()}
+        for name, content in contents.items():
+            agy.atomic_private(source / name, content)
+    say("Saved agy file credentials with mode 0600 in " + str(source))
 
 
 def main():
@@ -1448,7 +1526,10 @@ def main():
         handlers[name] = handler
         return sub
 
-    command("check", cmd_check, "check tools and run the self-test", profile=None)
+    command("check", cmd_check, "check tools and run the self-test", profile=None).add_argument(
+        "--offline", action="store_true", help="skip tool versions and scratch Rex server probes")
+    command("agy-login", cmd_agy_login, "sign agy in once using an isolated HOME and file tokens",
+            profile=None)
     up = command("up", cmd_up, "create or resume a profile with Namedrop installed",
                  profile="profile name (default: derived from the source, such as pr-27)")
     add_source_options(up)
@@ -1458,6 +1539,7 @@ def main():
                    profile="profile name starting with test- (default: test- and the source, "
                            "such as test-pr-27)")
     add_source_options(test)
+    test.add_argument("--agents", help="comma-separated agents (default: claude,codex; opt in to agy)")
     test.add_argument("--codex", choices=("plain", "no-daemon"),
                       help="how Codex starts (default: plain on Namedrop 1.2.0 and later)")
     test.add_argument("--keep", action="store_true", help="keep the profile after a pass")

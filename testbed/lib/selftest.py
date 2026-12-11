@@ -28,6 +28,7 @@ import rex_live
 import rex_remote
 import source as sources
 import selftest_daily
+import selftest_agy
 import testbed
 
 REPO = "ericbust/namedrop"
@@ -1172,6 +1173,7 @@ class TerminalRunner:
     settle = live.Run.settle
 
     def __init__(self, answers, status="idle"):
+        self.profile = SimpleNamespace(state={})
         self.answers = answers
         self.status = status
         self.reads = 0
@@ -1790,7 +1792,7 @@ def check_probe_launches(kit, scratch):
     return "verify probes: second-workspace and update-notice start Claude Code by the profile's path"
 
 
-def run(kit):
+def run(kit, offline=False):
     passed = True
     with tempfile.TemporaryDirectory(prefix="nd-tb-selftest-") as scratch:
         base = Path(scratch)
@@ -1831,7 +1833,12 @@ def run(kit):
                   ("launch after kill", check_launch_after_kill),
                   ("CHECKLIST prompts", lambda: check_checklist_prompts(kit))]
         checks += selftest_daily.checks(base)
+        checks += selftest_agy.checks(base)
+        live_rex = {"Rex lane cleanup", "Rex events log", "Rex live up and down"}
         for label, check in checks:
+            if offline and label in live_rex:
+                print("skip self-test {}: --offline never starts Rex".format(label), flush=True)
+                continue
             try:
                 print("ok   self-test " + check(), flush=True)
             except Exception as error:

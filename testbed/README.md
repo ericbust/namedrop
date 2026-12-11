@@ -158,6 +158,7 @@ minutes. The first build takes most of that.
 | `--inside-rex` | Run the profile's Herdr server in a block of a scratch Rex server, which keeps the block's `REX_*` names in Herdr's environment |
 | `--claude-org NAME` | Allow Claude Code to bill this team or enterprise organization. `up` and `rex up` take it too |
 | `--claude-default-login` | With no token file, use this machine's default Claude Code login. `up` and `rex up` take it too |
+| `--agents claude,codex,agy` | Add an isolated Antigravity CLI pane to `test`, `up`, or `rex up` |
 
 A pass prints the compatibility line to paste into `docs/compatibility.md`
 and deletes the profile. The report itself stays in
@@ -308,6 +309,7 @@ With exactly one profile, every command picks it without `--profile`.
 Options for `up`:
 
 - `--agents claude,codex` picks the agent panes. The default is both.
+- Add `agy` to that list to opt in to Antigravity CLI. See [Antigravity CLI](#antigravity-cli).
 - `--no-launch` creates and names the panes but does not start the CLIs. Run
   `up` again without it to start them.
 - `--fresh` destroys the profile first and installs the same source again. It
@@ -326,6 +328,85 @@ the command as `PROFILE/bin/claude` followed by the other words, each quoted, so
 shell syntax such as `;` or `$VAR` reaches Claude Code as plain arguments.
 `TESTBED_CODEX_CMD` sets the Codex command. A changed command takes effect
 when `up` or `reset` starts the agent again.
+
+### Antigravity CLI
+
+Install `agy` on PATH. Sign in once to a separate file login:
+
+```sh
+testbed/testbed agy-login
+```
+
+From inside `testbed/`, use `./testbed agy-login`. Complete the sign-in flow,
+then exit agy normally. The command creates a temporary HOME and sets
+`SSH_CONNECTION`, `SSH_CLIENT`, and `SSH_TTY`. Antigravity then uses file token
+storage instead of the macOS keychain. The command saves these files with mode
+0600 in `$TESTBED_HOME/antigravity`, normally `~/.namedrop-testbed/antigravity`:
+
+- `antigravity-oauth-token`
+- `credential-user-scope`
+- `onboarding.json`
+
+Set `TESTBED_AGY_AUTH_DIR` for both login and test commands to select another
+directory. Missing or empty files stop profile setup and name `agy-login` as
+the remedy. If you sign in again, use `--fresh` so the profile gets the new login.
+
+Run the Herdr checklist with agy:
+
+```sh
+testbed/testbed test --link . --profile test-agy --fresh --yes --keep --agents claude,codex,agy
+```
+
+The profile copies the login files into its own HOME. It never links them,
+reads the person's `~/.gemini`, or links the login keychain. Its full-path agy
+wrapper pins HOME and all three SSH variables on every launch, including Rex
+launches. An agy profile refuses `--claude-default-login`, which would link
+the person's keychain. Keep the separate Claude test token for these runs.
+Antigravity stays in its default `auto` mode.
+
+Setup merges the workspace's real path into `trustedWorkspaces` in the profile's
+`.gemini/antigravity-cli/settings.json`. Namedrop's installer adds its command
+permission to the same file. The Herdr lane also installs
+`herdr integration install antigravity-cli` inside the profile. The test sends
+a first prompt before naming agy because SessionStart fires at the first
+prompt. A second prompt checks the roster after naming. Hook evidence comes
+from `SYSTEM_MESSAGE` records with source `SYSTEM_SDK` in
+`.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`.
+The policy must occur once per session, and the roster must identify `@agy`.
+
+Each agy round trip requires one request, one reply, one delivery and
+acknowledgement per hop, settled claims, matching transcript answers, and idle
+agents. `Run this command?` or any other agy permission prompt fails
+the step. The driver never approves it. Only the first-run auto-mode notice
+gets Esc; unexpected login or trust screens fail.
+
+Antigravity rewrites its token on refresh. The test returns that token to the
+auth directory atomically with mode 0600 at run completion, including failed
+runs, and after profile shutdown. Stop a kept profile before you reuse its
+login in another run. Use one active profile per agy login to avoid competing
+token refreshes. `stop`, `destroy`, and `rex down` copy back after stopping
+the profile's processes.
+
+`TESTBED_AGY_CMD='agy --model MODEL'` selects another launch command. It must
+start with `agy`; arguments are quoted and the profile's wrapper is always
+used. `up --agents claude,codex,agy` launches agy for manual testing. Send its
+first prompt, then name its pane from `@shell` using
+`namedrop name @agy --pane PANE_ID --type agent`.
+
+`rex up --agents claude,codex,agy` supports isolated agy startup, a first prompt,
+and hook-policy proof. Rex round-trip checks and the Herdr app agy lane remain
+pending. The daily-use and upgrade lanes reject agy until they have matching checks.
+
+To run only offline checks without tool-version calls or scratch Rex servers:
+
+```sh
+testbed/testbed check --offline
+```
+
+This includes fake-file auth, login and wrapper checks, the agy screen table,
+recorded transcript parsing, and delivery gating. The default `check` also
+checks host tool versions and runs its existing scratch Rex probes when Rex
+is available.
 
 ### The Rex lane
 

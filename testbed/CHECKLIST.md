@@ -116,3 +116,39 @@ a branch instead, use `--ref BRANCH` in step 2.
     ```
 
     To delete the profile, run `./testbed destroy`.
+## Antigravity CLI (opt in)
+
+The numbered Claude/Codex checklist remains the default. From the repository
+root, sign in once with `testbed/testbed agy-login`, complete sign-in, and exit
+agy normally. Credentials are saved under `~/.namedrop-testbed/antigravity`
+or `TESTBED_AGY_AUTH_DIR`. The login and every profile launch use an isolated
+HOME and SSH session variables to force file token storage. No real Gemini
+configuration or keychain is linked. See [README.md](README.md#antigravity-cli).
+
+```sh
+testbed/testbed test --link . --profile test-agy --fresh --yes --keep --agents claude,codex,agy
+```
+
+| Step | Evidence |
+| --- | --- |
+| A1: agy ready + first prompt | The composer has a `>` prompt between rules and a `? for shortcuts` footer. The first prompt binds a Herdr session; only then name `@agy`. The names step sees it registered and available. |
+| A2: agy hooks loaded | The session transcript contains `SYSTEM_MESSAGE` / `SYSTEM_SDK` hook context: one selection policy and a roster with `@agy (you)`. Unchanged rosters do not repeat. |
+| A3: agy to claude | agy uses the Namedrop skill and a `namedrop send` command with `BypassSandbox: true`; Claude replies once; both hops settle and agy acknowledges. |
+| A4: claude to agy | Claude sends a mention; agy replies once; both hops settle with matching transcript answers. |
+
+The final settled check includes agy and requires no outstanding deliveries or
+live claims.
+
+A sign-in or trust dialog fails setup. `Run this command?` for a Namedrop
+command fails the step; do not approve it. Only the harmless first-run
+"Auto is now the default agent mode" notice gets Esc.
+
+The profile copies all three auth files and copies its refreshed token back
+atomically with mode 0600 on completion or shutdown. Do not run two profiles
+against the same agy login at once. After a kept run, use
+`testbed/testbed stop --profile test-agy` before starting another profile.
+
+Rex currently covers agy startup and hook-policy proof with
+`testbed/testbed rex up --link . --profile rex-agy --fresh --yes --agents claude,codex,agy`.
+Use `testbed/testbed rex down --profile rex-agy` afterward. Rex agy round trips
+and Herdr app agy steps are pending; they are not claimed by that startup proof.
