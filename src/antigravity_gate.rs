@@ -1,6 +1,8 @@
 mod execution;
 pub use execution::run;
 
+pub(crate) const PRE_TOOL_TIMEOUT_SECS: u64 = 30;
+
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::path::Path;

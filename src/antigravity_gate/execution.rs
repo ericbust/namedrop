@@ -700,7 +700,7 @@ mod tests {
     #[test]
     fn expired_pending_receipts_keep_uncertainty_until_completed_retention_ends() {
         const {
-            assert!(PENDING_EXPIRY > 30);
+            assert!(PENDING_EXPIRY > crate::antigravity_gate::PRE_TOOL_TIMEOUT_SECS as i64);
             assert!(
                 PENDING_EXPIRY
                     > (EXECUTION_LIMIT.as_secs() * 2 + DUPLICATE_MARGIN.as_secs()) as i64
@@ -721,7 +721,7 @@ mod tests {
         };
         db.execute(
             "UPDATE calls SET complete=0, created=?1, answer=?2",
-            params![now() - 43, pending],
+            params![now() - 30, pending],
         )
         .unwrap();
         assert_eq!(

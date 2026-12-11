@@ -167,7 +167,7 @@ pub(super) fn hooks(directory: &Path) -> Result<Value, String> {
         hooks[event] = json!([{"type":"command", "command": super::shell_single_quote(path), "timeout": if event == "Stop" { 1 } else { 10 }}]);
     }
     hooks["PreToolUse"] = json!([{"matcher":"run_command","hooks":[{
-        "type":"command", "command":format!("{} || printf '%s' '{{\"decision\":\"ask\"}}'", super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?)), "timeout":30
+        "type":"command", "command":format!("{} || printf '%s' '{{\"decision\":\"ask\"}}'", super::shell_single_quote(directory.join(super::PRE_TOOL_SCRIPT_FILE).to_str().ok_or("Antigravity hook path is not UTF-8")?)), "timeout":crate::antigravity_gate::PRE_TOOL_TIMEOUT_SECS
     }]}]);
     Ok(hooks)
 }

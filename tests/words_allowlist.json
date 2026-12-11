@@ -2371,10 +2371,10 @@
       "file": "src/antigravity_gate.rs",
       "reason": "Literal state and location flags parsed by the Antigravity command gate, never printed as host prose.",
       "literals": [
-        [59, "--plugin-state"],
-        [79, "--herdr-socket"],
-        [80, "--herdr-workspace"],
-        [81, "--herdr-pane"]
+        [61, "--plugin-state"],
+        [81, "--herdr-socket"],
+        [82, "--herdr-workspace"],
+        [83, "--herdr-pane"]
       ]
     },
     {
