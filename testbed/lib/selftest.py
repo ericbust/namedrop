@@ -349,6 +349,15 @@ def check_rex_live_hooks(scratch):
     turn.write_text("")
     seen = {"agy_turns": {str(turn): turn.stat().st_mtime_ns}}
     assert rex_live.hook_ran(profile, "agy", seen) is None
+    prompt_hook = profile.dir / "home/.gemini/config/skills/namedrop/scripts/user-prompt-submit"
+    prompt_hook.parent.mkdir(parents=True)
+    prompt_hook.write_text(baked.replace(str(state), "/elsewhere"))
+    try:
+        rex_live.hook_ran(profile, "agy", {})
+        raise AssertionError("an agy hook baked to another state directory passed")
+    except RuntimeError as error:
+        assert "not baked to the scratch state directory" in str(error), error
+    prompt_hook.write_text(baked)
     assert "Antigravity turn record" in rex_live.hook_ran(profile, "agy", {})
     host = scratch / "rex-live-host"
     (host / "with").mkdir(parents=True)
@@ -1730,6 +1739,13 @@ def check_rex_prompt():
         assert all(args[1:5] == ("-s", "session", "-b", "block") for args, _ in events)
         assert events[-1][1] >= (max(1, visible_after) if visible_after is not None else 6)
         assert events[-1][1] < 6.2, "missing capture must not wait forever"
+    clock, events = [0.0], []
+    empty = "\u203a Ask Codex to do anything\n  GPT-6-Sol high"
+    with patch.object(rex_live.time, "monotonic", lambda: clock[0]), \
+            patch.object(rex_live.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+        rex_live.type_prompt(lambda *args: events.append((args, clock[0])) or
+                             SimpleNamespace(stdout=empty), "session", "block", "hi")
+    assert events[-1][1] >= 6, "an empty Codex composer must not count as the typed prompt"
     return "Rex prompts: visible and wrapped text precede Enter, one-second input delay, bounded missing-text fallback, no resubmission"
 
 

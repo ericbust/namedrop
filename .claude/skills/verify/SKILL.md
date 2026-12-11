@@ -166,8 +166,7 @@ minutes on 2026-12-11 and a kept rerun about 2. The compatibility line names
 `Antigravity CLI <version>`.
 
 A kept profile remembers its agents, so a rerun without `--agents` still runs agy. The
-daily-use and upgrade lanes refuse agy, and `--fresh` deletes the old profile before that
-refusal. The refreshed agy token returns to the login directory when the run ends, and on
+daily-use and upgrade lanes refuse agy before `--fresh` deletes anything. The refreshed agy token returns to the login directory when the run ends, and on
 `stop`, `destroy` and `rex down`; stop a kept agy profile before another run uses the same
 login. [testbed/README.md](../../../testbed/README.md#antigravity-cli) has the details.
 

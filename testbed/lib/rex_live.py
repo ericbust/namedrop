@@ -324,6 +324,10 @@ def hook_ran(profile, agent, before):
         # A Rex session nobody activated gets no policy; agy's hooks still record each turn.
         for path in agy_turns(profile):
             if before.get("agy_turns", {}).get(str(path)) != path.stat().st_mtime_ns:
+                script = profile.dir / "home/.gemini/config/skills/namedrop/scripts/user-prompt-submit"
+                baked = "--state-directory '{}'".format(state_directory(profile))
+                if baked not in script.read_text():
+                    testbed.fail("agy hook is not baked to the scratch state directory")
                 return "an Antigravity turn record in " + str(path.parent)
         return None
     if agent == "codex":
@@ -351,8 +355,8 @@ def type_prompt(rex, session, block, text):
     deadline = time.monotonic() + 5
     time.sleep(1)
     while True:
-        capture = rex("capture", "-s", session, "-b", block, "--trim").stdout
-        if "".join(text.split()) in "".join(capture.split()):
+        compact = "".join(rex("capture", "-s", session, "-b", block, "--trim").stdout.split())
+        if any(glyph + "".join(text.split()) in compact for glyph in ("\u203a", "\u276f", ">")):
             break
         if time.monotonic() >= deadline:
             time.sleep(1)

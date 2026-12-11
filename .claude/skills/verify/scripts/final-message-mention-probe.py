@@ -105,11 +105,11 @@ def exchange(asker, helper, token, line):
           '--wait', '--until', 'idle', '--until', 'done', '--timeout', '120000')
     # Clearing before the ask has a row would wipe an ask still waiting to submit.
     asked = lambda: rows("select 1 from collaboration_messages where body like :t", t=f'%{token}%')
-    for _ in range(2):
+    for attempt in range(2):
         deadline = time.time() + 20
         while time.time() < deadline and not asked():
             time.sleep(1)
-        if asked():
+        if asked() or attempt:
             break
         # Codex can keep a pasted prompt unsent; one more Enter submits it.
         herdr('agent', 'send-keys', panes[asker], 'enter')
