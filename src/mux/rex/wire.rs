@@ -252,6 +252,16 @@ pub(crate) fn port_ansi(vt: &str) -> Result<String, String> {
                         // screen, so the erase changes nothing the `C` leaves
                         // out, and the cursor stays.
                         ('X', Some(_)) => {}
+                        // A rendered dump may end by placing the input cursor.
+                        ('H', _)
+                            if characters.peek().is_none()
+                                && parameters.split_once(';').is_some_and(|(row, column)| {
+                                    [row, column].iter().all(|value| {
+                                        value
+                                            .parse::<usize>()
+                                            .is_ok_and(|n| (1..=WIDEST_RUN).contains(&n))
+                                    })
+                                }) => {}
                         _ => return refuse(&format!("\u{1b}[{parameters}{last}")),
                     }
                 }

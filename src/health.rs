@@ -1345,6 +1345,31 @@ where
                 HealthRepairKind::ProductAction,
                 format!("Wait for @{alias} to be ready."),
             ),
+            AgentWait::ScreenBusy(_, status) => (
+                HealthSeverity::Notice,
+                format!(
+                    "@{alias}'s screen shows {}. The message waits until the pane shows an empty prompt between turns.",
+                    if *status == AgentState::Blocked {
+                        "a question or permission prompt"
+                    } else {
+                        "a running turn"
+                    }
+                ),
+                if *status == AgentState::Blocked {
+                    HealthRepairKind::HumanDecision
+                } else {
+                    HealthRepairKind::ProductAction
+                },
+                format!("Finish @{alias}'s turn or answer its prompt."),
+            ),
+            AgentWait::Draft(crate::AgentRuntime::Antigravity) => (
+                HealthSeverity::Notice,
+                format!(
+                    "@{alias}'s prompt holds a draft or queued message. Namedrop waits until it is sent or cleared and the turn ends."
+                ),
+                HealthRepairKind::HumanDecision,
+                format!("Send or clear @{alias}'s draft or queued message."),
+            ),
             AgentWait::Draft(_) => (
                 HealthSeverity::Notice,
                 format!(
@@ -1364,27 +1389,21 @@ where
             AgentWait::ScreenUnread(_, why) => (
                 HealthSeverity::Notice,
                 format!(
-                    "Namedrop cannot read @{alias}'s screen in Rex ({why}), so it cannot see that the prompt box is empty, and the message waits until a read works."
+                    "Namedrop cannot read @{alias}'s screen in {host} ({why}), so it cannot see that the prompt box is empty, and the message waits until a read works.",
+                    host = runtime.mux.endpoint().kind.title()
                 ),
                 HealthRepairKind::ProductAction,
                 format!(
                     "Leave @{alias}'s screen on its prompt, or report the escape sequence Namedrop does not read."
                 ),
             ),
-            AgentWait::AntigravityDelivery => (
-                HealthSeverity::Info,
-                "Namedrop cannot type into Antigravity CLI yet, so the message waits".to_owned(),
-                HealthRepairKind::HumanDecision,
-                "Read the queued message with delivery inbox in that pane.".to_owned(),
-            ),
-            AgentWait::PromptBoxUnseen => (
+            AgentWait::PromptBoxUnseen(_) => (
                 HealthSeverity::Info,
                 format!(
-                    "@{alias} finished its turn while its background agents run on, but Namedrop could not find its prompt box to check that it is empty, so the message waits until {} reports @{alias} idle.",
-                    runtime.mux.endpoint().kind.title()
+                    "Namedrop could not find @{alias}'s prompt box to check that it is empty. Leave the pane on its empty prompt so Namedrop can read it again."
                 ),
                 HealthRepairKind::ProductAction,
-                format!("Wait for @{alias} to be ready."),
+                format!("Leave @{alias} on its empty prompt."),
             ),
         };
         let minutes = waited_ms / 60_000;
@@ -1406,15 +1425,18 @@ where
             "agent_status": pane.agent_status,
             "held_by": match wait {
                 AgentWait::Status(_) => "status",
+                AgentWait::ScreenBusy(..) => "screen_busy",
                 AgentWait::Draft(_) => "draft",
-                AgentWait::PromptBoxUnseen => "prompt_box_unseen",
-                AgentWait::AntigravityDelivery => "antigravity_delivery",
+                AgentWait::PromptBoxUnseen(_) => "prompt_box_unseen",
                 AgentWait::ScreenUnread(..) => "screen_unread",
                 AgentWait::SentPrompt => "sent_prompt",
             },
             "queued_at_ms": queued_at_ms,
             "waited_ms": waited_ms,
         });
+        if let AgentWait::ScreenBusy(_, status) = &wait {
+            waiting.diagnostic["screen_status"] = serde_json::json!(status);
+        }
         if let AgentWait::ScreenUnread(_, why) = wait {
             waiting.diagnostic["screen_fault"] = serde_json::Value::String(why);
         }

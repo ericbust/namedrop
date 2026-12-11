@@ -670,6 +670,12 @@ fn a_shell_whose_ancestors_rex_left_out_is_not_found() {
 fn port_ansi_turns_blank_runs_into_spaces_and_refuses_what_the_reader_would_misread() {
     for vt in [
         include_str!("fixtures/vt/claude-empty.vt"),
+        include_str!("../../../tests/fixtures/between-turns/antigravity-1.5.28-done-idle.vt"),
+        include_str!("../../../tests/fixtures/between-turns/antigravity-1.5.28-idle-cleared.vt"),
+        include_str!("../../../tests/fixtures/between-turns/antigravity-1.5.28-idle-draft.vt"),
+        include_str!("../../../tests/fixtures/between-turns/antigravity-1.5.28-idle-empty.vt"),
+        include_str!("../../../tests/fixtures/between-turns/antigravity-1.5.28-working-queued.vt"),
+        include_str!("../../../tests/fixtures/between-turns/antigravity-1.5.28-working.vt"),
         include_str!("fixtures/vt/claude-placeholder.vt"),
         include_str!("fixtures/vt/claude-draft.vt"),
         include_str!("fixtures/vt/codex-empty.vt"),
@@ -702,6 +708,8 @@ fn port_ansi_turns_blank_runs_into_spaces_and_refuses_what_the_reader_would_misr
         ("\u{1b}[2Jgone", "\"\\u{1b}[2J\""),
         ("\u{1b}[?25l", "\"\\u{1b}[?25l\""),
         ("\u{1b}]0;title\u{7}", "\"\\u{1b}]0;title\\u{7}\""),
+        ("\u{1b}[2;3Htext", "\"\\u{1b}[2;3H\""),
+        ("\u{1b}[0;3H", "\"\\u{1b}[0;3H\""),
         ("a\tb", "\"\\t\""),
         ("a\rb", "\"\\r\""),
         ("\u{1b}(B", "\"\\u{1b}(\""),

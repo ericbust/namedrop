@@ -519,3 +519,54 @@ fn observed_scratch_screen() {
     assert!(!plain.text.contains('\x1b'));
     assert!(plain.text.contains(PLACEHOLDER));
 }
+
+#[test]
+fn antigravity_captures_dispatch_through_the_app_adapter() {
+    for (vt, status, deliver) in [
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-idle-empty.vt"),
+            "idle",
+            true,
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-idle-cleared.vt"),
+            "idle",
+            true,
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-idle-draft.vt"),
+            "idle",
+            false,
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-working.vt"),
+            "working",
+            false,
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-working-queued.vt"),
+            "idle",
+            false,
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-done-idle.vt"),
+            "done",
+            true,
+        ),
+    ] {
+        let mut drawn = vt.replace('\n', "\r\n");
+        // Rex dumps use blank runs; the app formatter paints literal spaces.
+        for columns in 1..=80 {
+            drawn = drawn.replace(&format!("\x1b[{columns}C"), &" ".repeat(columns));
+        }
+        let paint = format!("\x18\x1b[!p\x1b[H\x1b[2J{drawn}\x1b[?9001l");
+        dispatch_composer(
+            status,
+            None,
+            false,
+            deliver,
+            AgentRuntime::Antigravity,
+            Some(paint),
+        );
+    }
+}

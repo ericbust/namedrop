@@ -992,27 +992,213 @@ fn a_herdr_screen_read_that_fails_still_delivers_to_an_idle_agent() {
 }
 
 #[test]
-fn antigravity_mail_waits_even_when_idle_and_a_supported_prompt_box_is_visible() {
+fn antigravity_delivers_only_to_an_empty_between_turns_prompt_on_every_host() {
+    let cases = [
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-idle-empty.vt"),
+            "idle",
+            true,
+            "",
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-idle-cleared.vt"),
+            "idle",
+            true,
+            "",
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-idle-draft.vt"),
+            "idle",
+            false,
+            "draft",
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-working.vt"),
+            "working",
+            false,
+            "status",
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-working-queued.vt"),
+            "working",
+            false,
+            "status",
+        ),
+        (
+            include_str!("fixtures/between-turns/antigravity-1.5.28-done-idle.vt"),
+            "done",
+            true,
+            "",
+        ),
+    ];
     for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
-        for status in ["idle", "done", "working"] {
-            let f = Fixture::on(endpoint, AgentRuntime::Codex, status);
-            f.herdr.space.set_agent(
-                "pane-recipient",
-                Some(namedrop::mux::AgentKind::Known(AgentRuntime::Antigravity)),
+        for (screen, status, deliver, held_by) in cases {
+            let f = Fixture::on(endpoint, AgentRuntime::Antigravity, status);
+            f.screen(Some(screen));
+            let (report, typed) = f.drain_report();
+            assert_eq!(
+                typed.len(),
+                usize::from(deliver),
+                "{endpoint} {status} {report:?}"
             );
-            for screen in [None, Some(CODEX_EMPTY), Some(EMPTY_BOX)] {
-                f.screen(screen);
-                let (report, typed) = f.drain_report();
-                assert!(typed.is_empty(), "{endpoint} {status} {report:?}");
-                assert!(f.herdr.keys.lock().unwrap().is_empty());
-                assert!(report.submitted.is_empty());
+            assert!(f.herdr.keys.lock().unwrap().is_empty());
+            if !deliver {
                 let issue = f.long_wait().unwrap();
-                assert_eq!(
-                    issue.explanation,
-                    "Namedrop cannot type into Antigravity CLI yet, so the message waits"
-                );
-                assert_eq!(issue.diagnostic["held_by"], "antigravity_delivery");
+                assert_eq!(issue.diagnostic["held_by"], held_by);
+                assert!(!issue.explanation.contains("background agents"));
             }
         }
+        for (screen, held_by) in [
+            (cases[3].0, "screen_busy"),
+            (cases[4].0, "draft"),
+            ("Run this command?", "prompt_box_unseen"),
+            ("Allow access to this URL?", "prompt_box_unseen"),
+            ("Allow calling this tool?", "prompt_box_unseen"),
+            ("unrecognized screen", "prompt_box_unseen"),
+        ] {
+            let f = Fixture::on(endpoint, AgentRuntime::Antigravity, "idle");
+            f.screen(Some(screen));
+            assert!(f.drain().is_empty(), "{endpoint} {screen}");
+            let issue = f.long_wait().unwrap();
+            assert_eq!(issue.diagnostic["held_by"], held_by);
+            assert!(!issue.explanation.contains("background agents"));
+        }
+        let f = Fixture::on(endpoint, AgentRuntime::Antigravity, "idle");
+        f.screen(None);
+        assert!(f.drain().is_empty());
+        let issue = f.long_wait().unwrap();
+        assert_eq!(issue.diagnostic["held_by"], "screen_unread");
+        for screen in [cases[2].0, cases[4].0] {
+            let f = Fixture::on(endpoint, AgentRuntime::Antigravity, "idle");
+            f.screen(Some(screen));
+            let (held, typed) = f.drain_report();
+            assert!(typed.is_empty());
+            assert_eq!(held.draft_held.len(), 1);
+            f.screen(Some(cases[1].0));
+            let (ready, typed) = f.recheck(&held);
+            assert_eq!(typed.len(), 1);
+            assert!(ready.draft_held.is_empty());
+        }
     }
+}
+
+fn agy_screen_recheck(screen: Option<&str>, held_by: &str) {
+    let clean = include_str!("fixtures/between-turns/antigravity-1.5.28-done-idle.vt");
+    for endpoint in ["socket-a", "rex:socket-a", "hc:socket-a"] {
+        for status in ["idle", "done"] {
+            let f = Fixture::on(endpoint, AgentRuntime::Antigravity, status);
+            f.edge(TurnEdge::Stop, 2_000);
+            f.screen(screen);
+            let (mut held, typed) = f.drain_report();
+            assert!(typed.is_empty());
+            assert_eq!(held.draft_held.len(), 1, "{endpoint} {status}: {held:?}");
+            let issue = f.long_wait().unwrap();
+            assert_eq!(issue.diagnostic["held_by"], held_by);
+            for _ in 0..3 {
+                let (reads, lists) = (f.herdr.screen_reads(), f.herdr.pane_lists());
+                let typed;
+                (held, typed) = f.recheck(&held);
+                assert!(typed.is_empty());
+                assert_eq!(held.draft_held.len(), 1);
+                assert_eq!(f.herdr.screen_reads(), reads + 1);
+                assert_eq!(f.herdr.pane_lists(), lists);
+            }
+            f.screen(Some(clean));
+            let (ready, typed) = f.recheck(&held);
+            assert_eq!(typed.len(), 1, "{endpoint} {status}: {ready:?}");
+            assert!(ready.draft_held.is_empty());
+            assert!(f.herdr.keys.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn antigravity_stale_working_frame_rechecks_without_another_host_event() {
+    agy_screen_recheck(
+        Some(include_str!(
+            "fixtures/between-turns/antigravity-1.5.28-working.vt"
+        )),
+        "screen_busy",
+    );
+}
+
+#[test]
+fn antigravity_unseen_box_rechecks_without_draining_each_tick() {
+    agy_screen_recheck(Some("unknown dialog"), "prompt_box_unseen");
+}
+
+#[test]
+fn antigravity_failed_screen_read_rechecks_on_every_host() {
+    agy_screen_recheck(None, "screen_unread");
+}
+
+#[test]
+fn antigravity_unseen_box_doctor_names_the_screen_action() {
+    let f = Fixture::new(AgentRuntime::Antigravity, "idle");
+    f.screen(Some("unknown dialog"));
+    let issue = f.long_wait().unwrap();
+    assert!(!issue.explanation.contains("report it ready"), "{issue:?}");
+    assert!(issue.explanation.contains("empty prompt"), "{issue:?}");
+    assert!(issue.repair.prompt.contains("empty prompt"), "{issue:?}");
+}
+
+#[test]
+fn antigravity_app_done_note_attests_only_its_exact_session_and_dispatch() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::on("hc:socket-a", AgentRuntime::Antigravity, "done");
+    f.screen(Some(include_str!(
+        "fixtures/between-turns/antigravity-1.5.28-done-idle.vt"
+    )));
+    let typed = f.drain();
+    assert_eq!(typed.len(), 1);
+    let sender = typed[0]
+        .split_once(" from ")
+        .unwrap()
+        .1
+        .split_once(". Its trusted details")
+        .unwrap()
+        .0;
+    let note = format!(
+        ": Namedrop message {} waiting from {sender}. Read Namedrop hook context. If absent, run namedrop delivery inbox.",
+        namedrop::lower_hex(&Sha256::digest(typed[0].as_bytes()))
+    );
+    let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
+    let payload = json!({"hookEventName":"PreInvocation", "conversationId":SESSION, "rootConversationId":SESSION,
+        "transcriptPath":concat!(env!("CARGO_MANIFEST_DIR"), "/experimental/agy/fixtures/transcript.jsonl"),
+        "invocationNum":0, "initialNumSteps":1, "lastUserInput":note});
+    let presented = || {
+        rusqlite::Connection::open(f.root.join("namedrop.sqlite3")).unwrap()
+            .query_row("SELECT COUNT(*) FROM delivery_attempt_state WHERE pointer_presented_at_ms IS NOT NULL", [], |row| row.get::<_, i64>(0)).unwrap()
+    };
+    let invoke = |payload: &serde_json::Value| {
+        adapter
+            .render(namedrop::execute_user_prompt_submit_hook(
+                &adapter.normalize(&payload.to_string()).unwrap(),
+                &f.runtime(),
+            ))
+            .unwrap_or_else(|| json!({}))
+            .to_string()
+    };
+    for (key, value) in [
+        ("conversationId", "wrong-session".to_owned()),
+        ("lastUserInput", note.replacen("waiting", "changed", 1)),
+        ("lastUserInput", format!("draft {note}")),
+    ] {
+        let mut wrong = payload.clone();
+        wrong[key] = json!(value);
+        wrong["rootConversationId"] = wrong["conversationId"].clone();
+        assert!(!invoke(&wrong).contains("Namedrop verification:"));
+        assert_eq!(presented(), 0);
+    }
+    let context = invoke(&payload);
+    assert!(context.contains("Namedrop verification:"), "{context}");
+    assert!(context.contains("Are the tests green?"), "{context}");
+    assert!(
+        context.contains("your final message is your reply"),
+        "{context}"
+    );
+    assert!(context.contains("BypassSandbox"), "{context}");
+    assert_eq!(presented(), 1);
+    assert!(!invoke(&payload).contains("Namedrop verification:"));
+    assert_eq!(presented(), 1);
 }
