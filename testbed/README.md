@@ -611,7 +611,7 @@ The real `~/.gemini` is snapshotted. Any change to its `config` directory,
 fails safety, as does a lane marker anywhere in it. Logs and other files that
 your own running agy writes are reported as information. Snapshots retain
 hashes and metadata without credential contents. Every agy lane sets
-`AGY_CLI_DISABLE_AUTO_UPDATE=1`, so agy never updates the shared executable in
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`, so agy never updates the shared executable in
 `~/.local/bin` during a run.
 
 The driver submits each prompt with the app's `terminal.send`, the call

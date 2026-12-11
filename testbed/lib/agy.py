@@ -10,7 +10,7 @@ import tempfile
 SSH = {"SSH_CONNECTION": "127.0.0.1 50000 127.0.0.1 22",
        "SSH_CLIENT": "127.0.0.1 50000 22", "SSH_TTY": "/dev/ttys999"}
 # agy updates itself beside the shared executable in ~/.local/bin unless told not to.
-ENV = dict(SSH, AGY_CLI_DISABLE_AUTO_UPDATE="1")
+ENV = dict(SSH, AGY_CLI_DISABLE_AUTO_UPDATE="true")
 FILES = {
     "antigravity-oauth-token": ".gemini/antigravity-cli/antigravity-oauth-token",
     "credential-user-scope": "Library/Application Support/antigravity/credential-user-scope",
