@@ -384,10 +384,11 @@ Antigravity rewrites its token on refresh. The test returns that token to the
 auth directory atomically with mode 0600 at run completion, including failed
 runs, and after profile shutdown. Stop a kept profile before you reuse its
 login in another run. Use one active profile per agy login to avoid competing
-token refreshes. `stop`, `destroy`, and `rex down` copy back after stopping
+token refreshes. `stop`, `destroy`, `rex down`, and `hc down` copy back after stopping
 the profile's processes.
 
-`TESTBED_AGY_CMD='agy --model MODEL'` selects another launch command. It must
+`TESTBED_AGY_CMD='agy --model MODEL'` selects another launch command in the
+Herdr and Rex lanes. It must
 start with `agy`; arguments are quoted and the profile's wrapper is always
 used. `up --agents claude,codex,agy` launches agy for manual testing. Send its
 first prompt, then name its pane from `@shell` using
@@ -401,7 +402,8 @@ judges for once-only deliveries, settled claims, and transcript replies to
 all four round trips. It also checks agy's once-only policy and self roster. The
 cross-session driver names agy in session A and includes it in roster,
 address-list and nonrecipient checks. Its routes still use Claude and Codex.
-The Herdr app agy lane remains pending. The daily-use and upgrade lanes reject
+The [Herdr app lane](#the-herdr-app-lane) also supports agy with
+`hc test --agents claude,codex,agy`. The daily-use and upgrade lanes reject
 agy until they have matching checks.
 
 To run only offline checks without tool-version calls or scratch Rex servers:
@@ -484,10 +486,11 @@ any Codex app server, and keeps the profile. No Herdr runs on this lane.
 ./testbed hc up --link /path/to/namedrop --fresh --yes
 ./testbed hc down --profile hc-namedrop
 ./testbed hc test --link /path/to/namedrop --fresh --yes
+./testbed hc test --link /path/to/namedrop --fresh --yes --agents claude,codex,agy
 python3 -B ../tests/hc_popups.py --link /path/to/namedrop --fresh --yes
 ```
 
-Run the first three commands from `testbed/`. The default profile is
+Run the `./testbed` commands from `testbed/`. The default profile is
 `hc-<checkout basename>`; `--profile hc-NAME` selects another. This lane needs
 Python 3.12 or newer, macOS Apple silicon, a GUI login session, Claude Code at
 `~/.local/bin/claude`, and a signed-in `codex-personal` launcher under `~/.local/bin`.
@@ -497,6 +500,14 @@ It reads `~/.namedrop-testbed/claude-oauth-token`, or `NAMEDROP_TESTBED_CLAUDE_T
 Both `up` and `test` require `claude auth status --json` to report `oauth_token`
 before any prompt. There is no default-login fallback. Allow 10 to 20 minutes for a cold release
 build and the real-agent exchanges. Every run bills a few real turns.
+
+`hc up` and `hc test` accept `--agents`. The default is `claude,codex`.
+An existing profile remembers its selection. `hc test` requires both Claude
+and Codex; add agy with `--agents claude,codex,agy`. Changing a running
+profile's selection requires `hc down` first or `--fresh --yes`.
+For agy, install its executable on PATH and create the separate file login
+with `testbed/testbed agy-login` from the repository root. See
+[Antigravity CLI](#antigravity-cli) for `TESTBED_AGY_AUTH_DIR` and login setup.
 
 `up` downloads and verifies herdr-core 0.1.23 and Herdr app 0.1.20 through
 `experimental/hc/spike/probe.py setup`, builds the checkout's release archive,
@@ -526,7 +537,7 @@ at least 120 columns and 40 rows. A smaller pane fails immediately with its
 address, actual size and scratch layout path. `agent-sizes.jsonl` retains
 successful size observations. No personal window or layout is resized.
 
-Both agents use personal billing with `DISABLE_AUTOUPDATER=1`.
+Claude and Codex use personal billing with `DISABLE_AUTOUPDATER=1`.
 Claude uses the profile's scratch HOME and scratch `CLAUDE_CONFIG_DIR` under the lane root,
 through the same personal-account token wrapper as the Herdr lane.
 Its theme, onboarding and work-folder trust are seeded with the shared testbed helpers.
@@ -548,9 +559,12 @@ Personal HOME links may target regular executable files under the resolved
 `~/.local/share/claude/versions/` or the resolved Codex release `bin/` directory.
 The driver resolves both directories once at startup and uses these inputs read-only.
 This covers Claude's URL-handler app and Codex's arg0 helpers regardless of link location.
-Codex's single `auth.json` link is the only other personal-file allowance.
+With agy selected, its exact resolved executable is also allowed as a file
+link. `agy-isolation.json` pins that executable and its scratch wrapper.
+Codex's single `auth.json` link is the only credential-link allowance.
 Directory links into personal HOME always fail, including links to `~/.local/bin`,
-`~/.claude` and the allowed executable directories themselves. All other link targets
+`~/.claude`, `~/.gemini`, and the allowed executable directories themselves.
+Even executable files under the real `~/.gemini` are refused. All other link targets
 must stay inside the lane. `codex-isolation.json` records the resolved executable
 that the scratch Codex launcher runs, so a personal launcher update cannot change the pin.
 The driver saves its safety baseline before starting any core, app, bridge or agent.
@@ -584,9 +598,24 @@ receives Down then Enter to select "Trust all and continue". The driver parks
 and kills that terminal, restarts Codex in a new tab, and records
 `codex-trust-restart.json`. A second hook review fails instead of looping.
 
-`test` names both agents with `namedrop name` and immediately fails on any open
+With agy selected, setup copies its three file-login files into the lane's
+own `home/` before the archive installer runs. It seeds `trustedWorkspaces`
+for the scratch work folder. The full-path wrapper pins that HOME and
+`SSH_CONNECTION`, `SSH_CLIENT`, and `SSH_TTY` so agy uses file storage.
+No Gemini configuration or keychain is linked. The refreshed token returns
+atomically with mode 0600 after shutdown, on a pass, failure, interrupt, or
+`hc down`. A copy-back failure fails cleanup and preserves the report.
+Stop a kept `hc up` profile before reusing its login elsewhere.
+The real `~/.gemini` is protected: any change fails safety, and snapshots
+retain hashes and metadata without credential contents.
+
+The driver types prompt keys, waits until the text is visible in the
+composer, then sends one Enter. It never retries submission. This also avoids
+Codex 0.175 dropping Enter when text and Enter arrive together.
+
+`test` names every selected agent with `namedrop name` and immediately fails on any open
 `attention-integration-package-*` item, printing its summary and saving `integration-attention.json`.
-It requires both registered
+It requires all selected agents to have registered
 sessions in `address list`, then checks launcher files, pane Doctor and fresh
 bridge heartbeat. Doctor entries at severity `info` print as information; any
 other severity fails, including `ND-HC-*`. It sends the CHECKLIST `pong` and
@@ -598,6 +627,18 @@ The note's digest must equal SHA256 of that hop's full pointer and JSON-quoted b
 as `src/pointer/hc_note.rs` computes it. A Claude Stop must occur after that delivery's
 recorded prompt and before the next prompt; the warm-up Stop does not count.
 The captured note is also executed in isolated interactive zsh, bash and sh.
+With agy selected, its first prompt binds the session before `namedrop name`
+names `@agy`. A second prompt checks its own name. The extra checks read its
+scratch `transcript_full.jsonl`: `SYSTEM_MESSAGE` records from `SYSTEM_SDK`
+must contain one policy and a roster with `@agy (you)`, with no repeated
+unchanged roster. The lane runs agy to Claude (`pong`) and Claude to agy
+(`ping`) through the same delivery, final-message, settled-claim, and no-retry
+checks. The final backlog check requires agy to be idle or done too.
+`ScreenWatch` handles agy's startup and exchange screens. Login, trust, and
+permission dialogs fail without approval. Only the "Auto is now the default
+agent mode" notice receives Esc. A transient automatic sign-in gets the
+shared three-second grace period.
+
 It focuses the target pane and opens every popup through `mod.open` of
 `namedrop-<action>`. Each case reads its first screen and checks that closing
 removes the terminal and process. No panel is required.

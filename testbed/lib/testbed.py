@@ -1568,6 +1568,7 @@ def main():
     hc = command("hc", cmd_hc, "test the Herdr app with a scratch core and real personal-account agents",
                  profile="profile name starting with hc- (default: hc- and the checkout name)")
     hc.add_argument("action", choices=("up", "down", "test"))
+    hc.add_argument("--agents", help="comma-separated agents (default: claude,codex; opt in to agy)")
     hc.add_argument("--link", help="checkout to build, including uncommitted edits")
     hc.add_argument("--fresh", action="store_true", help="stop and replace this hc profile first")
     hc.add_argument("--yes", action="store_true", help="confirm replacing the scratch profile")

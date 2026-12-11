@@ -18,6 +18,7 @@ from unittest import mock
 sys.dont_write_bytecode = True
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'testbed/lib'))
+import agy
 import hc_lane
 import hc_live
 import livetest
@@ -29,6 +30,7 @@ class ScratchSafety(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix='hc-offline-', dir='/tmp')
         self.addCleanup(self.temporary.cleanup)
         self.home = Path(self.temporary.name).resolve()
+        self.enterContext(mock.patch.object(hc_lane, 'REAL_HOME', self.home / 'personal-home'))
         with mock.patch.dict(os.environ, {'TESTBED_HOME': str(self.home)}):
             self.profile = testbed.Profile('hc-unit')
             self.profile.create()
@@ -434,21 +436,30 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             address = params.get('terminal')
             if method == 'terminal.run':
                 address = 't' + str(len(launches) + 2)
-                agent = 'codex' if params['argv'][0].endswith('codex-personal') else 'claude'
+                agent = ('agy' if params['argv'][0].endswith('/agy') else
+                         'codex' if params['argv'][0].endswith('codex-personal') else 'claude')
                 review = agent == 'codex' and (repeat_review or not any(a == 'codex' for a, _ in launches))
                 launches.append((agent, params))
                 size = params.get('size', {'cols': 200, 'rows': 120})
                 panes[address] = dict(size, address=address, state='live', reported=True,
-                    status={'state': 'idle'}, turn=0, labels={}, review=review)
+                    status={'state': 'idle'}, turn=0, labels={}, review=review, draft='', agent=agent)
                 return {'address': address}
             pane = panes[address]
             if method == 'terminal.get':
                 return pane
             if method == 'terminal.read':
                 return {'text': 'Hooks need revie\n› 1. Review hooks\n2. Trust all and\ncontinue'
-                        if pane['review'] else '  GPT · /tmp'}
+                        if pane['review'] else ('───\n> ' + pane['draft'] + '\n───\n? for shortcuts'
+                        if pane['agent'] == 'agy' else '  GPT · /tmp\n❯ ' + pane['draft'])}
             if method == 'terminal.keys':
-                keys.extend(params['keys'])
+                if pane['review']:
+                    keys.extend(params['keys'])
+                elif params['keys'] == ['enter']:
+                    pane['turn'] += 1
+                    pane['status'] = {'state': 'done'}
+                    pane['draft'] = ''
+                else:
+                    pane['draft'] = ''.join(' ' if key == 'space' else key for key in params['keys'])
             elif method == 'terminal.kill':
                 pane['state'] = 'finished'
             elif method == 'terminal.send':
@@ -481,6 +492,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
         for patch in (mock.patch.object(hc_lane, 'REAL_HOME', account),
                       mock.patch.object(hc_live, 'claude_environment', return_value={}),
                       mock.patch.object(hc_live, 'codex_environment', return_value={}),
+                      mock.patch.object(hc_live, 'agy_environment', return_value={}),
                       mock.patch.object(hc_live, 'records', return_value=[{'input': {'hook_event_name': 'SessionStart'}}]),
                       mock.patch.object(hc_live.time, 'sleep'),
                       mock.patch.object(self.lane, 'app', side_effect=app),
@@ -496,8 +508,8 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             content = (self.lane.root / 'work' / name).read_bytes()
             self.assertEqual(content, (testbed.KIT / 'seed' / name).read_bytes())
             self.assertNotRegex(content.decode(), r'(?i)\b(?:never|do not|don\x27t)\b[^\n]*\b(?:send|reply|complete)\b')
-        prompts = [c.args[1]['text'] for c in self.lane.rpc.ok.call_args_list
-                   if c.args[0] == 'terminal.send']
+        prompts = [''.join(c.args[1]['keys']) for c in self.lane.rpc.ok.call_args_list
+                   if c.args[0] == 'terminal.keys' and c.args[1]['keys'] == ['h', 'i']]
         self.assertEqual(prompts, [livetest.WARM_UP_PROMPT] * 2)
         self.assertEqual(livetest.WARM_UP_PROMPT, 'hi')
 
@@ -519,7 +531,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"%s"}'
             self.assertTrue(params['no_parent'])
         calls = self.lane.rpc.ok.call_args_list
         self.assertEqual([c.args[1]['terminal'] for c in calls if c.args[0] == 'terminal.kill'], ['t3'])
-        self.assertEqual([c.args[1]['terminal'] for c in calls if c.args[0] == 'terminal.send'], ['t2', 't4'])
+        self.assertEqual([c.args[1]['terminal'] for c in calls if c.args[0] == 'terminal.keys' and c.args[1]['keys'] == ['h', 'i']], ['t2', 't4'])
         self.lane.app.assert_any_call('terminal.park', terminal='t3')
         receipt = json.loads((self.lane.root / 'codex-trust-restart.json').read_text())
         self.assertEqual(receipt['reason'], 'restarted for trust')
@@ -729,7 +741,7 @@ class FailedReports(unittest.TestCase):
                                    profile=SimpleNamespace(marker=marker), state={})
             with mock.patch.object(hc_live, 'up', side_effect=RuntimeError('GUI login unavailable')), \
                  mock.patch.object(hc_live, 'Lane', return_value=fake), \
-                 mock.patch.object(hc_live, 'profile_named'), \
+                 mock.patch.object(hc_live, 'profile_named', return_value=SimpleNamespace(state={})), \
                  mock.patch.object(hc_live, 'down') as down, \
                  mock.patch.object(hc_lane, 'snapshot', return_value={}), \
                  mock.patch.object(hc_lane, 'claude_link', return_value='personal/claude'), \
@@ -1167,7 +1179,8 @@ class RoundFiveCleanup(unittest.TestCase):
     def test_installed_build_with_changed_head_refuses_before_host_start(self):
         (self.lane.root / 'source.json').write_text('{"head":"old-head"}')
         self.lane.state['hc_installed'] = True
-        with mock.patch.object(hc_lane.subprocess, 'check_output', return_value='new-head\n'), \
+        with mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
+             mock.patch.object(hc_lane.subprocess, 'check_output', return_value='new-head\n'), \
              mock.patch.object(self.lane, 'setup', side_effect=AssertionError('host startup reached')) as setup:
             with self.assertRaisesRegex(RuntimeError, 'was built from old-head.*pass --fresh'):
                 hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
@@ -1233,6 +1246,15 @@ class TypedMentionReceipts(unittest.TestCase):
                 self.seed()
             return {'started': True}
         if method == 'terminal.keys':
+            if params['keys'] == ['enter']:
+                self.sent.append({'terminal': params['terminal'], 'text': self.input})
+                if self.deliver:
+                    self.seed()
+                return {}
+            if len(params['keys']) > 2:
+                self.input = ''.join(' ' if key == 'space' else key for key in params['keys'])
+                self.escape_count = 0
+                return {}
             self.keys.append(params)
             self.escape_count += 1
             if self.rewind:
@@ -1921,6 +1943,252 @@ class RoundNineLinks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
                 lane.validate_home()
 
+
+
+class AntigravityLane(unittest.TestCase):
+    setUp = ScratchSafety.setUp
+    agent_start_fixture = ScratchSafety.agent_start_fixture
+
+    def seed_agy(self):
+        source = self.home / 'auth'
+        for name in agy.FILES:
+            agy.atomic_private(source / name, ('fake-' + name).encode())
+        self.lane.state.update(agents=['claude', 'codex', 'agy'], agy_auth_dir=str(source))
+        agy.seed(self.lane.root / 'home', self.lane.root / 'work', source)
+        return source, self.lane.root / 'home' / agy.FILES[agy.TOKEN]
+
+    def test_invalid_test_selection_cannot_destroy_a_fresh_profile(self):
+        for requested in ('codex,agy', 'claude,codex,typo'):
+            with mock.patch.object(hc_live, 'profile_named', return_value=self.profile), \
+                 mock.patch.object(self.lane, 'stop') as stop, \
+                 mock.patch.object(self.profile, 'owned') as owned:
+                with self.assertRaises(RuntimeError):
+                    hc_live.run(REPO, self.profile.name, fresh=True, yes=True, agents=requested)
+                stop.assert_not_called()
+                owned.assert_not_called()
+                self.assertTrue(self.profile.marker.exists())
+
+    def test_startup_failure_returns_token_before_reporting_failure(self):
+        source, token = self.seed_agy()
+        token.write_bytes(b'fake-startup-refresh')
+        with mock.patch.object(self.lane, 'setup', side_effect=RuntimeError('fake startup failure')), \
+             mock.patch.object(self.lane, 'sweep_processes'), \
+             mock.patch.object(hc_lane, 'snapshot', return_value={}), \
+             mock.patch.object(hc_lane, 'claude_link', return_value='fixture'), \
+             mock.patch.object(hc_lane.sys, 'platform', 'linux'):
+            with self.assertRaisesRegex(RuntimeError, 'fake startup failure'):
+                hc_live._up(self.lane, self.profile, REPO, self.profile.name, False, False)
+        self.assertEqual((source / agy.TOKEN).read_bytes(), b'fake-startup-refresh')
+
+    def test_gemini_is_protected_and_all_personal_gemini_links_fail(self):
+        gemini = hc_lane.REAL_HOME / '.gemini'
+        executable = gemini / 'executable'
+        executable.parent.mkdir(parents=True)
+        executable.write_text('fake executable')
+        executable.chmod(0o700)
+        self.assertIn(gemini, hc_lane.protected_paths())
+        for target in (gemini, executable, gemini / 'missing'):
+            link = self.lane.root / 'home/escape'
+            link.symlink_to(target)
+            with self.subTest(target=target), mock.patch('subprocess.run') as run:
+                with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+                    self.lane.hcx('server', 'start')
+                run.assert_not_called()
+            link.unlink()
+
+    def test_links_into_a_relocated_personal_gemini_are_refused(self):
+        relocated = self.home / 'gemini-target'
+        relocated.mkdir()
+        program = relocated / 'agy'
+        program.write_text('fake executable')
+        program.chmod(0o700)
+        gemini = hc_lane.REAL_HOME / '.gemini'
+        gemini.parent.mkdir(parents=True)
+        gemini.symlink_to(relocated, target_is_directory=True)
+        self.lane.agy_executable = program
+        (self.lane.root / 'home/escape').symlink_to(program)
+        with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+            self.lane.validate_home()
+
+    def test_agy_environment_copies_login_pins_executable_and_forces_file_storage(self):
+        source, token = self.seed_agy()
+        program = hc_lane.REAL_HOME / 'programs/agy'
+        program.parent.mkdir(parents=True)
+        program.write_text('fake executable')
+        program.chmod(0o700)
+        self.lane.state.pop('agy_auth_dir')
+        with mock.patch.dict(os.environ, {'TESTBED_AGY_AUTH_DIR': str(source)}), \
+             mock.patch.object(testbed, 'real_tool', return_value=str(program)), \
+             mock.patch.object(self.lane, 'environment', return_value={'PATH': '/usr/bin:/bin'}):
+            environment = hc_live.agy_environment(self.lane)
+        home = self.lane.root / 'home'
+        self.assertEqual(environment['HOME'], str(home))
+        self.assertTrue(all(environment[key] == value for key, value in agy.SSH.items()))
+        self.assertEqual((home / '.local/bin/agy').read_text(), agy.wrapper(home, str(program)))
+        for name, relative in agy.FILES.items():
+            path = home / relative
+            self.assertEqual(path.read_bytes(), (source / name).read_bytes())
+            self.assertNotEqual(path.stat().st_ino, (source / name).stat().st_ino)
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        settings = json.loads((home / '.gemini/antigravity-cli/settings.json').read_text())
+        self.assertIn(str((self.lane.root / 'work').resolve()), settings['trustedWorkspaces'])
+        self.assertNotIn('fake-antigravity-oauth-token', (self.lane.root / 'agy-isolation.json').read_text())
+        link = home / 'helper'
+        link.symlink_to(program)
+        recovered = hc_lane.Lane(self.profile, REPO)
+        recovered.validate_home()
+        self.assertEqual(recovered.agy_executable, program)
+        link.unlink()
+        sibling = program.with_name('other')
+        sibling.write_text('fake executable')
+        sibling.chmod(0o700)
+        link.symlink_to(sibling)
+        with self.assertRaisesRegex(RuntimeError, 'HOME link escapes lane'):
+            recovered.validate_home()
+        link.unlink()
+        token.write_bytes(b'fake-refreshed')
+        self.assertNotEqual((source / agy.TOKEN).read_bytes(), token.read_bytes())
+
+    def test_down_returns_refreshed_token_even_with_bad_home_link(self):
+        source, token = self.seed_agy()
+        token.write_bytes(b'fake-refreshed')
+        before_inode = (source / agy.TOKEN).stat().st_ino
+        (self.lane.root / 'home/escape').symlink_to(hc_lane.REAL_HOME / '.gemini')
+        with mock.patch.object(self.lane, 'sweep_processes') as sweep, \
+             mock.patch.object(hc_lane, 'claude_link'), mock.patch.object(hc_lane.sys, 'platform', 'linux'):
+            hc_live.down(self.lane)
+        sweep.assert_called_once()
+        self.assertEqual((source / agy.TOKEN).read_bytes(), b'fake-refreshed')
+        self.assertEqual((source / agy.TOKEN).stat().st_mode & 0o777, 0o600)
+        self.assertNotEqual((source / agy.TOKEN).stat().st_ino, before_inode)
+
+    def test_token_failure_does_not_skip_shutdown_or_overwrite_auth(self):
+        source, token = self.seed_agy()
+        token.unlink()
+        token.symlink_to(source / agy.TOKEN)
+        with mock.patch.object(self.lane, 'sweep_processes') as sweep, \
+             mock.patch.object(hc_lane, 'claude_link'), mock.patch.object(hc_lane.sys, 'platform', 'linux'):
+            with self.assertRaisesRegex(RuntimeError, 'agy token copy-back.*symlinks'):
+                hc_live.down(self.lane)
+        sweep.assert_called_once()
+        self.assertEqual((source / agy.TOKEN).read_bytes(), b'fake-antigravity-oauth-token')
+
+    def test_run_returns_token_on_pass_failure_and_interrupt(self):
+        source, token = self.seed_agy()
+        (self.lane.root / 'safety-before.json').write_text('{}')
+        for outcome in (None, RuntimeError('fake failure'), KeyboardInterrupt(), SystemExit(1)):
+            token.write_bytes(b'fake-rotated')
+            def action(lane):
+                if outcome is not None:
+                    raise outcome
+                return 'ok'
+            with mock.patch.object(hc_live, 'up', return_value=self.lane), \
+                 mock.patch.object(hc_live, 'profile_named', return_value=self.profile), \
+                 mock.patch.object(hc_live, 'checks_for', return_value=[('install', action)]), \
+                 mock.patch.object(hc_live, 'safety_check', return_value='safe'), \
+                 mock.patch.object(self.lane, 'sweep_processes'), \
+                 mock.patch.object(hc_lane, 'claude_link'), \
+                 mock.patch.object(hc_lane.sys, 'platform', 'linux'), \
+                 mock.patch.object(testbed, 'testbed_home', return_value=self.home), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(hc_live.run(REPO, self.profile.name), outcome is None)
+            self.assertEqual((source / agy.TOKEN).read_bytes(), b'fake-rotated')
+            (source / agy.TOKEN).write_bytes(b'fake-reset')
+
+    def test_three_agents_warm_up_before_naming_and_use_120_by_40_tabs(self):
+        self.lane.state['agents'] = ['claude', 'codex', 'agy']
+        wrapper = self.lane.root / 'home/.local/bin/agy'
+        wrapper.parent.mkdir(parents=True)
+        wrapper.touch()
+        launches, _ = self.agent_start_fixture()
+        hc_live.start_agents(self.lane)
+        self.assertEqual([agent for agent, _ in launches], ['claude', 'codex', 'codex', 'agy'])
+        for _, params in launches:
+            self.assertEqual(params['size'], hc_live.AGENT_SIZE)
+        calls = self.lane.rpc.ok.call_args_list
+        self.assertEqual([call.args[1]['terminal'] for call in calls
+                          if call.args[0] == 'terminal.keys' and call.args[1]['keys'] == ['h', 'i']],
+                         ['t2', 't4', 't5'])
+        self.assertFalse(any(call.args[0] == 'name' for call in self.lane.namedrop.call_args_list))
+
+    def test_agy_startup_only_dismisses_auto_notice_and_needs_composer(self):
+        self.lane.state.update(agents=['agy'], terminals={'agy': 't1'})
+        pane = dict(hc_live.AGENT_SIZE, address='t1', state='live', reported=True, status={'state': 'idle'})
+        ready = '───\n>\n───\n? for shortcuts'
+        for dialog in ('Select login method', 'Do you trust the contents of this project?', 'Run this command?'):
+            self.lane.rpc = mock.Mock()
+            with mock.patch.object(hc_live, 'terminal', return_value=pane), \
+                 mock.patch.object(hc_live, 'screen', return_value=dialog + '\n' + ready):
+                with self.assertRaises(RuntimeError):
+                    hc_live.first_run(self.lane, 'agy')
+                with self.assertRaises(RuntimeError):
+                    hc_live.watch_agy(self.lane, livetest.ScreenWatch())
+            self.lane.rpc.ok.assert_not_called()
+        self.lane.rpc = mock.Mock()
+        with mock.patch.object(hc_live, 'terminal', return_value=pane), \
+             mock.patch.object(hc_live, 'screen', side_effect=['Auto is now the default agent mode', '? for shortcuts', ready]), \
+             mock.patch.object(hc_live.time, 'sleep'):
+            self.assertEqual(hc_live.first_run(self.lane, 'agy'), ['auto-notice'])
+        self.lane.rpc.ok.assert_called_once_with('terminal.keys', {'terminal': 't1', 'keys': ['escape']})
+
+    def test_send_waits_for_visible_text_and_enters_once(self):
+        self.lane.state['terminals'] = {'codex': 't1'}
+        pane = dict(hc_live.AGENT_SIZE, address='t1', reported=True, status={'state': 'idle'})
+        self.lane.rpc = mock.Mock()
+        def screen(lane, address):
+            self.assertEqual(len(lane.rpc.ok.call_args_list), 1)
+            return '› Ask @agy.'
+        with mock.patch.object(hc_live, 'terminal', return_value=pane), \
+             mock.patch.object(hc_live, 'screen', side_effect=screen):
+            hc_live.send(self.lane, 'codex', 'Ask @agy.')
+        self.assertEqual(self.lane.rpc.ok.call_args_list, [
+            mock.call('terminal.keys', {'terminal': 't1', 'keys': list('Ask') + ['space'] + list('@agy.')}),
+            mock.call('terminal.keys', {'terminal': 't1', 'keys': ['enter']})])
+
+    def test_hc_transcript_reads_only_the_bound_scratch_agy_session(self):
+        self.lane.state['agent_sessions'] = {'agy': 'conversation'}
+        path = agy.transcript_path(self.lane.root / 'home', 'conversation')
+        path.parent.mkdir(parents=True)
+        path.write_text('\n'.join(json.dumps(entry) for entry in (
+            {'type': 'USER_INPUT', 'content': 'hi'},
+            {'type': 'SYSTEM_MESSAGE', 'source': 'SYSTEM_SDK', 'content': livetest.MARKERS['policy']},
+            {'type': 'SYSTEM_MESSAGE', 'source': 'SYSTEM_SDK',
+             'content': livetest.MARKERS['roster'] + '\n- @agy (you)'},
+            {'type': 'PLANNER_RESPONSE', 'content': 'ready'})))
+        tx = hc_live.transcript(self.lane, 'agy')
+        self.assertEqual(tx.path, path)
+        self.assertEqual(tx.turns[0].answers, ('ready',))
+        hc_live.agy_hooks_check(self.lane)
+        self.assertIn('conversation', hc_live.safety_markers(self.lane))
+        path.unlink()
+        other = self.home / 'personal-transcript'
+        other.write_text('private fixture')
+        path.symlink_to(other)
+        with self.assertRaisesRegex(RuntimeError, 'transcript escapes scratch root'):
+            hc_live.transcript(self.lane, 'agy')
+
+
+class AntigravityAttribution(unittest.TestCase):
+    setUp = SafetyAttribution.setUp
+    write = SafetyAttribution.write
+    check = SafetyAttribution.check
+
+    def test_any_gemini_change_fails_without_lane_markers_and_keeps_secrets_out_of_evidence(self):
+        for change in ('write', 'truncate', 'chmod', 'delete'):
+            path = self.write('.gemini/antigravity-cli/antigravity-oauth-token', 'fake-secret')
+            (self.root / 'safety-before.json').write_text(json.dumps(hc_lane.snapshot()))
+            if change == 'write':
+                path.write_text('fake-rotated-secret')
+            elif change == 'truncate':
+                path.write_text('')
+            elif change == 'chmod':
+                path.chmod(0o700)
+            else:
+                path.unlink()
+            report = self.check(fail=True)
+            self.assertIn({'path': str(path), 'reason': 'protected path changed'}, report['attributable'])
+            self.assertNotIn('fake-secret', (self.root / 'safety-after.json').read_text())
 
 if __name__ == '__main__':
     unittest.main()
