@@ -1202,6 +1202,15 @@ def cmd_up(args):
     say("  3. Follow CHECKLIST.md.")
 
 
+def test_agents(args, saved=None):
+    agents = chosen_agents(args.agents, saved)
+    if not set(DEFAULT_AGENTS).issubset(agents):
+        fail("test needs claude,codex; add agy with --agents claude,codex,agy")
+    if (args.daily_use or args.upgrade_check) and "agy" in agents:
+        fail("agy is supported by the CHECKLIST lane; daily-use and upgrade agy checks are pending")
+    return agents
+
+
 def cmd_test(args):
     import livetest
     lane = None
@@ -1209,6 +1218,7 @@ def cmd_test(args):
         fail("the daily-use and upgrade lanes run Codex with --no-daemon; the plain lane owns --codex plain")
     if args.upgrade_from and not args.upgrade_check:
         fail("--upgrade-from needs --upgrade-check")
+    test_agents(args)
     if args.upgrade_check:
         if not args.link:
             fail("--upgrade-check needs --link: the build under test is activated over the previous release")
@@ -1218,11 +1228,7 @@ def cmd_test(args):
         import dailyuse
         lane = dailyuse.lane()
     profile, request = profile_for(args, prefix="test-upgrade-" if args.upgrade_check else "test-")
-    agents = chosen_agents(args.agents, profile.state.get("agents"))
-    if not set(DEFAULT_AGENTS).issubset(agents):
-        fail("test needs claude,codex; add agy with --agents claude,codex,agy")
-    if lane and "agy" in agents:
-        fail("agy is supported by the CHECKLIST lane; daily-use and upgrade agy checks are pending")
+    agents = test_agents(args, profile.state.get("agents"))
     if args.upgrade_check and profile.marker.exists():
         fail("an upgrade check needs a new profile, because its build replaces the release; pass --fresh")
     created = not profile.marker.exists()

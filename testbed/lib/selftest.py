@@ -1726,6 +1726,34 @@ def check_rex_prompt():
     return "Rex prompts: visible and wrapped text precede Enter, one-second input delay, bounded missing-text fallback, no resubmission"
 
 
+def check_test_refusals(scratch):
+    with testbed_home(scratch / "test-refusals"):
+        profile = testbed.Profile("test-preserved")
+        profile.create()
+        sentinel = profile.dir / "keep"
+        sentinel.write_text("existing profile")
+        cases = [({"daily_use": True, "agents": "claude,codex,agy"}, "agy is supported"),
+                 ({"upgrade_check": True, "agents": "claude,codex,agy"}, "agy is supported"),
+                 ({"agents": "codex,agy"}, "test needs claude,codex"),
+                 ({"agents": "claude"}, "test needs claude,codex"),
+                 ({"agents": "unknown"}, "--agents takes"),
+                 ({"daily_use": True, "codex": "plain"}, "--no-daemon"),
+                 ({"upgrade_from": "v1"}, "--upgrade-from needs"),
+                 ({"upgrade_check": True, "link": None}, "--upgrade-check needs")]
+        for changes, wanted in cases:
+            args = SimpleNamespace(profile=profile.name, fresh=True, yes=True, repo=REPO,
+                ref=None, pr=None, link=str(testbed.KIT.parent), agents=None, codex=None,
+                daily_use=False, upgrade_check=False, upgrade_from=None,
+                claude_default_login=False, claude_org=None, inside_rex=False, keep=False)
+            args.__dict__.update(changes)
+            with patch.object(testbed, "destroy", side_effect=AssertionError("profile destroyed")):
+                assert wanted in refusal(lambda: testbed.cmd_test(args))
+            assert sentinel.read_text() == "existing profile" and profile.marker.exists()
+        args.agents, args.daily_use, args.upgrade_check = None, True, False
+        assert "agy is supported" in refusal(lambda: testbed.test_agents(args, ("claude", "codex", "agy")))
+    return "test refusals: --fresh preserves an existing profile for invalid agents and lane options; saved agy selection is still checked"
+
+
 def check_rex_up_lines(scratch):
     def up(profile, request, agents):
         profile.state.update(source={"kind": "ref", "repo": REPO, "ref": "main"},
@@ -1828,6 +1856,7 @@ def run(kit, offline=False):
                   ("profile safety", lambda: check_profile_safety(base)),
                   ("Claude login", lambda: check_claude_login(base)),
                   ("token redirect", lambda: check_token_redirect(base)),
+                  ("test refusals", lambda: check_test_refusals(base)),
                   ("Rex prompts", check_rex_prompt),
                   ("rex up lines", lambda: check_rex_up_lines(base)),
                   ("verify probes", lambda: check_probe_launches(kit, base)),
