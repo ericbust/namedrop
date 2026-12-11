@@ -411,7 +411,7 @@ where
                 .iter()
                 .find(|address| !address.retired && address.id == binding.address_id)
             {
-                let label = PaneLabel::for_pane(pane, served.as_ref());
+                let label = PaneLabel::for_pane(pane, served.as_ref(), runtime.mux);
                 if label.replaces(&address.alias, pane.idle_state_label.as_deref()) {
                     crate::lifecycle::publish_pane_address_metadata(
                         runtime,

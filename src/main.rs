@@ -1872,6 +1872,10 @@ fn run_context_hook(
         let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
         return ExitCode::SUCCESS;
     };
+    if !adapter.hooks_in_pane() {
+        let _ = serde_json::to_writer(io::stdout().lock(), &serde_json::json!({}));
+        return ExitCode::SUCCESS;
+    }
     let home::HookHome { kind, location } = home::context_hook(state_directory, &input, inherited);
     let input = adapter.deduplicate_prompt(
         state_directory,

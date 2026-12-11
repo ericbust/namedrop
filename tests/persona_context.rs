@@ -15,6 +15,8 @@ mod dispatch;
 #[path = "support/executable.rs"]
 mod executable;
 
+#[path = "support/agy_modes.rs"]
+mod agy_modes;
 #[path = "support/codex_app_server.rs"]
 mod codex_app_server;
 use namedrop::{
@@ -2430,6 +2432,21 @@ fn antigravity_roster_and_selection_offer_incoming_work() {
     herdr.space.set_agent(
         "pane-reviewer",
         Some(namedrop::mux::AgentKind::Known(AgentRuntime::Antigravity)),
+    );
+    let process = agy_modes::process(
+        &directory.root.join("fake-process"),
+        &[],
+        false,
+        |program| binary::command(program),
+    );
+    herdr.space.set_process(
+        "pane-reviewer",
+        Some(namedrop::mux::PaneProcess {
+            shell_pid: Some(1),
+            foreground_group: Some(process.pid()),
+            foreground_pids: vec![process.pid()],
+            tty: None,
+        }),
     );
     let ids = SequenceIds(AtomicU64::new(1));
     let lead = runtime(&directory, &herdr, &ids, "pane-lead");

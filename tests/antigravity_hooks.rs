@@ -106,6 +106,7 @@ fn antigravity_gate_rejects_before_home_or_state_resolution() {
 #[test]
 fn killing_the_hook_before_routing_returns_leaves_the_turn_retryable() {
     use std::{
+        os::unix::process::CommandExt,
         thread,
         time::{Duration, Instant},
     };
@@ -132,7 +133,11 @@ fn killing_the_hook_before_routing_returns_leaves_the_turn_retryable() {
         ),
     );
     let payload = json!({"hookEventName":"PreInvocation","conversationId":"retry-session","transcriptPath":"/missing-transcript","lastUserInput":"@reviewer hello","invocationNum":0,"initialNumSteps":1});
-    let mut child = binary::namedrop()
+    let mut child = binary::command("/bin/sh")
+        .arg0("agy")
+        .process_group(0)
+        .args(["-c", "\"$@\"; :", "sh", binary::namedrop_path()])
+        .env_remove("AGY_ENABLE_SHARED_SERVER")
         .args(["hook", "user-prompt-submit", "--state-directory"])
         .arg(&state)
         .env("NAMEDROP_HOOK_RUNTIME", "antigravity")
@@ -158,7 +163,13 @@ fn killing_the_hook_before_routing_returns_leaves_the_turn_retryable() {
     }
     let adapter = namedrop::hook_adapter::HookAdapter::Antigravity;
     let turn = adapter.stopped_turn(&state, "retry-socket", "retry-session");
-    let _ = child.kill();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .status()
+            .unwrap()
+            .success()
+    );
     let output = child.wait_with_output().unwrap();
     assert!(
         ready.exists(),

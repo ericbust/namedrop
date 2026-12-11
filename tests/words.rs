@@ -1664,6 +1664,7 @@ fn rex_words_sweep() {
     }
     static_surfaces(&mut words);
     homes(&mut words, &root);
+    antigravity_mode_warning_words(&mut words, &root);
     sessions(&mut words, &root);
     long_waits(&mut words, &root);
     status_panel(&mut words, &root);
@@ -2033,5 +2034,65 @@ fn nouns_preserve_protocol_identifiers() {
         "{space}",
     ] {
         assert_eq!(violation(identifier), None, "{identifier}");
+    }
+}
+
+#[path = "support/agy_modes.rs"]
+mod agy_modes;
+
+fn antigravity_mode_warning_words(words: &mut Words, root: &Path) {
+    for endpoint in ["rex:/tmp/words.sock", "hc:words"] {
+        let f = Fixture::new(
+            root,
+            endpoint.split(':').next().unwrap(),
+            Some("standalone"),
+        );
+        let mux = FakeMux::world()
+            .endpoint(endpoint)
+            .space("s1")
+            .pane("p1")
+            .antigravity()
+            .build();
+        let ids = ProcessIds::default();
+        let clock = SystemClock;
+        let runtime = f.runtime(&mux, &clock, &ids, endpoint, Some("s1"), Some("p1"));
+        execute_lifecycle_operation("activate", json!({"confirmed":true}), &runtime).unwrap();
+        for known in [false, true] {
+            let process = known.then(|| {
+                agy_modes::process(
+                    &f.root.join("fake-process"),
+                    &["remote-control"],
+                    false,
+                    |program| binary::command(program),
+                )
+            });
+            if let Some(process) = &process {
+                mux.set_process(
+                    "p1",
+                    Some(PaneProcess {
+                        shell_pid: Some(1),
+                        foreground_group: Some(process.pid()),
+                        foreground_pids: vec![process.pid()],
+                        tty: None,
+                    }),
+                );
+            }
+            let report = diagnose_collaboration(&runtime);
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.code == "ND-SESSION-005")
+            );
+            words.json("agy mode warning", &serde_json::to_value(&report).unwrap());
+            words.check(
+                "agy mode warning text",
+                render_health_report_to_text(&report),
+            );
+            words.check(
+                "agy mode assistance",
+                request_doctor_assistance(&runtime, "").unwrap_err(),
+            );
+        }
     }
 }

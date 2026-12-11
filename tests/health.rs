@@ -2341,6 +2341,18 @@ fn doctor_reports_antigravity_package_and_first_prompt_state() {
                 .iter()
                 .any(|issue| issue.explanation.contains("not installed yet"))
         );
+        let process = agy_modes::process(&f.root.join("fake-process"), &[], false, |program| {
+            binary::command(program)
+        });
+        f.host.set_process(
+            "pane-1",
+            Some(PaneProcess {
+                shell_pid: Some(1),
+                foreground_group: Some(process.pid()),
+                foreground_pids: vec![process.pid()],
+                tty: None,
+            }),
+        );
         f.host.missing_session.set(true);
         let report = diagnose_collaboration(&f.runtime());
         let issue = report
@@ -2354,4 +2366,98 @@ fn doctor_reports_antigravity_package_and_first_prompt_state() {
         assert_eq!(issue.diagnostic["runtime"], "antigravity");
         assert_eq!(report.available_agents, 0);
     }
+}
+
+#[path = "support/agy_modes.rs"]
+mod agy_modes;
+
+#[test]
+fn doctor_reports_antigravity_modes_and_preserves_first_prompt_notice() {
+    for (args, enabled, blocked) in [
+        (vec!["remote-control"], false, true),
+        (vec!["--remote-agent"], false, true),
+        (vec!["--sandbox"], false, true),
+        (vec!["acp"], false, true),
+        (vec!["server"], true, true),
+        (vec![], true, true),
+        (vec![], false, false),
+    ] {
+        let f = Fixture::new();
+        f.register();
+        f.host
+            .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+        f.host.missing_session.set(true);
+        let process = agy_modes::process(&f.root.join("fake-process"), &args, enabled, |program| {
+            binary::command(program)
+        });
+        f.host.set_process(
+            "pane-1",
+            Some(PaneProcess {
+                shell_pid: Some(1),
+                foreground_group: Some(process.pid()),
+                foreground_pids: vec![process.pid()],
+                tty: None,
+            }),
+        );
+        let report = diagnose_collaboration(&f.runtime());
+        let warnings = issues_with(&report, "ND-SESSION-005");
+        assert_eq!(warnings.len(), usize::from(blocked), "{args:?}: {report:?}");
+        if blocked {
+            assert_eq!(warnings[0].severity, HealthSeverity::Blocked);
+            assert_eq!(warnings[0].repair.kind, HealthRepairKind::HumanDecision);
+            assert!(warnings[0].repair.command.is_none());
+            assert!(warnings[0].repair.operation.is_none());
+            assert_eq!(
+                warnings[0].diagnostic["mode"],
+                if args.is_empty() {
+                    "unknown"
+                } else {
+                    "outside_pane"
+                }
+            );
+            assert!(issues_with(&report, "ND-SESSION-002").is_empty());
+            assert!(
+                request_doctor_assistance(
+                    &LifecycleRuntime {
+                        workspace_id: Some("workspace-1"),
+                        ..f.runtime()
+                    },
+                    ""
+                )
+                .unwrap_err()
+                .contains("Restart agy")
+            );
+        } else {
+            assert!(
+                issues_with(&report, "ND-SESSION-002")[0]
+                    .repair
+                    .prompt
+                    .contains("first prompt")
+            );
+        }
+        let addresses =
+            execute_lifecycle_operation("address.list", json!({}), &f.runtime()).unwrap();
+        assert_eq!(
+            addresses.to_string().contains("mode is unknown"),
+            blocked,
+            "{addresses}"
+        );
+        let _ = drain_mailboxes(&f.runtime());
+        let effects = f.host.effects();
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Identify { texts, .. }
+            if texts.ready.contains(if blocked { "see namedrop doctor" } else { "send a prompt to connect" }))), "{effects:?}");
+    }
+}
+
+#[test]
+fn doctor_reports_unknown_antigravity_process_without_claiming_it_is_local() {
+    let f = Fixture::new();
+    f.register();
+    f.host
+        .set_agent("pane-1", Some(AgentKind::Known(AgentRuntime::Antigravity)));
+    let report = diagnose_collaboration(&f.runtime());
+    let warning = issues_with(&report, "ND-SESSION-005")[0];
+    assert_eq!(warning.diagnostic["mode"], "unknown");
+    assert!(warning.explanation.contains("could not read"));
+    assert!(issues_with(&report, "ND-SESSION-002").is_empty());
 }

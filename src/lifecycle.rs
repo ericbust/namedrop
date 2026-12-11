@@ -451,7 +451,7 @@ where
                 runtime,
                 pane_id,
                 &alias,
-                PaneLabel::for_pane(pane, served.as_ref()),
+                PaneLabel::for_pane(pane, served.as_ref(), runtime.mux),
             )?;
             let addresses = store
                 .transaction(|transaction| transaction.list_pane_addresses(&namespace))
@@ -495,7 +495,7 @@ where
                 "type_override": "name <alias> --type terminal|agent",
                 "pane_id": pane_id,
                 "agent_session_id": agent_session_id,
-                "native_session_setup": agent_runtime.filter(|_| agent_session_id.is_none() && served.is_none()).map(|agent| crate::install::native_session_setup(agent, runtime.mux.endpoint().kind)),
+                "native_session_setup": agent_runtime.filter(|_| agent_session_id.is_none() && served.is_none() && crate::agy_modes::pane_mode(runtime.mux, pane) == crate::agy_modes::Mode::Local).map(|agent| crate::install::native_session_setup(agent, runtime.mux.endpoint().kind)),
                 "codex_app_server": served.as_ref().map(|served| served.advice(runtime.mux.endpoint().kind)),
                 "runtime": agent_runtime,
                 "activated": true,
@@ -781,6 +781,7 @@ where
             require_activated(&mut store, &namespace)?;
             match input.workspaces {
                 None => address_rows(
+                    runtime.mux,
                     &discovered,
                     runtime.session_socket_id,
                     &mut store,
@@ -1486,8 +1487,11 @@ impl PaneLabel {
     pub(crate) fn for_pane(
         pane: &DiscoveredPane,
         served: Option<&crate::codex_app_server::ServedPanes>,
+        mux: &impl MuxRead,
     ) -> Self {
-        if served.is_some_and(|served| served.serves(&pane.pane_id)) {
+        if served.is_some_and(|served| served.serves(&pane.pane_id))
+            || crate::agy_modes::pane_mode(mux, pane) != crate::agy_modes::Mode::Local
+        {
             Self::SharedAppServer
         } else if pane.agent.is_some() && pane.agent_session_id().is_none() {
             Self::AwaitingSession
@@ -1976,6 +1980,7 @@ fn role_input(input: AddressCreateInput) -> Result<ResolvedRoleInput, String> {
 /// The refresh a coordinator is told to run immediately before every
 /// selection, so it must answer availability itself.
 fn address_rows(
+    mux: &impl MuxRead,
     discovered: &DiscoveredWorktree,
     session_socket_id: &str,
     store: &mut StateStore,
@@ -1999,8 +2004,15 @@ fn address_rows(
             let registered = setup.registered_address_ids.contains(&address.id);
             let mut record = serde_json::to_value(address)?;
             record["registered"] = Value::Bool(registered);
-            record["selection"] =
-                crate::persona::selection_note(address, registered, paused).into();
+            record["selection"] = if setup.panes.iter().any(|pane| {
+                address.pane_id.as_deref() == Some(&pane.pane_id)
+                    && crate::agy_modes::pane_mode(mux, pane) != crate::agy_modes::Mode::Local
+            }) {
+                crate::agy_modes::ROSTER
+            } else {
+                crate::persona::selection_note(address, registered, paused)
+            }
+            .into();
             // Only a registered address is proven to hold the live pane's
             // own session, so only its transcript is read.
             if registered
@@ -2088,6 +2100,7 @@ where
             "current": current,
             "paused": state.paused,
             "addresses": address_rows(
+                runtime.mux,
                 &discovered,
                 runtime.session_socket_id,
                 store,

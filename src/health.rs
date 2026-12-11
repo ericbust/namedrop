@@ -643,11 +643,40 @@ where
             runtime.mux.endpoint().kind,
         ));
     }
+    let agy_modes = setup
+        .panes
+        .iter()
+        .filter_map(|pane| {
+            let mode = crate::agy_modes::pane_mode(runtime.mux, pane);
+            (mode != crate::agy_modes::Mode::Local).then_some((pane.pane_id.as_str(), mode))
+        })
+        .collect::<Vec<_>>();
+    for (pane_id, mode) in &agy_modes {
+        let mut warning = issue(
+            "ND-SESSION-005",
+            HealthSeverity::Blocked,
+            if *mode == crate::agy_modes::Mode::Unknown {
+                "Antigravity's mode is unknown; Namedrop cannot confirm this pane's session."
+            } else {
+                crate::agy_modes::SUMMARY
+            },
+            if *mode == crate::agy_modes::Mode::Unknown {
+                crate::agy_modes::UNKNOWN
+            } else {
+                crate::agy_modes::EXPLANATION
+            },
+            HealthRepairKind::HumanDecision,
+            crate::agy_modes::FIX,
+        );
+        warning.diagnostic = serde_json::json!({"pane_id":pane_id,"runtime":crate::AgentRuntime::Antigravity,"workspace_id":space_id,"mode":if *mode == crate::agy_modes::Mode::Unknown { "unknown" } else { "outside_pane" }});
+        issues.push(warning);
+    }
     let served_pane = |pane_id: Option<&str>| {
-        served
-            .as_ref()
-            .zip(pane_id)
-            .is_some_and(|(served, pane_id)| served.serves(pane_id))
+        pane_id.is_some_and(|id| agy_modes.iter().any(|(pane_id, _)| *pane_id == id))
+            || served
+                .as_ref()
+                .zip(pane_id)
+                .is_some_and(|(served, pane_id)| served.serves(pane_id))
     };
 
     let supported_agents = setup
@@ -659,7 +688,11 @@ where
     // wrote, so an agent's block with no session says why when its live
     // foreground's hook was refused.
     let mut refused = Vec::new();
-    for pane in setup.panes.iter().filter(|_| rex) {
+    for pane in setup
+        .panes
+        .iter()
+        .filter(|pane| rex && !served_pane(Some(&pane.pane_id)))
+    {
         let Some(crate::mux::SessionClaim::Unreported { incarnation }) =
             pane.agent.as_ref().map(|agent| &agent.session)
         else {
@@ -844,6 +877,7 @@ where
             );
             issues.push(disconnected);
         } else if setup.registered_address_ids.contains(&address.id)
+            && !served_pane(address.pane_id.as_deref())
             && !setup
                 .panes
                 .iter()
@@ -1078,6 +1112,24 @@ where
     // A pane opened before its agent's first turn has no identity yet, which is
     // ordinary: the first prompt establishes one. Reinstalling or restarting is
     // the remedy only once a turn has passed without one appearing.
+    if discover_worktree_for_workspace(runtime.mux, space_id)
+        .ok()
+        .and_then(|discovered| {
+            discovered
+                .panes
+                .into_iter()
+                .find(|pane| pane.pane_id == pane_id)
+        })
+        .is_some_and(|pane| {
+            crate::agy_modes::pane_mode(runtime.mux, &pane) != crate::agy_modes::Mode::Local
+        })
+    {
+        return Err(format!(
+            "Nothing was sent: {} {}",
+            crate::agy_modes::ROSTER,
+            crate::agy_modes::FIX
+        ));
+    }
     if expected_session_id.is_empty() {
         if invoking_pane_is_served(runtime, space_id, pane_id) {
             return Err(format!(

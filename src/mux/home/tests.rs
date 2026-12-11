@@ -1693,3 +1693,24 @@ fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
         }
     }
 }
+
+#[test]
+fn antigravity_outside_pane_or_unknown_mode_never_binds() {
+    let state = std::env::temp_dir().join(format!("nd-agy-no-bind-{}", std::process::id()));
+    let process = plain_block().var(HOOK_RUNTIME, "antigravity");
+    for mode in [
+        crate::agy_modes::Mode::OutsidePane,
+        crate::agy_modes::Mode::Unknown,
+    ] {
+        let result = context_hook_in_mode(
+            &state,
+            r#"{"hook_event_name":"SessionStart","session_id":"remote-session"}"#,
+            &process,
+            &ThisMachine,
+            100,
+            mode,
+        );
+        assert!(result.location.is_none());
+        assert!(!state.exists());
+    }
+}
