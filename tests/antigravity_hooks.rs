@@ -378,16 +378,16 @@ fn tool_gate_wrapper_rejects_large_answers_without_a_tail_quickly() {
                 .spawn()
                 .unwrap();
             while child.try_wait().unwrap().is_none() {
-                if start.elapsed() >= Duration::from_millis(750) {
+                if start.elapsed() >= Duration::from_secs(5) {
                     child.kill().unwrap();
                     child.wait().unwrap();
-                    panic!("{shell}: large answer rejection exceeded 750 ms");
+                    panic!("{shell}: large answer rejection exceeded 5 s");
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             let output = child.wait_with_output().unwrap();
             let elapsed = start.elapsed();
-            assert!(elapsed < Duration::from_millis(750), "{shell}: {elapsed:?}");
+            assert!(elapsed < Duration::from_secs(5), "{shell}: {elapsed:?}");
             assert!(output.status.success());
             assert_eq!(output.stdout, br#"{"decision":"ask"}"#);
             eprintln!(

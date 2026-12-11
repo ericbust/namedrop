@@ -1,4 +1,4 @@
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -21,6 +21,10 @@ use std::{
 const ASK: &str = r#"{"decision":"ask"}"#;
 const EXECUTION_LIMIT: Duration = Duration::from_secs(20);
 const DUPLICATE_MARGIN: Duration = Duration::from_secs(2);
+const _: () = {
+    assert!(EXECUTION_LIMIT.as_secs() + DUPLICATE_MARGIN.as_secs() < super::WATCHDOG_SECS);
+    assert!(super::WATCHDOG_SECS < super::PRE_TOOL_TIMEOUT_SECS);
+};
 const PENDING_EXPIRY: i64 = 45;
 const RETENTION: i64 = 24 * 60 * 60;
 const MAX_RECEIPTS: i64 = 1024;
@@ -55,30 +59,52 @@ fn run_with_limit(input: &[u8], executable: &str, state: &str, limit: Duration) 
     }) else {
         return ASK.to_owned();
     };
-    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(|_| {
-        stored_receipt(&argv, &identity, Path::new(state)).unwrap_or_else(|| ASK.to_owned())
-    })
+    execute_once(&argv, &identity, Path::new(state), limit).unwrap_or_else(
+        |_| match stored_receipt(
+            &argv,
+            &identity,
+            Path::new(state),
+            Duration::from_millis(250),
+        ) {
+            Ok(Some(stored)) => stored,
+            Err(error)
+                if matches!(
+                    error.sqlite_error_code(),
+                    Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+                ) =>
+            {
+                unconfirmed(&identity)
+            }
+            Ok(None) | Err(_) => ASK.to_owned(),
+        },
+    )
 }
 
-fn stored_receipt(argv: &[String], identity: &Identity, state: &Path) -> Option<String> {
+fn stored_receipt(
+    argv: &[String],
+    identity: &Identity,
+    state: &Path,
+    busy_timeout: Duration,
+) -> rusqlite::Result<Option<String>> {
     let db = Connection::open_with_flags(
         state.join("antigravity-tool-calls/receipts.sqlite"),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .ok()?;
-    db.busy_timeout(Duration::from_millis(250)).ok()?;
-    let (command, stored): (String, String) = db
+    )?;
+    db.busy_timeout(busy_timeout)?;
+    let receipt: Option<(String, String)> = db
         .query_row(
             "SELECT command, answer FROM calls WHERE key=?1",
             [digest((&identity.conversation_id, &identity.tool_call.id))],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .ok()?;
-    Some(if command == digest(argv) {
-        stored
-    } else {
-        unconfirmed(identity)
-    })
+        .optional()?;
+    Ok(receipt.map(|(command, stored)| {
+        if command == digest(argv) {
+            stored
+        } else {
+            unconfirmed(identity)
+        }
+    }))
 }
 
 fn digest(value: impl serde::Serialize) -> String {
@@ -512,7 +538,7 @@ mod tests {
         assert_eq!(replay(&pending, "/bin/sh").status.code(), Some(125));
         db.execute_batch("ROLLBACK; UPDATE calls SET complete=1; BEGIN EXCLUSIVE;")
             .unwrap();
-        assert_eq!(run(&payload, &executable, &state), ASK);
+        assert_eq!(run(&payload, &executable, &state), pending);
         db.execute_batch("ROLLBACK;").unwrap();
         assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
         drop(db);
@@ -576,6 +602,24 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_ledger_asks_without_executing() {
+        let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
+        let directory = Path::new(&state).join("antigravity-tool-calls");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("receipts.sqlite"), b"not a SQLite database").unwrap();
+        assert_eq!(
+            run(
+                &input(&executable, &state, "c", "t", "send"),
+                &executable,
+                &state
+            ),
+            ASK
+        );
+        assert!(!Path::new(&state).join("ran").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn receipt_recovery_waits_for_a_brief_exclusive_lock() {
         let (root, executable, state) = fixture("printf x >> \"$2/ran\"");
         let payload = input(&executable, &state, "c", "t", "send");
@@ -585,11 +629,26 @@ mod tests {
         db.execute_batch("BEGIN EXCLUSIVE;").unwrap();
         let identity = super::super::object::<Identity>(&payload).unwrap();
         let argv = super::super::allowed_argv(&payload, &executable, &state).unwrap();
+        let barrier = std::sync::Barrier::new(2);
         thread::scope(|scope| {
-            let reader = scope.spawn(|| stored_receipt(&argv, &identity, Path::new(&state)));
+            let reader = scope.spawn(|| {
+                let locked = stored_receipt(&argv, &identity, Path::new(&state), Duration::ZERO);
+                barrier.wait();
+                assert_eq!(
+                    locked.unwrap_err().sqlite_error_code(),
+                    Some(ErrorCode::DatabaseBusy)
+                );
+                stored_receipt(&argv, &identity, Path::new(&state), Duration::from_secs(10))
+            });
+            barrier.wait();
             thread::sleep(Duration::from_millis(75));
+            let waiting = !reader.is_finished();
             db.execute_batch("ROLLBACK;").unwrap();
-            assert_eq!(reader.join().unwrap(), Some(original));
+            assert!(
+                waiting,
+                "reader returned before the exclusive lock was released"
+            );
+            assert_eq!(reader.join().unwrap().unwrap(), Some(original));
         });
         assert_eq!(fs::read(Path::new(&state).join("ran")).unwrap(), b"x");
         drop(db);

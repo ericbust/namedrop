@@ -366,7 +366,7 @@ exec 3<&0
 output=$(
   NAMEDROP_HOOK_RUNTIME=antigravity {executable} --antigravity-pre-tool-use {executable} {state} <&3 3<&- 2>/dev/null &
   child=$!
-  (/bin/sleep 27; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+  (/bin/sleep {watchdog}; kill -KILL "$child" 2>/dev/null) </dev/null >/dev/null 2>&1 &
   timer=$!
   wait "$child"
   child_status=$?
@@ -383,7 +383,8 @@ case "$output" in
 esac
 printf '%s' "$output"
 exit 0
-"#
+"#,
+            watchdog = crate::antigravity_gate::WATCHDOG_SECS,
         ));
     }
     let command = match script {

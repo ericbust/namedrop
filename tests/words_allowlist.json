@@ -2371,10 +2371,10 @@
       "file": "src/antigravity_gate.rs",
       "reason": "Literal state and location flags parsed by the Antigravity command gate, never printed as host prose.",
       "literals": [
-        [61, "--plugin-state"],
-        [81, "--herdr-socket"],
-        [82, "--herdr-workspace"],
-        [83, "--herdr-pane"]
+        [62, "--plugin-state"],
+        [82, "--herdr-socket"],
+        [83, "--herdr-workspace"],
+        [84, "--herdr-pane"]
       ]
     },
     {
@@ -2382,7 +2382,7 @@
       "file": "src/install/antigravity.rs",
       "reason": "Hook shell source uses the mux timeout environment variable; it is written as an executable and never shown as host prose.",
       "literals": [
-        [404, "#!/bin/sh\nNAMEDROP_HOOK_RUNTIME=antigravity NAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} >/dev/null 2>&1\nprintf '%s' '{{}}'\nexit 0\n"]
+        [405, "#!/bin/sh\nNAMEDROP_HOOK_RUNTIME=antigravity NAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} >/dev/null 2>&1\nprintf '%s' '{{}}'\nexit 0\n"]
       ]
     }
   ],
