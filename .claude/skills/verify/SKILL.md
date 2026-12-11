@@ -12,7 +12,7 @@ profile, starts Claude Code and Codex (and Antigravity CLI when you add it), ans
 first-run screens, sends the CHECKLIST mentions both ways, and checks every result in
 Namedrop's own database and the agents' transcripts. Nothing it does touches the real
 `~/.herdr`, `~/.claude`, `~/.codex` or `~/.gemini`, and only `--claude-default-login`,
-which an agy profile refuses, links the login keychain.
+which an agy profile refuses, links the Claude credentials file and the login keychain.
 
 ## Find the change
 
@@ -295,10 +295,11 @@ with a caveat) and `FAIL` lines and a `Report:` path, and exits 0 or 1. `testbed
 On 2026-12-11, with Codex 0.175.0 and agy 1.5.29, `rex up` and its drivers failed before their
 checks; `--inside-rex` was not affected. Codex keeps text that arrives with an immediate Enter
 in its composer, unsent. `rex up` (`testbed/lib/rex_live.py`), the cross-session driver's own
-warm-up and `rex-orders-live.py`'s `codex_turn` send that way; only the orders driver's
-`codex_ready`, which the `two-lanes` scenario uses, presses Enter again after a timeout. With a
-one-second pause before Enter added by hand to `rex up` and the cross-session driver (not in
-the checkout), step6 passed 17 checks and cross-session 53. agy 1.5.29 also shows "You are
+warm-up and `rex-orders-live.py`'s `codex_turn` send that way. Only the orders driver's
+`codex_ready`, which the `two-lanes` scenario uses, presses Enter again after a warm-up times
+out, and the cross-session driver retries Enter only for its mention prompts. With a one-second
+pause before Enter added by hand to `rex up` and the cross-session driver (not in the
+checkout), step6 passed 17 checks and cross-session 53. agy 1.5.29 also shows "You are
 currently not signed in" with a "Signing in..." spinner for a moment before its file login
 loads, and `rex up --agents claude,codex,agy` stops on it as a rejected login. The Herdr
 checklist reads the same screen as fatal but did not meet it in four runs that day; an `agy
@@ -367,8 +368,8 @@ The harness covers the happy path. Probe around the change at the same surface:
   alone, with the exact words asked for, disposition `reply`, its claim ending `done:replied`
   and no `agent_disposition` warning: eight checks, exit 0 when all pass. A model that
   rewords the answer fails the body check although the routing is right; on 2026-12-11 Codex
-  reworded three of its four. The check adds `the agent ran its reply command` when the
-  agent settled an armed delivery itself, and `no final-message claim was armed, so it kept its
+  reworded three of its four. The check adds `the agent settled it with its own command` when
+  the agent settled an armed delivery itself, and `no final-message claim was armed, so it kept its
   bound commands` when Namedrop never armed it, as with leftover input in the composer. `HELPER CASE` arguments run one case: HELPER is `claude` or `codex` and CASE
   is `relayed`, `real`, `opens` or `asker`, as in `codex real`; any other pair exits 1. It
   takes 1 to 5 minutes. Rerun a failed case alone before you call it a regression, and still
@@ -390,13 +391,13 @@ The harness covers the happy path. Probe around the change at the same surface:
 A change to any of these needs a drive on a kept profile beyond the checklist, with
 Namedrop run through the profile's `env -i` line as the manual drive notes show:
 
-- Stale runtime (`ND-SETUP-004`, `src/installed_runtime.rs`): by hand, or with the native
-  `stale-runtime` feature ([native/README.md](native/README.md)), replace
+- Stale runtime (`ND-SETUP-004`, `src/installed_runtime.rs`): run the native `stale-runtime`
+  feature ([native/README.md](native/README.md)), or by hand replace
   `<plugin_root>/bin/namedrop` with a copy plus one trailing newline. Doctor shows
   `ND-SETUP-004` (notice) with `sh <plugin_root>/scripts/setup.sh activate --human` as the
   repair; run it with `herdr pane run` in the shell pane, since activation refuses to run
   outside a workspace pane, and the issue clears.
-- Groups (`src/groups.rs`): by hand, or with the native `groups` feature, `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
+- Groups (`src/groups.rs`): run the native `groups` feature, or by hand run `group set --input-json '{"alias":"pair","members":["claude","codex"]}'`,
   then `group list` and `group remove --input-json '{"alias":"pair"}'`, all with `--herdr-pane`
   set to the shell pane.
 - Pause (`src/controls.rs`): by hand, `space pause --input-json '{}'` adds `ND-SPACE-001` to

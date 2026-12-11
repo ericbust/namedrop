@@ -165,7 +165,7 @@ for asker, helper in (('claude', 'codex'), ('codex', 'claude')):
               f'disposition {disposition}; warnings {warnings}'
               + ('; no final-message claim was armed, so it kept its bound commands'
                  if attempt and not claim and disposition else '')
-              + ('; the agent ran its reply command' if claim and claim['state'] == {'done': 'superseded'}
+              + ('; the agent settled it with its own command' if claim and claim['state'] == {'done': 'superseded'}
                  else ''))
 
 if not results:
