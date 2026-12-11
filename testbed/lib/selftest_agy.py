@@ -156,7 +156,12 @@ def check_profile(scratch):
 
 def check_screens():
     ready = "─" * 40 + "\n>\n" + "─" * 40 + "\n? for shortcuts   auto · Gemini\n"
+    transient = "Welcome to the Antigravity CLI. You are currently not signed in.\n⣯ Signing in...\n"
     cases = [(ready, "ready"), ("? for shortcuts", None), ("Working…\n>", None),
+             (transient, None), (transient + ready, None),
+             (transient + "Select login method", "login"),
+             (transient + "Run this command?", "permission"),
+             (transient + "Do you trust the contents of this project?", "folder-trust"),
              (ready + "You are currently not signed in", "login"),
              (ready + "Select login method", "login"),
              (ready + "Auto is now the default agent mode … esc to dismiss", "auto-notice"),
@@ -170,7 +175,47 @@ def check_screens():
     for text, wanted in cases:
         row = live.classify(text, live.screens_for("agy"))
         assert (row.name if row else None) == wanted, (text, row)
-    return "agy screens: composer needs rules, prompt and footer; login, trust and permission beat ready; only the auto notice gets Esc"
+    screens = live.ScreenWatch()
+    rows = live.screens_for("agy")
+    for now, text, wanted in [(0, transient, None), (2.9, transient, None),
+                              (3, transient, "login"), (4, ready, "ready"),
+                              (5, transient, None), (8, transient, "login")]:
+        with patch.object(live.time, "monotonic", return_value=now):
+            row = screens.classify(text, rows)
+        assert (row.name if row else None) == wanted, (now, text, row)
+    return "agy screens: transient sign-in is not fatal, persistent sign-in is fatal after 3s, recovery resets the timer; login choices, trust and permission fail immediately; only the auto notice gets Esc"
+
+
+def check_screen_waits():
+    transient = "You are currently not signed in.\n⣯ Signing in...\n"
+    ready = "───\n>\n───\n? for shortcuts\n"
+    for recover in (True, False):
+        clock = [0.0]
+        def sleep(seconds):
+            clock[0] += seconds
+        driver = SimpleNamespace(budget=lambda seconds: seconds,
+            wait_text=lambda *args: True,
+            text=lambda alias: ready if recover and clock[0] >= 0.5 else transient,
+            panes=lambda: {"agy": SimpleNamespace(agent="agy", status="idle")},
+            profile=SimpleNamespace(name="fake", state={"agents": ["agy"]}))
+        with patch.object(live.time, "monotonic", lambda: clock[0]), \
+                patch.object(live.time, "sleep", sleep):
+            if recover:
+                assert live.Run.settle_screens(driver, "agy").ready_row == "ready"
+                clock[0] = 0
+                assert live.Run.settle(driver, lambda: clock[0], lambda value: value >= 1,
+                                       5, watch=("agy",)) == 1
+            else:
+                for action in (lambda: live.Run.settle_screens(driver, "agy"),
+                               lambda: live.Run.settle(driver, lambda: None, bool, 5, watch=("agy",))):
+                    clock[0] = 0
+                    try:
+                        action()
+                    except live.StepFailed:
+                        assert clock[0] == 3
+                    else:
+                        raise AssertionError("persistent login did not fail")
+    return "agy screen waits: Herdr startup and fatal watch survive transient login and reject persistent login at 3s"
 
 
 def check_transcript():
@@ -275,5 +320,6 @@ def check_cleanup(scratch):
 def checks(scratch):
     return [("agy auth", lambda: check_auth(scratch)), ("agy login", lambda: check_login(scratch)),
             ("agy profile", lambda: check_profile(scratch)), ("agy screens", check_screens),
+            ("agy screen waits", check_screen_waits),
             ("agy transcripts", check_transcript), ("agy gates", lambda: check_gates(scratch)),
             ("agy cleanup", lambda: check_cleanup(scratch))]

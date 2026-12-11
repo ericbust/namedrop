@@ -117,10 +117,27 @@ def union_pattern(rows):
     return "|".join("(?:{})".format(row.pattern) for row in rows)
 
 
-def classify(text, rows):
+def classify(text, rows, login_seconds=0):
     lines = text.splitlines()
+    signing_in = ("You are currently not signed in" in text and "Signing in" in text
+                  and "Select login method" not in text and login_seconds < 3)
     return next((row for row in rows if any(re.search(row.pattern, line) for line in lines)
+                 and not (signing_in and row.agent == "agy" and
+                          (row.name == "login" or row.outcome == READY))
                  and (row.agent != "agy" or row.outcome != READY or agy_composer(text))), None)
+
+
+class ScreenWatch:
+    def __init__(self):
+        self.login_since = None
+
+    def classify(self, text, rows):
+        now = time.monotonic()
+        if "You are currently not signed in" not in text:
+            self.login_since = None
+        elif self.login_since is None:
+            self.login_since = now
+        return classify(text, rows, now - self.login_since if self.login_since is not None else 0)
 
 
 def agy_composer(text):
@@ -1059,8 +1076,10 @@ class Run:
 
     def settle_screens(self, alias):
         rows = screens_for(alias)
+        screens = ScreenWatch()
         answered, dropped = [], set()
-        for _ in range(len(rows) + 2):
+        deadline = time.monotonic() + self.budget(TIMEOUTS.screen)
+        while time.monotonic() < deadline:
             pending = [row for row in rows if row.name not in answered and row.name not in dropped]
             if not self.wait_text(alias, union_pattern(pending), TIMEOUTS.screen):
                 if self.panes()[alias].agent is None:
@@ -1070,8 +1089,9 @@ class Run:
                 raise StepFailed(Check(alias + " first run", False,
                                        "unrecognised screen after {}:\n{}".format(
                                            ", ".join(answered) or "launch", screen)))
-            row = classify(self.text(alias), pending)
+            row = screens.classify(self.text(alias), pending)
             if row is None:
+                time.sleep(0.5)
                 continue
             if row.outcome == READY:
                 return FirstRun(alias, tuple(answered), row.name,
@@ -1243,6 +1263,7 @@ class Run:
         if watch == AGENTS and "agy" in self.profile.state.get("agents", ()):
             watch += ("agy",)
         blocked = {}
+        screens = ScreenWatch()
         while True:
             value = read()
             if done(value) or time.monotonic() >= deadline:
@@ -1250,8 +1271,8 @@ class Run:
             if watch:
                 panes = self.panes()
                 for alias in watch:
-                    if alias == "agy" and any(re.search(row.pattern, self.text(alias), re.M)
-                                               for row in screens_for(alias) if row.outcome == FATAL):
+                    if alias == "agy" and screens.classify(self.text(alias), tuple(
+                            row for row in screens_for(alias) if row.outcome == FATAL)):
                         raise StepFailed(Check("agy screen", False,
                                                "agy login, trust or permission prompt; see capture"))
                     if panes[alias].status != "blocked":

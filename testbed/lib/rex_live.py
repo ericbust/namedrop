@@ -359,6 +359,7 @@ def first_run(lane, session, blocks, agent, before):
     that session, so it starts again in a new block, as the Herdr lane restarts it. Codex runs
     SessionStart only with its first prompt, so a ready Codex gets the Herdr lane's warm-up."""
     rows = livetest.screens_for(agent)
+    screens = livetest.ScreenWatch()
     block = blocks[agent]
     answered = []
     deadline = time.monotonic() + FIRST_RUN_SECONDS
@@ -368,7 +369,7 @@ def first_run(lane, session, blocks, agent, before):
         if evidence:
             return answered, evidence
         text = lane.rex("capture", "-s", session, "-b", block, "--trim").stdout
-        row = livetest.classify(text, rows)
+        row = screens.classify(text, rows)
         if row and row.outcome == livetest.ANSWER:
             lane.rex("send-key", "-s", session, "-b", block, *[KEYS[key] for key in row.keys])
             answered.append(row.name)

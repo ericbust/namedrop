@@ -502,13 +502,14 @@ def hook_ran_b(profile, agent, before):
 def first_run_b(run, a, session, blocks, agent, repo, before):
     """rex_live.first_run for B's blocks, which the profile's state does not hold."""
     rows, answered, text = livetest.screens_for(agent), [], ""
+    screens = livetest.ScreenWatch()
     until = time.monotonic() + rex_live.FIRST_RUN_SECONDS
     while time.monotonic() < until:
         evidence = hook_ran_b(a.profile, agent, before)
         if evidence:
             return answered, evidence
         text = a.rex("capture", "-s", session, "-b", blocks[agent], "--trim", ok=False).stdout
-        row = livetest.classify(text, rows)
+        row = screens.classify(text, rows)
         if row and row.outcome == livetest.ANSWER:
             a.rex("send-key", "-s", session, "-b", blocks[agent],
                   *[rex_live.KEYS[key] for key in row.keys])
