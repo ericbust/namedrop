@@ -343,6 +343,13 @@ def check_rex_live_hooks(scratch):
     except RuntimeError as error:
         assert "does not pass --state-directory" in str(error), error
     assert state == profile.dir / "state/namedrop", state
+    assert rex_live.hook_ran(profile, "agy", {}) is None
+    turn = state / "turn-phase/session.antigravity"
+    turn.parent.mkdir(parents=True)
+    turn.write_text("")
+    seen = {"agy_turns": {str(turn): turn.stat().st_mtime_ns}}
+    assert rex_live.hook_ran(profile, "agy", seen) is None
+    assert "Antigravity turn record" in rex_live.hook_ran(profile, "agy", {})
     host = scratch / "rex-live-host"
     (host / "with").mkdir(parents=True)
     (host / "without").mkdir()

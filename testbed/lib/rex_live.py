@@ -300,6 +300,10 @@ def start_agent(lane, session, blocks, agent):
     return blocks[agent]
 
 
+def agy_turns(profile):
+    return sorted((state_directory(profile) / "turn-phase").glob("*.antigravity"))
+
+
 def hook_ran(profile, agent, before):
     """How this agent's Namedrop SessionStart hook is known to have run, from a script baked to
     the profile's state directory, or None while it has not."""
@@ -317,6 +321,10 @@ def hook_ran(profile, agent, before):
                 if baked not in script.read_text():
                     testbed.fail("agy hook is not baked to the scratch state directory")
                 return "SYSTEM_MESSAGE/SYSTEM_SDK policy in " + str(path)
+        # A Rex session nobody activated gets no policy; agy's hooks still record each turn.
+        for path in agy_turns(profile):
+            if before.get("agy_turns", {}).get(str(path)) != path.stat().st_mtime_ns:
+                return "an Antigravity turn record in " + str(path.parent)
         return None
     if agent == "codex":
         roots = [root for name, root in hook_runs(profile).items()
@@ -411,6 +419,7 @@ def up(profile, request, agents):
                 before["agy_transcripts"] = {str(path): path.stat().st_mtime_ns for path in
                     (profile.dir / "home/.gemini/antigravity-cli/brain").glob(
                         "*/.system_generated/logs/transcript_full.jsonl")}
+                before["agy_turns"] = {str(path): path.stat().st_mtime_ns for path in agy_turns(profile)}
             start_agent(lane, session, blocks, agent)
             answered, evidence = first_run(lane, session, blocks, agent, before)
             testbed.say("{} runs in Rex block {}; answered {}; {}".format(
