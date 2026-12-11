@@ -376,11 +376,9 @@ output=$(
 ) || output=''
 case "$output" in
   '{{"decision":"allow"}}'|'{{"decision":"ask"}}') ;;
-  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*)
-    case "${{output##*'; exit '}}" in
-      [0-9]'"}}}}'|[0-9][0-9]'"}}}}'|[0-9][0-9][0-9]'"}}}}') ;;
-      *) output='{{"decision":"ask"}}' ;;
-    esac ;;
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'; exit '[0-9]'"}}}}'|\
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'; exit '[0-9][0-9]'"}}}}'|\
+  '{{"decision":"allow","overwrite":{{"BypassSandbox":false,"CommandLine":"'*'; exit '[0-9][0-9][0-9]'"}}}}') ;;
   *) output='{{"decision":"ask"}}' ;;
 esac
 printf '%s' "$output"
