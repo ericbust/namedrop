@@ -58,6 +58,12 @@ def check_auth(scratch):
     assert (source / agy.TOKEN).read_bytes() == b"fake-refreshed"
     assert (source / agy.TOKEN).stat().st_mode & 0o777 == 0o600
     assert (source / agy.TOKEN).stat().st_ino != inode
+    assert not token.exists(), "copy-back must remove the scratch token"
+    agy.atomic_private(source / agy.TOKEN, b"fake-new-login")
+    agy.copy_back(home, source)
+    assert (source / agy.TOKEN).read_bytes() == b"fake-new-login"
+    agy.seed(home, workspace, source)
+    assert token.read_bytes() == b"fake-new-login"
     assert sorted(p.name for p in source.iterdir()) == sorted(agy.FILES)
     empty = root / "missing"
     refused(lambda: agy.seed(empty, workspace, root / "absent"), "agy-login")
@@ -73,7 +79,7 @@ def check_auth(scratch):
     refused(lambda: agy.private_path(Path.home() / "Code/../.gemini/antigravity-cli/settings.json"), "real configuration")
     with patch.dict(os.environ, {"TESTBED_AGY_AUTH_DIR": str(source)}):
         assert agy.auth_dir(root) == source
-    return "agy auth: copies the full bundle, preserves settings and refreshed tokens, atomically returns a 0600 token, refuses missing files and links"
+    return "agy auth: copies the full bundle, preserves settings and refreshed tokens, atomically returns and removes the scratch token, preserves newer logins, refuses missing files and links"
 
 
 def check_login(scratch):
@@ -112,7 +118,7 @@ def check_profile(scratch):
     source = root / "auth"
     bundle(source)
     fake = root / "fake-agy"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME" "$SSH_CONNECTION" "$SSH_CLIENT" "$SSH_TTY" "$@"\n')
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$HOME" "$SSH_CONNECTION" "$SSH_CLIENT" "$SSH_TTY" "$AGY_CLI_DISABLE_AUTO_UPDATE" "$@"\n')
     fake.chmod(0o700)
     tools = {name: str(fake) for name in ("agy", "claude", "codex", "herdr", "git", "cargo")}
     with patch.dict(os.environ, {"TESTBED_HOME": str(root), "TESTBED_AGY_AUTH_DIR": str(source)}), \
@@ -136,8 +142,9 @@ def check_profile(scratch):
         result = subprocess.run(argv, env={"PATH": "/usr/bin:/bin", "HOME": "/wrong"},
                                 capture_output=True, text=True, check=True)
         assert result.stdout.splitlines() == [str(profile.dir / "home"), agy.SSH["SSH_CONNECTION"],
-            agy.SSH["SSH_CLIENT"], agy.SSH["SSH_TTY"], "--model", "fake model"]
+            agy.SSH["SSH_CLIENT"], agy.SSH["SSH_TTY"], "true", "--model", "fake model"]
         assert all(profile.env[key] == value for key, value in agy.SSH.items())
+        assert profile.env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
         installs = []
         with patch.object(profile, "run", lambda command, **kw: installs.append(command)):
             profile.install_integrations(("agy",))

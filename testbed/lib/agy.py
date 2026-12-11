@@ -63,7 +63,7 @@ def seed(home, workspace, source):
     contents = {name: read_auth(source / name) for name in FILES}
     for name, relative in FILES.items():
         destination = private_path(home / relative)
-        if not destination.exists():
+        if not destination.exists() or (name == TOKEN and not destination.stat().st_size):
             atomic_private(destination, contents[name])
         else:
             destination.chmod(0o600)
@@ -85,8 +85,9 @@ def trust(home, workspace):
 
 def copy_back(home, source):
     token = private_path(home / FILES[TOKEN])
-    if token.exists():
+    if token.is_file() and token.stat().st_size:
         atomic_private(source / TOKEN, read_auth(token))
+        token.unlink()
 
 
 def wrapper(home, program):

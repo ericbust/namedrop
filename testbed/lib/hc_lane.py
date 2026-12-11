@@ -86,7 +86,8 @@ def protected_paths():
              '.claude/skills', '.agents/skills',
              '.config/agent-accounts/codex-personal/auth.json',
              '.config/agent-accounts/codex-personal/config.toml',
-             '.config/agent-accounts/codex-personal/plugins', 'Library/Application Support/rex')]
+             '.config/agent-accounts/codex-personal/plugins', 'Library/Application Support/rex',
+             'Library/Application Support/antigravity/credential-user-scope')]
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')) / 'herdr-core'
     paths += [runtime / 'default.sock', *runtime.glob('default.holder.*.sock')]
     if os.environ.get('HC_SESSION', 'default') == 'default':
@@ -106,8 +107,11 @@ def snapshot(markers=()):
     shallow = [REAL_HOME / name for name in ('.claude/projects', '.local/share/claude')]
     for base in protected_paths() + shallow:
         paths = [base]
-        if base.is_dir() and not base.is_symlink():
-            paths += sorted(base.iterdir() if base in shallow else base.rglob('*'))
+        target = base.resolve()
+        if target != base:
+            paths.append(target)
+        if target.is_dir():
+            paths += sorted(target.iterdir() if base in shallow else target.rglob('*'))
         for path in paths:
             key = str(path)
             if not path.exists() and not path.is_symlink():

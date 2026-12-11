@@ -456,7 +456,7 @@ def verify_exchange(run, lane, sender, recipient, word, prompt, mention, since, 
         transcripts[agent] = wait(lambda: lane.transcript(agent), lambda tx: livetest.answered(
             tx, livetest.hop_key(hop)), "@{}'s delivery answer in its transcript".format(agent), 60)
     checks = livetest.judge_exchange(livetest.Mention(sender, recipient, word, prompt), found,
-                                    transcripts[sender], transcripts[recipient], store.claims())
+                                    transcripts[sender], transcripts[recipient], livetest.wait_claims(store, found.hops))
     for check in checks:
         run.check("@{} to @{}: {}".format(sender, recipient, check.what), check.ok, check.detail)
 

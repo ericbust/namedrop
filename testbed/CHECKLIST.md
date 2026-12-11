@@ -162,10 +162,12 @@ testbed/testbed hc test --link . --profile hc-agy --fresh --yes --agents claude,
 `hc up` accepts the same `--agents` option. Both commands default to
 `claude,codex`; `hc test` requires that pair. An existing profile remembers
 its selection. Stop it before changing agents, or use `--fresh --yes`.
+Adding agy to an existing install or changing `TESTBED_AGY_AUTH_DIR` requires
+`--fresh --yes`, even after `hc down`.
 The hc run checks A1 through A4 using its scratch install HOME and transcript,
 plus the default hc checks for popups, a typed human mention, and safety.
-It types prompt text, waits until the composer shows it, and presses Enter
-once. Every hop must settle through the real Stop/final-message path without
+It submits each driver prompt with one `terminal.send` call.
+Every hop must settle through the real Stop/final-message path without
 explicit reply or complete commands. Agy must be idle or done at backlog.
 The real `~/.gemini` is protected, and links into it are refused.
 `hc test` stops the profile and returns the refreshed token on pass, failure,

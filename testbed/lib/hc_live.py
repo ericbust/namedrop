@@ -259,15 +259,25 @@ def select_agents(state, requested=None, *, fresh=False, testing=False):
     if testing:
         require(set(testbed.DEFAULT_AGENTS).issubset(selected),
                 'test needs claude,codex; add agy with --agents claude,codex,agy')
+    if not fresh and state.get('hc_installed') and 'agy' in selected:
+        require('agy' in state.get('agents', ()), 'adding agy to an existing hc install requires --fresh --yes')
     if not fresh and state.get('terminals'):
         require(set(selected) == set(testbed.chosen_agents(None, state.get('agents'))), 'stop the hc profile before changing agents')
     return selected
 
 
+def agy_source(lane, *, fresh=False):
+    source = agy.auth_dir(testbed.testbed_home())
+    previous = lane.state.get('agy_auth_dir')
+    require(fresh or not previous or previous == str(source),
+            'agy auth directory changed; use --fresh to select another login')
+    return source
+
+
 def agy_environment(lane):
     lane.validate()
     home = lane.root / 'home'
-    source = Path(lane.state['agy_auth_dir']) if lane.state.get('agy_auth_dir') else agy.auth_dir(testbed.testbed_home())
+    source = agy_source(lane)
     located = lane.agy_executable or testbed.real_tool('agy', os.environ.get('PATH', ''))
     require(located is not None, 'missing agy executable on PATH')
     program = Path(located).resolve()
@@ -301,8 +311,9 @@ def watch_agy(lane, screens):
     if row and row.outcome in (livetest.FATAL, livetest.EXITED):
         (lane.root / 'agy-failed-screen.txt').write_text(text)
         raise RuntimeError(row.message)
-    if row and row.name == 'auto-notice':
+    if row and row.name == 'auto-notice' and not screens.auto_notice_dismissed:
         lane.rpc.ok('terminal.keys', {'terminal': lane.state['terminals']['agy'], 'keys': ['escape']})
+        screens.auto_notice_dismissed = True
 
 
 def prompt(lane, agent, text):
@@ -412,6 +423,10 @@ def up(link=None, profile='hc-live', fresh=False, yes=False, agents=None):
 def _up(lane, found, link, profile, fresh, yes, requested_agents=None):
     require(found.state.get('purpose') in (None, 'hc'), 'profile belongs to another lane')
     selected = select_agents(lane.state, requested_agents, fresh=fresh)
+    if 'agy' in selected:
+        source = agy_source(lane, fresh=fresh)
+        for name in agy.FILES:
+            agy.read_auth(source / name)
     if fresh and found.marker.exists():
         require(yes, '--fresh requires --yes in the hc lane')
         found.owned()
@@ -638,7 +653,7 @@ def exchange_check(lane, sender, target, word):
     require(latest.root_count == 1 and len(latest.hops) == 2, f'duplicate messages: {latest}')
     sender_tx, target_tx = wait(lambda: answered_exchange(lane, latest), timeout=30)
     request, reply = latest.hops
-    claims = database.claims()
+    claims = livetest.wait_claims(database, latest.hops)
     checks = [livetest.judge_hop('request', request, sender, target, None,
                  frozenset({'reply'}), claims, 'done:replied'),
               livetest.judge_hop('reply', reply, target, sender, request.message_id,
@@ -850,12 +865,14 @@ def attribute_changes(before, after, markers):
                '.local/state/herdr/plugins/namedrop/runtime', '.config/herdr/plugins.json',
                '.local/state/herdr/plugins.json', '.gemini/config', '.gemini/antigravity-cli/settings.json',
                '.gemini/antigravity-cli/antigravity-oauth-token', '.claude/settings.json', '.codex/config.toml',
+               'Library/Application Support/antigravity/credential-user-scope',
                '.config/agent-accounts/codex-personal/config.toml')]
     always += [path for path in hc_lane.protected_paths() if path.name == 'default.sock'
                or path.name.startswith('default.holder.')]
     if os.environ.get('HC_SESSION', 'default') == 'default':
         always += [Path(os.environ[key]) for key in ('HC_SOCKET', 'HC_TERMINAL_SOCKET')
                    if os.environ.get(key, '').startswith('/')]
+    always += [path.resolve() for path in always]
     violations, other, notes = [], [], []
     auth = hc_lane.REAL_HOME / '.config/agent-accounts/codex-personal/auth.json'
     needles = [value.encode() for value in markers]

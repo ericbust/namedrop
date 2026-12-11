@@ -81,11 +81,20 @@ testbed/testbed hc test --link . --profile hc-agy --fresh --yes --agents claude,
 `hc up` accepts the same option. The default remains `claude,codex`, and
 `hc test` requires both. A profile remembers its agents; changing a running
 selection requires `hc down` or `--fresh --yes`.
+Adding agy to an existing install or changing `TESTBED_AGY_AUTH_DIR` requires
+`--fresh --yes`, even after `hc down`.
 The lane copies agy's file login into its scratch HOME, seeds workspace trust,
 and pins HOME and the SSH session variables with `agy.py`'s wrapper. It never
 links the keychain or the real `~/.gemini`. Links into real Gemini are refused,
-and any real Gemini change fails safety. Only agy's pinned executable is an
-additional allowed executable link. `TESTBED_AGY_AUTH_DIR` selects another
+and safety fails for changes to real Gemini's `config` directory,
+`antigravity-cli/settings.json`, or `antigravity-cli/antigravity-oauth-token`.
+Lane markers in changed paths or content elsewhere in real Gemini also fail safety. Other changes,
+including personal agy logs without lane markers, are informational.
+The real `~/Library/Application Support/antigravity/credential-user-scope`
+file is always protected. Its parent directory is shared with the IDE.
+Snapshots include resolved targets of symlinked protected paths.
+Only agy's pinned executable is an additional allowed executable link.
+`TESTBED_AGY_AUTH_DIR` selects another
 file login. The refreshed token returns atomically as mode 0600 after shutdown
 on pass, failure, interrupt, and `hc down`.
 The extra checks require first-prompt session binding before naming `@agy`,
@@ -95,7 +104,7 @@ and Claude to agy (`ping`). Both exchanges use the same once-only delivery,
 settled-claim, no-retry, and real Stop/final-message checks. Backlog includes
 agy's idle or done state. `ScreenWatch` treats login, trust, and permission
 screens as fatal and dismisses only the auto-mode notice with Esc.
-Driver prompts wait until the text is visible before sending Enter once.
+Each driver prompt uses one `terminal.send` call.
 
 The report is
 `~/.namedrop-testbed/reports/<profile>-<UTC stamp>.txt` (with a `.json` beside it), written

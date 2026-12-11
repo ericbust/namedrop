@@ -505,6 +505,8 @@ build and the real-agent exchanges. Every run bills a few real turns.
 An existing profile remembers its selection. `hc test` requires both Claude
 and Codex; add agy with `--agents claude,codex,agy`. Changing a running
 profile's selection requires `hc down` first or `--fresh --yes`.
+Adding agy to an existing install requires `--fresh --yes`, even after `hc down`.
+Changing `TESTBED_AGY_AUTH_DIR` also requires `--fresh --yes`.
 For agy, install its executable on PATH and create the separate file login
 with `testbed/testbed agy-login` from the repository root. See
 [Antigravity CLI](#antigravity-cli) for `TESTBED_AGY_AUTH_DIR` and login setup.
@@ -604,13 +606,22 @@ for the scratch work folder. The full-path wrapper pins that HOME and
 `SSH_CONNECTION`, `SSH_CLIENT`, and `SSH_TTY` so agy uses file storage.
 No Gemini configuration or keychain is linked. The refreshed token returns
 atomically with mode 0600 after shutdown, on a pass, failure, interrupt, or
-`hc down`. A copy-back failure fails cleanup and preserves the report.
+`hc down`. After a successful return, the scratch token is deleted. The next
+start copies the current login, so another stop cannot overwrite a newer login.
+A copy-back failure keeps the scratch token for retry and fails cleanup.
+The lane checks for a complete, nonempty login before `--fresh` removes a
+profile or starts the core.
 Stop a kept `hc up` profile before reusing its login elsewhere.
 The real `~/.gemini` is snapshotted. Any change to its `config` directory,
 `antigravity-cli/settings.json` or `antigravity-cli/antigravity-oauth-token`
-fails safety, as does a lane marker anywhere in it. Logs and other files that
+fails safety, as does a lane marker in changed paths or content elsewhere in it.
+Logs and other files that
 your own running agy writes are reported as information. Snapshots retain
-hashes and metadata without credential contents. Every agy lane sets
+hashes and metadata without credential contents and include resolved targets
+of symlinked protected paths. Changes to the real
+`~/Library/Application Support/antigravity/credential-user-scope` also fail
+safety. Its parent directory is shared with the Antigravity IDE and is not
+protected as a group. Every agy lane sets
 `AGY_CLI_DISABLE_AUTO_UPDATE=true`, so agy never updates the shared executable in
 `~/.local/bin` during a run.
 
@@ -954,7 +965,7 @@ The workspace opens `repo/` in the profile, a small Git repository copied from
 [seed/](seed). Its `AGENTS.md` and `CLAUDE.md` tell agents to reply briefly
 and to leave files alone.
 
-Before Codex starts, the testbed adds three settings to the profile's
+Before Codex starts, the testbed adds four settings to the profile's
 `codex/config.toml` when they are missing:
 
 - `approvals_reviewer = "auto_review"`: Codex reviews the approval a Namedrop
@@ -963,6 +974,12 @@ Before Codex starts, the testbed adds three settings to the profile's
   the same model, whatever Codex's default is. `gpt-6.1-sol` answered only 5
   requests per 10 minutes on a Pro account in October 2026, fewer than one run
   sends, and then left Codex waiting minutes on `429 Too Many Requests`.
+- `check_for_update_on_startup = false`: suppresses Codex's startup update
+  check, which otherwise writes beside its shared executable in `~/.local/bin`.
+
+Agy's wrapper and pane environment set `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+to keep its background updater from changing the shared executable in
+`~/.local/bin`. Use the literal `true`; agy 1.5.29 ignores `1`.
 
 To try another model, pass it in the launch command, which wins over the file:
 `TESTBED_CODEX_CMD='codex -m gpt-5.6-sol'`.
