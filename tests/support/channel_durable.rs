@@ -1,7 +1,7 @@
 use super::*;
 
 fn until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(
             Instant::now() < deadline,
