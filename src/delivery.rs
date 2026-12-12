@@ -422,6 +422,15 @@ pub(crate) fn publish_status_metadata<M, C, I>(
 where
     M: crate::mux::Mux,
 {
+    let served = crate::codex_app_server::served_codex_panes(runtime, &discovered.panes);
+    publish_pane_status(runtime, discovered, served.as_ref())
+}
+
+fn publish_pane_status<M: crate::mux::Mux, C, I>(
+    runtime: &LifecycleRuntime<'_, M, C, I>,
+    discovered: &crate::DiscoveredWorktree,
+    served: Option<&crate::codex_app_server::ServedPanes>,
+) -> Result<(), String> {
     let namespace = discovered.namespace(runtime.session_socket_id);
     let mut store = StateStore::open(runtime.state_directory).map_err(|error| error.to_string())?;
     let (waiting, attention, bindings, addresses) = store
@@ -437,7 +446,6 @@ where
             ))
         })
         .map_err(|error| error.to_string())?;
-    let served = crate::codex_app_server::served_codex_panes(runtime, &discovered.panes);
     let agy_modes = crate::agy_modes::modes(runtime.mux, &discovered.panes);
     for binding in bindings {
         if let Some(pane) = discovered
@@ -451,7 +459,7 @@ where
             {
                 let label = PaneLabel::for_pane(
                     pane,
-                    served.as_ref(),
+                    served,
                     agy_modes
                         .get(pane.pane_id.as_str())
                         .copied()
@@ -629,8 +637,22 @@ where
             )
         })
         .map_err(|error| error.to_string())?;
+    // Start ready shells before an agent can spend a confirmation window
+    // waiting for its hook. Keep address order within each group.
     let addresses = store
-        .transaction(|transaction| transaction.queued_mailbox_addresses(&namespace))
+        .transaction(|tx| {
+            let mut addresses = tx.queued_mailbox_addresses(&namespace)?;
+            if addresses.len() > 1 {
+                let terminals: std::collections::HashSet<_> = tx
+                    .list_pane_addresses(&namespace)?
+                    .into_iter()
+                    .filter(|address| address.pane_type == crate::PaneType::Terminal)
+                    .map(|address| address.id)
+                    .collect();
+                addresses.sort_by_key(|id| !terminals.contains(id));
+            }
+            Ok(addresses)
+        })
         .map_err(|error| error.to_string())?;
     let mut report = DrainReport {
         settled: reconciled.settled,
@@ -641,7 +663,11 @@ where
         ..DrainReport::default()
     };
 
-    let served_codex = crate::codex_app_server::served_codex_panes(runtime, &first_discovery.panes);
+    // One process lookup per Codex pane serves both dispatch and metadata.
+    // A terminal-only drain needs it only after dispatch.
+    let served_codex = std::cell::LazyCell::new(|| {
+        crate::codex_app_server::served_codex_panes(runtime, &first_discovery.panes)
+    });
     for address_id in addresses {
         let first = store
             .transaction(|transaction| transaction.dispatch_candidate(&namespace, &address_id))
@@ -660,6 +686,10 @@ where
             continue;
         }
 
+        let shared_server = first.pane_type == crate::PaneType::Agent
+            && served_codex
+                .as_ref()
+                .is_some_and(|served| served.serves(&first.pane_id));
         runtime.clock.wait_ms(first.settled_delay_ms);
         let effects = match crate::pane_effects::PaneEffects::acquire(
             runtime.state_directory,
@@ -864,9 +894,7 @@ where
                 runtime.state_directory,
                 leased.agent_session_id.as_str(),
             )
-            && !served_codex
-                .as_ref()
-                .is_some_and(|served| served.serves(&second.pane_id));
+            && !shared_server;
         let owner = crate::pane_effects::InputOwner::delivery(
             &namespace,
             &leased.attempt_id,
@@ -1112,7 +1140,7 @@ where
             Ok((running, waiting))
         })
         .map_err(|e| e.to_string())?;
-    publish_status_metadata(runtime, &first_discovery)?;
+    publish_pane_status(runtime, &first_discovery, served_codex.as_ref())?;
     Ok(report)
 }
 

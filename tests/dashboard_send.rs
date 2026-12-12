@@ -1239,6 +1239,56 @@ fn synchronous_terminal_completion_keeps_the_queued_successor_retryable() {
 }
 
 #[test]
+fn terminal_dispatch_precedes_agent_confirmation_probes() {
+    use namedrop::mux::fake::{Call, Read};
+    use std::sync::atomic::Ordering;
+
+    let f = Fixture::new();
+    f.register_all();
+    f.add_terminal("w1", "shell", "pane-shell");
+    let runtime = f.runtime("w1", "unused");
+    f.herdr.shells_busy.store(true, Ordering::Relaxed);
+    f.herdr
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("pane-1-planner".into(), "working".into());
+    send_operator_message("agent", "@planner inspect", None, &runtime).unwrap();
+    send_operator_message("terminal", "@shell true", None, &runtime).unwrap();
+    assert_eq!(f.count("SELECT count(*) FROM delivery_attempts"), 0);
+
+    // The planner sorts ahead of the shell by address. Both are now ready.
+    f.herdr.statuses.lock().unwrap().clear();
+    f.herdr.shells_busy.store(false, Ordering::Relaxed);
+    f.herdr.commands.lock().unwrap().clear();
+    namedrop::drain_mailboxes(&runtime).unwrap();
+    assert_eq!(f.herdr.envelopes("pane-1-planner").len(), 1);
+    let calls = f.herdr.commands.lock().unwrap();
+    let shell = calls
+        .iter()
+        .position(xws::runs_line)
+        .expect("shell command");
+    assert!(
+        !calls[..shell].iter().any(|call| matches!(call,
+            Call::Read(Read::Process(pane)) if pane.as_str() != "pane-shell"
+        )),
+        "the terminal waited for an unrelated agent process lookup"
+    );
+    assert!(
+        !calls[..shell]
+            .iter()
+            .any(|call| matches!(call, Call::Input(_))),
+        "the terminal waited behind an agent prompt"
+    );
+    for agent in ["pane-1-planner", "pane-1-lead"] {
+        let probes = calls.iter().filter(
+            |call| matches!(call, Call::Read(Read::Process(pane)) if pane.as_str() == agent),
+        );
+        assert!(probes.count() <= 1, "duplicate process lookup for {agent}");
+    }
+}
+
+#[test]
 fn terminal_retry_excludes_stale_and_disabled_heads() {
     use std::sync::atomic::Ordering;
     for blocked in ["stale", "disabled", "paused"] {
@@ -2069,6 +2119,8 @@ else:
             fs::read_to_string(f.root.join("http-process-info.jsonl"))
                 .unwrap_or_default()
                 .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|entry| entry["pane"] == "pane-shell" && entry["blocked"] == true)
                 .count()
                 >= commands.len()
         });
