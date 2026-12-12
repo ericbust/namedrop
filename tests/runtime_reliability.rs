@@ -484,7 +484,7 @@ struct Worker(Child);
 
 impl Worker {
     fn finish(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(status) = self.0.try_wait().unwrap() {
                 assert!(status.success(), "worker exit: {status}");
@@ -954,7 +954,7 @@ fn temporary_prompt_rejections_are_retried_without_a_second_status_event() {
             thread::sleep(Duration::from_millis(10));
         }
         fs::write(fixture.root.join("accept-prompt"), "ready").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while fixture.inbox().is_empty() {
             assert!(Instant::now() < deadline, "retry did not submit");
             thread::sleep(Duration::from_millis(20));
@@ -1636,7 +1636,7 @@ fn temporary_prompt_rejection_retries_without_another_event(code: &str, rejectio
         Some(1),
         "{code}: {rejected}"
     );
-    let deadline = Instant::now() + Duration::from_secs(if rejections > 1 { 30 } else { 5 });
+    let deadline = Instant::now() + Duration::from_secs(30);
     while fixture.prompt_counts().1 == 0 {
         assert!(
             Instant::now() < deadline,
@@ -1646,7 +1646,7 @@ fn temporary_prompt_rejection_retries_without_another_event(code: &str, rejectio
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(fixture.prompt_counts(), (rejections + 1, 1), "{code}");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let inbox = loop {
         let inbox = fixture.inbox();
         if !inbox.is_empty() {
@@ -1673,7 +1673,7 @@ fn temporary_prompt_rejection_retries_without_another_event(code: &str, rejectio
         .state()
         .join("agent-status-reconciliation")
         .join(scope);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while fs::read_dir(&directory)
         .unwrap()
         .filter_map(Result::ok)

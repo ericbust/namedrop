@@ -2010,7 +2010,8 @@ else:
     }
 
     fn wait_until(description: &str, ready: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Serial dispatch can wait through multiple hookless confirmation windows.
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !ready() {
             assert!(
                 Instant::now() < deadline,

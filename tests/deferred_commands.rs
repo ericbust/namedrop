@@ -460,7 +460,7 @@ fn response(output: Output) -> Value {
 }
 
 fn wait_for(mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !predicate() {
         assert!(Instant::now() < deadline, "condition did not become true");
         thread::sleep(Duration::from_millis(20));

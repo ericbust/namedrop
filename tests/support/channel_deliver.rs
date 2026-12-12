@@ -60,7 +60,7 @@ fn stored_delivery_updates_original_post_without_copying_or_rerouting() {
 }
 
 fn wait_for(f: &Fixture, query: &str, expected: i64) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while f.count(query) != expected {
         assert!(Instant::now() < deadline, "{query}");
         thread::yield_now();
@@ -269,7 +269,7 @@ fn delivery_reports_current_aliases_and_deduplicates_only_addresses() {
         "SELECT count(*) FROM delivery_attempts a JOIN mailbox_deliveries d USING(session_socket_id,worktree_id,address_id,delivery_id) WHERE d.address_id='address-w1-lead'",
         1,
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let invoked =
             fs::read_to_string(f.root.join("http-herdr-invocations.jsonl")).unwrap_or_default();

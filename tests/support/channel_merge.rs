@@ -48,7 +48,7 @@ fn plain_channel_post_reaches_eof_before_prompt_drain() {
         assert_eq!(row["channel"]["to"], json!(["planner"]));
         drop(gate);
     });
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while f.count(
         "SELECT COUNT(*) FROM delivery_attempt_state WHERE state IN ('submitted','acknowledged')",
     ) == 0

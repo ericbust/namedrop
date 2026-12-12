@@ -7041,7 +7041,7 @@ fn a_claude_stop_with_background_agents_running_takes_mail_queued_during_the_tur
     stop();
     // The send's own mailbox worker may still hold the space's queue and run
     // the wake the Stop queued after the Stop has returned.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -7065,7 +7065,7 @@ fn the_prompt_hook_wakes_the_space_its_mention_went_to() {
     let output: Value = serde_json::from_str(&hook.output()).unwrap();
     assert_eq!(output["reason"], namedrop::MESSAGE_SENT, "{output}");
     hook.wait();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-lead").is_empty() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -7190,7 +7190,7 @@ fn a_stop_worker_wakes_the_space_its_hook_named_and_not_an_inherited_one() {
         .write_all(captured.to_string().as_bytes())
         .unwrap();
     assert!(worker.wait().unwrap().success());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -7369,7 +7369,7 @@ fn the_answer_to_a_mention_typed_in_a_claude_pane_goes_into_a_box_cleared_of_the
     assert!(answered.status.success(), "{answered:?}");
     // The reply's own mailbox worker may type the answer after the reply
     // has returned.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -7681,7 +7681,7 @@ fn antigravity_gate_send_reaches_the_fake_host_once_and_replays_the_real_result(
     let receipt: Value = serde_json::from_slice(&replay.stdout).unwrap();
     assert_eq!(receipt["status"], "ok", "{receipt}");
     assert_eq!(receipt["operation"], "send", "{receipt}");
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));

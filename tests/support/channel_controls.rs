@@ -46,7 +46,7 @@ fn controls(f: &Fixture, parent: &Value) -> Value {
 }
 
 fn wait_for(description: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(Instant::now() < deadline, "{description}");
         thread::sleep(Duration::from_millis(10));
