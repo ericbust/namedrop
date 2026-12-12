@@ -3061,7 +3061,7 @@ fn a_terminal_cannot_start_a_conversation_in_another_workspace() {
 }
 
 #[test]
-fn a_single_workspace_terminal_issues_the_same_herdr_commands_as_before() {
+fn a_single_workspace_terminal_preserves_input_while_discovering_codex_homes() {
     let fixture = Fixture::with_activated(1);
     fixture.register_all_activated(1);
     fixture.add_terminal("w1", "build", "pane-1-build");
@@ -3087,24 +3087,29 @@ fn a_single_workspace_terminal_issues_the_same_herdr_commands_as_before() {
         "badges pane-1-lead [Awaiting(1), Attention(0)]",
         "badges pane-1-planner [Awaiting(1), Attention(0)]",
     ];
+    let codex_homes = ["process pane-1-lead", "process pane-1-planner"];
     let shell = "process pane-1-build";
     // Before typing into the idle agent, each check reads its prompt box.
     let prompt_box = "screen pane-1-lead AsDrawn Ansi 60";
     let expected: Vec<&str> = [
         &discover[..],
         &discover,
+        &codex_homes,
         &[shell],
         &discover,
         &[shell, "line pane-1-build"],
+        &codex_homes,
         &metadata,
         &discover,
         &[shell],
         &discover,
+        &codex_homes,
         &[prompt_box],
         &discover,
         &[prompt_box, "prompt pane-1-lead"],
         &discover,
         &[prompt_box],
+        &codex_homes,
         &metadata,
     ]
     .concat();

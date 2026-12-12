@@ -280,16 +280,23 @@ pub(crate) fn served_codex_panes<M: crate::mux::MuxRead, C, I>(
     if codex.is_empty() {
         return None;
     }
-    let CodexAppServer::Running(server) = observe(runtime.home_directory, runtime.agent_config)
-    else {
-        return None;
-    };
-    let pane_ids = codex
-        .into_iter()
-        .filter(|pane| !pane_runs_in_process(runtime.mux, &pane.pane_id))
-        .map(|pane| pane.pane_id.clone())
-        .collect::<Vec<_>>();
-    (!pane_ids.is_empty()).then_some(ServedPanes { server, pane_ids })
+    let mut first_server = None;
+    let mut pane_ids = Vec::new();
+    for pane in codex {
+        let (in_process, codex_home) = pane_codex_process(runtime.mux, &pane.pane_id);
+        if in_process {
+            continue;
+        }
+        let config = AgentConfigDirectories {
+            codex: codex_home.as_deref().or(runtime.agent_config.codex),
+            ..runtime.agent_config
+        };
+        if let CodexAppServer::Running(server) = observe(runtime.home_directory, config) {
+            first_server.get_or_insert(server);
+            pane_ids.push(pane.pane_id.clone());
+        }
+    }
+    first_server.map(|server| ServedPanes { server, pane_ids })
 }
 
 pub(crate) fn runs_inside_server() -> bool {
@@ -298,14 +305,32 @@ pub(crate) fn runs_inside_server() -> bool {
 
 const IN_PROCESS_FLAGS: [&str; 2] = ["--no-daemon", "--dangerously-bypass-hook-trust"];
 
-fn pane_runs_in_process(mux: &impl crate::mux::MuxRead, pane_id: &str) -> bool {
-    // No answer from Herdr proves nothing, so the pane stays served.
-    let Some(pids) = crate::terminal::foreground_process_ids(mux, pane_id) else {
-        return false;
-    };
-    pids.into_iter()
-        .filter_map(crate::terminal::process_arguments)
-        .any(|argv| argv.iter().any(|a| IN_PROCESS_FLAGS.contains(&a.as_str())))
+fn pane_codex_process(mux: &impl crate::mux::MuxRead, pane_id: &str) -> (bool, Option<PathBuf>) {
+    let mut codex_home = None;
+    for (argv, environment) in crate::terminal::foreground_process_ids(mux, pane_id)
+        .into_iter()
+        .flatten()
+        .filter_map(crate::terminal::process_argv_environment)
+    {
+        if argv
+            .iter()
+            .any(|arg| IN_PROCESS_FLAGS.contains(&arg.as_str()))
+        {
+            return (true, None);
+        }
+        if argv.first().is_some_and(|program| {
+            Path::new(program)
+                .file_name()
+                .is_some_and(|name| name == "codex")
+        }) {
+            codex_home = environment
+                .into_iter()
+                .flatten()
+                .find_map(|entry| entry.strip_prefix("CODEX_HOME=").map(PathBuf::from))
+                .or(codex_home);
+        }
+    }
+    (false, codex_home)
 }
 
 /// The server runs from `<CODEX_HOME>/packages/app-server-daemon/releases/<v>/`,
@@ -751,6 +776,69 @@ mod tests {
         );
         assert!(mixed.serves("w1:p2") && !mixed.serves("w1:p1") && !mixed.serves("w1:p4"));
         assert_eq!(mixed.server.pid, server.pid());
+    }
+
+    #[test]
+    fn each_panes_codex_home_selects_its_own_server() {
+        let inherited = Root::new();
+        let served_home = Root::new();
+        let local_home = Root::new();
+        let server = Process::server(&served_home.codex_home());
+        served_home.write("app-server-daemon/daemon.pid", &pid_record(server.pid()));
+        let source = inherited.0.join("client.c");
+        let program = inherited.0.join("client");
+        fs::write(
+            &source,
+            "#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n",
+        )
+        .unwrap();
+        assert!(
+            Command::new("cc")
+                .arg(&source)
+                .arg("-o")
+                .arg(&program)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let served_client = Process::spawn(
+            Command::new(&program)
+                .env_clear()
+                .arg0("codex")
+                .arg("30")
+                .env("CODEX_HOME", served_home.codex_home()),
+        );
+        let local_client = Process::spawn(
+            Command::new(&program)
+                .env_clear()
+                .arg0("codex")
+                .arg("30")
+                .env("CODEX_HOME", local_home.codex_home()),
+        );
+        let host = herdr(
+            BTreeMap::from([
+                ("w1:p1".into(), vec![served_client.pid()]),
+                ("w1:p2".into(), vec![local_client.pid()]),
+            ]),
+            Vec::new(),
+        );
+        let panes = [
+            pane("w1:p1", crate::AgentRuntime::Codex),
+            pane("w1:p2", crate::AgentRuntime::Codex),
+        ];
+        let observed =
+            served(&inherited, &host, &panes).expect("the pane uses a separate Codex home");
+        assert_eq!(observed.pane_ids(), ["w1:p1"]);
+        assert_eq!(observed.server.pid, server.pid());
+        let inherited_server = Process::server(&inherited.codex_home());
+        inherited.write(
+            "app-server-daemon/daemon.pid",
+            &pid_record(inherited_server.pid()),
+        );
+        assert_eq!(
+            served(&inherited, &host, &panes).unwrap().pane_ids(),
+            ["w1:p1"]
+        );
     }
 
     /// A Rex block can run Codex as its own program, so its process reply
