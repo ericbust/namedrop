@@ -1095,10 +1095,18 @@ class Run:
         rows = screens_for(alias)
         screens = ScreenWatch()
         answered, dropped = [], set()
+        unknown = None
         deadline = time.monotonic() + self.budget(TIMEOUTS.screen * (len(rows) + 2))
         while time.monotonic() < deadline:
             pending = [row for row in rows if row.name not in answered and row.name not in dropped]
-            if not self.wait_text(alias, union_pattern(pending), TIMEOUTS.screen):
+            matched = self.wait_text(alias, union_pattern(pending), TIMEOUTS.screen)
+            row = screens.classify(self.text(alias), pending) if matched else None
+            if row is None:
+                # A stale shell prompt above the agent keeps the union matching, so time out here.
+                unknown = time.monotonic() if unknown is None else unknown
+                if matched and time.monotonic() - unknown < TIMEOUTS.screen:
+                    time.sleep(0.5)
+                    continue
                 if self.panes()[alias].agent is None:
                     raise StepFailed(Check(alias + " first run", False,
                                            alias + " exited to its shell"))
@@ -1106,10 +1114,7 @@ class Run:
                 raise StepFailed(Check(alias + " first run", False,
                                        "unrecognised screen after {}:\n{}".format(
                                            ", ".join(answered) or "launch", screen)))
-            row = screens.classify(self.text(alias), pending)
-            if row is None:
-                time.sleep(0.5)
-                continue
+            unknown = None
             if row.outcome == READY:
                 return FirstRun(alias, tuple(answered), row.name,
                                 any(r.after == RESTART_CODEX for r in rows if r.name in answered))
