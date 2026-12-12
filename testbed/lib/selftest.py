@@ -883,6 +883,7 @@ def check_screens():
               "theme"),
              ("claude", CLAUDE_COMPOSER + "\n  Not logged in · Run /login", "login"),
              ("claude", WRAPPED_PROMPT, "exited"), ("claude", TYPED_PROMPT, None),
+             ("claude", WRAPPED_PROMPT + "\n" + CLAUDE_COMPOSER, "ready"),
              ("codex", CODEX_LOADING, None), ("codex", CODEX_READY, "ready"),
              ("codex", CODEX_READY.replace("› Ask", CODEX_HOOKS + "› Ask"), "hooks-review"),
              ("codex", "Trust this folder? Codex can read, edit, and run files here.\n"
@@ -906,7 +907,8 @@ def check_screens():
     assert live.classify("Hooks need review", ()) is None
     union = live.union_pattern(live.screens_for("codex"))
     assert any(re.search(union, line) for line in CODEX_HOOKS.splitlines())
-    return "screens: dialogs beat the composer, loading Codex is not ready, wrapped shell prompt exits"
+    return ("screens: dialogs beat the composer, loading Codex is not ready, wrapped shell prompt "
+            "exits only when it is last")
 
 
 def jsonl(*entries):

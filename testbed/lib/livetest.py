@@ -119,9 +119,13 @@ def union_pattern(rows):
 
 def classify(text, rows, login_seconds=0):
     lines = text.splitlines()
+    # An agent that exited leaves its shell prompt last; an earlier one can stay on screen above
+    # an agent that never cleared it, as Claude Code 2.1.346 does at startup.
+    last = [line for line in lines if line.strip()][-1:]
     signing_in = ("You are currently not signed in" in text and "Signing in" in text
                   and "Select login method" not in text and login_seconds < 3)
-    return next((row for row in rows if any(re.search(row.pattern, line) for line in lines)
+    return next((row for row in rows
+                 if any(re.search(row.pattern, line) for line in (last if row.outcome == EXITED else lines))
                  and not (signing_in and row.agent == "agy" and
                           (row.name == "login" or row.outcome == READY))
                  and (row.agent != "agy" or row.outcome != READY or agy_composer(text))), None)
@@ -1091,10 +1095,18 @@ class Run:
         rows = screens_for(alias)
         screens = ScreenWatch()
         answered, dropped = [], set()
+        unknown = None
         deadline = time.monotonic() + self.budget(TIMEOUTS.screen * (len(rows) + 2))
         while time.monotonic() < deadline:
             pending = [row for row in rows if row.name not in answered and row.name not in dropped]
-            if not self.wait_text(alias, union_pattern(pending), TIMEOUTS.screen):
+            matched = self.wait_text(alias, union_pattern(pending), TIMEOUTS.screen)
+            row = screens.classify(self.text(alias), pending) if matched else None
+            if row is None:
+                # A stale shell prompt above the agent keeps the union matching, so time out here.
+                unknown = time.monotonic() if unknown is None else unknown
+                if matched and time.monotonic() - unknown < TIMEOUTS.screen:
+                    time.sleep(0.5)
+                    continue
                 if self.panes()[alias].agent is None:
                     raise StepFailed(Check(alias + " first run", False,
                                            alias + " exited to its shell"))
@@ -1102,10 +1114,7 @@ class Run:
                 raise StepFailed(Check(alias + " first run", False,
                                        "unrecognised screen after {}:\n{}".format(
                                            ", ".join(answered) or "launch", screen)))
-            row = screens.classify(self.text(alias), pending)
-            if row is None:
-                time.sleep(0.5)
-                continue
+            unknown = None
             if row.outcome == READY:
                 return FirstRun(alias, tuple(answered), row.name,
                                 any(r.after == RESTART_CODEX for r in rows if r.name in answered))
