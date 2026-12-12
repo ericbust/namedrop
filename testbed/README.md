@@ -365,9 +365,9 @@ the person's keychain. Keep the separate Claude test token for these runs.
 Antigravity stays in its default `auto` mode.
 
 Setup merges the workspace's real path into `trustedWorkspaces` in the profile's
-`.gemini/antigravity-cli/settings.json`. Namedrop's installer adds its command
-permission to the same file. The Herdr lane also installs
-`herdr integration install antigravity-cli` inside the profile. The test sends
+`.gemini/antigravity-cli/settings.json`. Namedrop's installer only removes
+recorded legacy Namedrop permission rules from that file. The Herdr lane also
+installs `herdr integration install antigravity-cli` inside the profile. The test sends
 a first prompt before naming agy because SessionStart fires at the first
 prompt. A second prompt checks the roster after naming. Hook evidence comes
 from `SYSTEM_MESSAGE` records with source `SYSTEM_SDK` in

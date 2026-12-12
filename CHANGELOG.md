@@ -2,6 +2,14 @@
 
 Each release is a section here, newest first. The GitHub release for a version uses its section as the release notes. See [releasing](docs/releasing.md) for how versions are chosen.
 
+## [Unreleased]
+
+### Added
+
+- [Antigravity CLI support (beta)](https://github.com/ericbust/namedrop/blob/experimental/docs/antigravity.md) on Herdr, Rex (beta), and the Herdr app (beta). Name an agy pane, send mentions in either direction, and receive its final message as a reply. A new agy pane binds its session at the first prompt.
+- Doctor explains agy's first-prompt requirement. `ND-SESSION-005` blocks remote and server modes that run outside the pane. `ND-SESSION-006` reports `AGY_ENABLE_SHARED_SERVER=1` at severity `info` and permits binding. `agy --sandbox` is supported.
+- Namedrop commands in agy run without permission prompts while Auto mode stays on. The command hook runs one supported literal Namedrop command outside the sandbox once, then replays its output inside the sandbox. Other commands follow agy's own permission policy.
+
 ## [1.14.0] - 2026-12-09
 
 Namedrop now runs in the Herdr app on herdr-core. Herdr app support is beta and under active development. In Herdr, and in Rex (beta), Namedrop works as in 1.13.0, apart from the changes listed below.

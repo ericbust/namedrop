@@ -75,7 +75,7 @@ if [ -d "$namedrop_root/integrations/herdr-app/launcher" ]; then
   mkdir -p "$package/integrations/herdr-app"
   cp -R "$namedrop_root/integrations/herdr-app/launcher" "$package/integrations/herdr-app/"
 fi
-for doc in operations compatibility releasing herdr herdr-app rex rex-reference channels-testing; do
+for doc in antigravity operations compatibility releasing herdr herdr-app rex rex-reference channels-testing; do
   cp "$namedrop_root/docs/$doc.md" "$package/docs/"
 done
 chmod 755 "$package/bin/namedrop" "$package/scripts/setup.sh" "$package/scripts/install.sh" "$package/scripts/update.sh"

@@ -749,6 +749,7 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         "CHANGELOG.md",
         "CONTRIBUTING.md",
         "LICENSE",
+        "docs/antigravity.md",
         "docs/operations.md",
         "docs/compatibility.md",
         "docs/releasing.md",

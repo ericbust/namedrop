@@ -222,7 +222,7 @@ pub fn disclosed_user_package_targets(
         .unwrap_or_else(|_| home_directory.join(".claude/settings.json"));
     let antigravity = if HookAdapter::Antigravity.available_on(home_directory) {
         format!(
-            ", Antigravity hooks and permissions under {}",
+            ", Antigravity hooks and settings (legacy Namedrop rule cleanup) under {}",
             home_directory.join(".gemini").display()
         )
     } else {
@@ -265,7 +265,7 @@ pub(crate) fn package_targets(
     if HookAdapter::Antigravity.available_on(home) {
         targets.push(("Antigravity hooks", home.join(".gemini/config/hooks.json")));
         targets.push((
-            "Antigravity permissions",
+            "Antigravity settings (legacy Namedrop rule cleanup)",
             home.join(".gemini/antigravity-cli/settings.json"),
         ));
     }
