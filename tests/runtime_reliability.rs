@@ -930,7 +930,7 @@ fn temporary_prompt_rejections_are_retried_without_a_second_status_event() {
              touch \"$NAMEDROP_TEST_FIXTURE/prompt-rejected\"\n\
              printf '%s\\n' '{{\"error\":{{\"code\":\"agent_busy\"}}}}' >&2\nexit 1\nfi\n{script}"
         ));
-        let worker = if mailbox_wake {
+        let mut worker = if mailbox_wake {
             Worker(
                 fixture
                     .command()
@@ -980,7 +980,7 @@ fn temporary_prompt_rejections_are_retried_without_a_second_status_event() {
             .output()
             .unwrap();
         assert!(completed.status.success(), "{completed:?}");
-        drop(worker);
+        worker.finish();
     }
 }
 
@@ -1050,8 +1050,7 @@ fn blocked_recipients_requeue_while_uncertain_prompt_results_stay_held() {
         // attempt kept its FIFO head, so it dispatches once and `second` waits
         // behind it — one attempt is in flight per recipient until it settles.
         // A held attempt is neither resent nor skipped: it keeps the mailbox
-        // stalled behind it until a human cancels that exact delivery, which is
-        // what stops uncertain work from ever being invoked twice.
+        // stalled until cancellation or an authenticated receipt closes it.
         fs::write(fixture.root.join("accept-prompt"), "ready").unwrap();
         let dispatches = usize::from(requeues);
         for round in 0..2 {
@@ -1081,8 +1080,15 @@ fn blocked_recipients_requeue_while_uncertain_prompt_results_stay_held() {
             .iter()
             .map(|envelope| envelope["untrusted_body"].as_str().unwrap())
             .collect();
-        let expected: &[&str] = if requeues { &["review"] } else { &[] };
-        assert_eq!(bodies, expected, "{code}: {json}");
+        assert_eq!(bodies, ["review"], "{code}: {json}");
+        if !requeues {
+            assert_eq!(
+                fixture.attempt_state(&DeliveryAttemptId::new(
+                    rejected["held"][0].as_str().unwrap()
+                )),
+                DeliveryState::Held
+            );
+        }
     }
 }
 

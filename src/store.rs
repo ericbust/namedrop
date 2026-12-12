@@ -5084,7 +5084,7 @@ impl StateTransaction<'_> {
     ) -> Result<Vec<InflightDeliveryAttempt>, StoreError> {
         let mut statement = self.transaction.prepare(
             "SELECT a.attempt_id, a.address_id, a.binding_id, s.state, b.active,
-                    b.pane_id, a.agent_session_id, a.created_at_ms, l.expires_at_ms
+                    b.pane_id, a.agent_session_id, a.created_at_ms, l.expires_at_ms, ack.acknowledged_at_ms
              FROM delivery_attempts a
              JOIN delivery_attempt_state s USING (
                  session_socket_id, worktree_id, attempt_id, address_id
@@ -5094,6 +5094,9 @@ impl StateTransaction<'_> {
              )
              LEFT JOIN leases l USING (
                  session_socket_id, worktree_id, attempt_id, address_id
+             )
+             LEFT JOIN delivery_acknowledgements ack USING (
+                 session_socket_id, worktree_id, attempt_id
              )
              WHERE a.session_socket_id = ?1 AND a.worktree_id = ?2 AND s.active = 1
              ORDER BY a.attempt_id",
@@ -5109,6 +5112,7 @@ impl StateTransaction<'_> {
                     pane_id: row.get(5)?,
                     agent_session_id: crate::AgentSessionId::new(row.get::<_, String>(6)?),
                     created_at_ms: from_i64(row.get(7)?)?,
+                    acknowledged_at_ms: row.get::<_, Option<i64>>(9)?.map(from_i64).transpose()?,
                     lease_expires_at_ms: row.get::<_, Option<i64>>(8)?.map(from_i64).transpose()?,
                 })
             })?
@@ -6124,8 +6128,8 @@ impl StateTransaction<'_> {
                      AND p.attempt_id = a.attempt_id
                )
                AND (s.state IN ('submitted', 'acknowledged', 'settled')
-                    OR (?6 AND (s.state = 'dispatching'
-                        OR (s.state = 'held' AND s.hold_cause = 'confirmation_missing'))))
+                    OR (s.state = 'held' AND s.hold_cause = 'confirmation_missing')
+                    OR (?6 AND s.state = 'dispatching'))
                AND NOT EXISTS (
                    SELECT 1 FROM attention_items i
                    WHERE i.session_socket_id = a.session_socket_id
@@ -6339,13 +6343,10 @@ impl StateTransaction<'_> {
             )?;
         if current == DeliveryState::Held
             && next == DeliveryState::Acknowledged
-            && !(self.confirmation_hold(namespace, attempt_id)?
-                && self
-                    .delivery_pointer(namespace, attempt_id)?
-                    .is_some_and(|p| p.presented))
+            && !self.confirmation_hold(namespace, attempt_id)?
         {
             return Err(StoreError::invalid_input(
-                "held delivery requires its authenticated prompt-hook receipt",
+                "held delivery requires an authenticated confirmation receipt",
             ));
         }
         if !current.can_attempt_transition_to(next) {
@@ -6609,9 +6610,11 @@ impl StateTransaction<'_> {
         if state != DeliveryState::Submitted
             && !(state == DeliveryState::Held
                 && self.confirmation_hold(namespace, attempt_id)?
-                && self
+                && (self
                     .delivery_pointer(namespace, attempt_id)?
-                    .is_some_and(|p| p.presented))
+                    .is_some_and(|p| p.presented)
+                    || (attribution.actor_kind == ActorKind::AgentSession
+                        && attribution.actor_id == agent_session_id.as_str())))
         {
             return Err(StoreError::invalid_input(
                 "only a submitted or hook-confirmed Delivery Attempt can be acknowledged",
@@ -6649,14 +6652,11 @@ impl StateTransaction<'_> {
         agent_session_id: &crate::AgentSessionId,
         attribution: &MutationAttribution,
     ) -> Result<(), StoreError> {
-        match self.delivery_attempt_state(namespace, attempt_id)? {
+        let state = self.delivery_attempt_state(namespace, attempt_id)?;
+        match state {
             DeliveryState::Submitted | DeliveryState::Held
-                if self.delivery_attempt_state(namespace, attempt_id)?
-                    == DeliveryState::Submitted
-                    || (self.confirmation_hold(namespace, attempt_id)?
-                        && self
-                            .delivery_pointer(namespace, attempt_id)?
-                            .is_some_and(|p| p.presented)) =>
+                if state == DeliveryState::Submitted
+                    || self.confirmation_hold(namespace, attempt_id)? =>
             {
                 self.acknowledge_delivery_attempt(
                     namespace,

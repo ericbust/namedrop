@@ -1766,6 +1766,10 @@ where
                     })
             });
         if let Some(attempt_id) = &disposition_attempt_id {
+            if transaction.delivery_attempt_state(&namespace, attempt_id)? == crate::DeliveryState::Held {
+                crate::integration::authorized_delivery_session(transaction, &namespace, &discovered,
+                    runtime.current_pane_id.ok_or_else(|| crate::StoreError::invalid_input("a reply requires the current pane"))?)?;
+            }
             transaction.ensure_delivery_attempt_acknowledged(
                 &namespace,
                 attempt_id,

@@ -386,7 +386,8 @@ fn observe_agent_attempt(
     let same_session = same_confirmation_session(attempt, pane);
     let session_is_settled = pane.is_some_and(DiscoveredPane::accepts_prompt);
     let grace_due_at_ms = attempt
-        .created_at_ms
+        .acknowledged_at_ms
+        .unwrap_or(attempt.created_at_ms)
         .saturating_add(ACKNOWLEDGEMENT_GRACE_MS)
         .saturating_add(if attempt.state == DeliveryState::Submitted {
             confirmation::WINDOW_MS
@@ -859,6 +860,10 @@ where
             continue;
         };
         let confirm_submission = second.pane_type == crate::PaneType::Agent
+            && !crate::hook_runs::refused(
+                runtime.state_directory,
+                leased.agent_session_id.as_str(),
+            )
             && !served_codex
                 .as_ref()
                 .is_some_and(|served| served.serves(&second.pane_id));
@@ -886,6 +891,7 @@ where
                 },
             )
         };
+        drop(effects);
         let attribution = MutationAttribution::new(
             ActorKind::Plugin,
             "namedrop-dispatch",
@@ -914,7 +920,11 @@ where
         } else {
             outcome
         };
-        let ambiguous = matches!(outcome, InputOutcome::Ambiguous(_));
+        let transport_reason = match &outcome {
+            InputOutcome::Ambiguous(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        let ambiguous = transport_reason.is_some();
         let outcome = if confirm_submission && ambiguous {
             InputOutcome::Delivered
         } else {
@@ -970,7 +980,6 @@ where
                         &second,
                         &leased.attempt_id,
                         &prompt,
-                        &effects,
                     );
                     if store
                         .transaction(|tx| tx.delivery_attempt_state(&namespace, &leased.attempt_id))
@@ -987,39 +996,32 @@ where
                         });
                     }
                 }
-                if ambiguous
-                    && confirm_submission
-                    && matches!(
-                        store
-                            .transaction(
-                                |tx| tx.delivery_attempt_state(&namespace, &leased.attempt_id)
-                            )
-                            .map_err(|error| error.to_string())?,
-                        DeliveryState::Dispatching | DeliveryState::Submitted
-                    )
-                {
-                    store
+                if let Some(transport_reason) = transport_reason.filter(|_| confirm_submission) {
+                    let reason = if crate::hook_runs::refused(
+                        runtime.state_directory,
+                        leased.agent_session_id.as_str(),
+                    ) {
+                        crate::hook_runs::REFUSED_REASON
+                    } else {
+                        "The agent prompt hook has not confirmed this delivery pointer."
+                    };
+                    let held = store
                         .transaction(|tx| {
                             tx.hold_unconfirmed_delivery(
                                 &namespace,
                                 &leased.attempt_id,
-                                if crate::hook_runs::refused(
-                                    runtime.state_directory,
-                                    leased.agent_session_id.as_str(),
-                                ) {
-                                    crate::hook_runs::REFUSED_REASON
-                                } else {
-                                    "The agent prompt hook has not confirmed this delivery pointer."
-                                },
+                                &format!("{reason} {transport_reason}"),
                                 &attribution,
                             )
                         })
                         .map_err(|error| error.to_string())?;
-                    report
-                        .pending_grace
-                        .retain(|deadline| deadline.attempt_id != leased.attempt_id);
-                    report.held.push(leased.attempt_id);
-                    continue;
+                    if held {
+                        report
+                            .pending_grace
+                            .retain(|deadline| deadline.attempt_id != leased.attempt_id);
+                        report.held.push(leased.attempt_id);
+                        continue;
+                    }
                 }
                 report.submitted.push(leased.attempt_id);
             }
@@ -1262,12 +1264,9 @@ impl DrainReport {
             // the box changes.
             Reach::Waits(AgentWait::SentPrompt) => (crate::AgentRuntime::ClaudeCode, None),
             // A screen can change without another host event.
-            Reach::Waits(
-                AgentWait::ScreenUnread(agent, _)
-                | AgentWait::ScreenBusy(agent, _)
-                | AgentWait::UnconfirmedPointer(agent)
-                | AgentWait::ConfirmationStore(agent, _),
-            ) => (*agent, Some(candidate.agent_session_id.as_str().to_owned())),
+            Reach::Waits(AgentWait::ScreenUnread(agent, _) | AgentWait::ScreenBusy(agent, _)) => {
+                (*agent, Some(candidate.agent_session_id.as_str().to_owned()))
+            }
             Reach::Waits(AgentWait::PromptBoxUnseen(agent)) if box_policy(*agent).required => {
                 (*agent, Some(candidate.agent_session_id.as_str().to_owned()))
             }
@@ -1326,8 +1325,6 @@ pub(crate) enum AgentWait {
     Draft(crate::AgentRuntime),
     /// The prompt box is required for delivery, but none was found.
     PromptBoxUnseen(crate::AgentRuntime),
-    UnconfirmedPointer(crate::AgentRuntime),
-    ConfirmationStore(crate::AgentRuntime, String),
     /// A required screen read failed, or held an escape sequence Namedrop
     /// does not read. The mail waits for a read that works.
     ScreenUnread(crate::AgentRuntime, String),
@@ -1370,13 +1367,7 @@ where
         // Herdr's idle is the proof a prompt may go in, as it was before
         // Namedrop read the box, so a screen it doesn't recognize never
         // strands the mail. Between turns the empty box is the only proof.
-        PromptBox::Unseen if opening == Opening::Settled && !box_policy(agent).required => {
-            match confirmation::unconfirmed(runtime, pane) {
-                Ok(false) => None,
-                Ok(true) => Some(AgentWait::UnconfirmedPointer(agent)),
-                Err(why) => Some(AgentWait::ConfirmationStore(agent, why)),
-            }
-        }
+        PromptBox::Unseen if opening == Opening::Settled && !box_policy(agent).required => None,
         PromptBox::Unseen => Some(AgentWait::PromptBoxUnseen(agent)),
         PromptBox::Unread(why) => Some(AgentWait::ScreenUnread(agent, why)),
     }
@@ -2225,6 +2216,7 @@ mod observation_tests {
             pane_id: "pane-1".to_owned(),
             agent_session_id: AgentSessionId::new("session-1"),
             created_at_ms: CREATED_AT_MS,
+            acknowledged_at_ms: None,
             lease_expires_at_ms: None,
         }
     }

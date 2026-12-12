@@ -120,6 +120,7 @@ impl StateTransaction<'_> {
              )
              WHERE s.session_socket_id = ?1 AND s.worktree_id = ?2
                AND a.agent_session_id = ?3 AND s.state = 'held'
+               AND s.hold_cause IS NOT 'confirmation_missing'
                AND s.pointer_nonce IS NOT NULL
              ORDER BY a.created_at_ms",
         )?;
@@ -134,27 +135,6 @@ impl StateTransaction<'_> {
             )?
             .collect::<Result<Vec<String>, _>>()
             .map_err(StoreError::from)
-    }
-
-    pub(crate) fn unconfirmed_pointer_for_pane(
-        &self,
-        namespace: &StateNamespace,
-        pane: &str,
-    ) -> Result<bool, StoreError> {
-        Ok(self.transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM delivery_attempt_state s
-             JOIN delivery_attempts a USING (session_socket_id, worktree_id, attempt_id, address_id)
-             JOIN pane_bindings b USING (session_socket_id, worktree_id, binding_id, address_id)
-             WHERE s.session_socket_id = ?1 AND s.worktree_id = ?2 AND b.pane_id = ?3
-               AND b.active = 1 AND s.state IN ('dispatching', 'submitted', 'held')
-               AND s.pointer_nonce IS NOT NULL AND s.pointer_presented_at_ms IS NULL)",
-            params![
-                namespace.session_socket_id,
-                namespace.space_id.as_str(),
-                pane
-            ],
-            |row| row.get(0),
-        )?)
     }
 
     pub(crate) fn confirmation_hold(
@@ -180,7 +160,13 @@ impl StateTransaction<'_> {
         attempt: &crate::DeliveryAttemptId,
         reason: &str,
         attribution: &MutationAttribution,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
+        if !matches!(
+            self.delivery_attempt_state(namespace, attempt)?,
+            DeliveryState::Dispatching | DeliveryState::Submitted
+        ) {
+            return Ok(false);
+        }
         self.transition_delivery_attempt(namespace, attempt, DeliveryState::Held, attribution)?;
         self.transaction.execute(
             "UPDATE delivery_attempt_state SET hold_cause = 'confirmation_missing'
@@ -191,7 +177,8 @@ impl StateTransaction<'_> {
                 attempt.as_str()
             ],
         )?;
-        self.open_delivery_attempt_attention(namespace, attempt, reason, attribution)
+        self.open_delivery_attempt_attention(namespace, attempt, reason, attribution)?;
+        Ok(true)
     }
 
     /// Records the one presentation a hook attests. Later ones find it set.
@@ -244,5 +231,93 @@ impl StateTransaction<'_> {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_confirmation_timeout_cannot_hold_an_attempt_after_its_receipt() {
+        for settled in [false, true] {
+            let mut connection = Connection::open_in_memory().unwrap();
+            initialize_schema(&mut connection, Path::new("unused-test-state")).unwrap();
+            let history = include_str!("../../tests/fixtures/schema6/common.sql").replace(
+                "INSERT INTO delivery_attempt_state VALUES",
+                "INSERT INTO delivery_attempt_state (session_socket_id, worktree_id, attempt_id, address_id, state, active) VALUES",
+            );
+            connection.execute_batch(&history).unwrap();
+            connection.execute_batch("DELETE FROM attention_items; UPDATE delivery_attempt_state SET state='submitted', active=1; UPDATE mailbox_deliveries SET state='submitted';").unwrap();
+            let mut store = StateStore {
+                connection,
+                state_directory: PathBuf::new(),
+                read_only: false,
+            };
+            let namespace = StateNamespace::for_space("test-schema-socket", "home");
+            let attempt = crate::DeliveryAttemptId::new("attempt");
+            let at = MutationAttribution::new(ActorKind::Plugin, "test", 200);
+            store
+                .transaction(|tx| {
+                    tx.acknowledge_delivery_attempt(
+                        &namespace,
+                        &attempt,
+                        "receipt",
+                        &crate::AgentSessionId::new("worker-session"),
+                        &at,
+                    )?;
+                    if settled {
+                        tx.transition_delivery_attempt(
+                            &namespace,
+                            &attempt,
+                            DeliveryState::Settled,
+                            &at,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let before = store
+                .transaction(|tx| {
+                    Ok((
+                        tx.unresolved_attention_items(&namespace)?.len(),
+                        tx.transaction.query_row(
+                            "SELECT COUNT(*) FROM transition_facts",
+                            [],
+                            |row| row.get::<_, i64>(0),
+                        )?,
+                    ))
+                })
+                .unwrap();
+            store
+                .transaction(|tx| {
+                    tx.hold_unconfirmed_delivery(
+                        &namespace,
+                        &attempt,
+                        "late transport failure",
+                        &at,
+                    )?;
+                    assert_eq!(
+                        tx.delivery_attempt_state(&namespace, &attempt)?,
+                        if settled {
+                            DeliveryState::Settled
+                        } else {
+                            DeliveryState::Acknowledged
+                        }
+                    );
+                    assert!(!tx.confirmation_hold(&namespace, &attempt)?);
+                    assert_eq!(tx.unresolved_attention_items(&namespace)?.len(), before.0);
+                    assert_eq!(
+                        tx.transaction.query_row(
+                            "SELECT COUNT(*) FROM transition_facts",
+                            [],
+                            |row| row.get::<_, i64>(0)
+                        )?,
+                        before.1
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 }

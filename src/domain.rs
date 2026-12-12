@@ -769,6 +769,7 @@ pub(crate) struct InflightDeliveryAttempt {
     pub pane_id: String,
     pub agent_session_id: AgentSessionId,
     pub created_at_ms: u64,
+    pub acknowledged_at_ms: Option<u64>,
     pub lease_expires_at_ms: Option<u64>,
 }
 

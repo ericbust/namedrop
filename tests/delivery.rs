@@ -1342,7 +1342,9 @@ fn human_mention_round_trip(hold_report: bool) {
         .collect();
     assert_eq!(
         summaries,
-        ["The agent prompt hook has not confirmed this delivery pointer."],
+        [
+            "The agent prompt hook has not confirmed this delivery pointer. agent.prompt outcome is ambiguous."
+        ],
         "the held attempt keeps why its input held"
     );
     assert_eq!(herdr.prompts().len(), 4);

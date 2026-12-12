@@ -1705,7 +1705,7 @@ where
 /// the persisted identity must match Herdr's native occupant and hold an active
 /// Integration Registration. Every attempt operation, including inbox recovery,
 /// is authorized here.
-fn authorized_delivery_session(
+pub(crate) fn authorized_delivery_session(
     transaction: &crate::StateTransaction<'_>,
     namespace: &StateNamespace,
     discovered: &DiscoveredWorktree,

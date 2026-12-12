@@ -4,25 +4,6 @@ const POLL_MS: u64 = 100;
 const WAIT_MS: u64 = 2_500;
 pub(super) const WINDOW_MS: u64 = WAIT_MS * 2;
 
-pub(super) fn unconfirmed<M, C, I>(
-    runtime: &LifecycleRuntime<'_, M, C, I>,
-    pane: &DiscoveredPane,
-) -> Result<bool, String> {
-    let Some(mut store) =
-        StateStore::open_read_only(runtime.state_directory).map_err(|error| error.to_string())?
-    else {
-        return Ok(false);
-    };
-    store
-        .transaction(|tx| {
-            tx.unconfirmed_pointer_for_pane(
-                &StateNamespace::for_space(runtime.session_socket_id, &pane.workspace_id),
-                &pane.pane_id,
-            )
-        })
-        .map_err(|error| error.to_string())
-}
-
 fn wait_for_hook(
     clock: &impl Clock,
     mut finished: impl FnMut() -> Result<bool, String>,
@@ -49,7 +30,6 @@ pub(super) fn confirm<M, C, I>(
     candidate: &DispatchCandidate,
     attempt: &DeliveryAttemptId,
     prompt: &str,
-    effects: &crate::pane_effects::PaneEffects,
 ) where
     M: crate::mux::Mux,
     C: Clock,
@@ -70,6 +50,13 @@ pub(super) fn confirm<M, C, I>(
     if wait_for_hook(runtime.clock, &mut finished) != Ok(false) {
         return;
     }
+    let Ok(effects) = crate::pane_effects::PaneEffects::acquire(
+        runtime.state_directory,
+        runtime.session_socket_id,
+        &candidate.pane_id,
+    ) else {
+        return;
+    };
     let Ok(discovered) = discover(runtime) else {
         return;
     };
@@ -80,6 +67,16 @@ pub(super) fn confirm<M, C, I>(
     }) else {
         return;
     };
+    if opening(pane, || {
+        crate::turn_phase::read(
+            runtime.state_directory,
+            runtime.session_socket_id,
+            candidate.agent_session_id.as_str(),
+        )
+    }) == Opening::Closed
+    {
+        return;
+    }
     let Some(agent) = crate::integration::pane_agent_runtime(pane) else {
         return;
     };
@@ -88,6 +85,7 @@ pub(super) fn confirm<M, C, I>(
         && finished() == Ok(false)
     {
         let _ = effects.submit_prompt(runtime.mux);
+        drop(effects);
         let _ = wait_for_hook(runtime.clock, finished);
     }
 }
@@ -102,32 +100,6 @@ fn box_holds_pointer(screen: &str, agent: crate::AgentRuntime, prompt: &str) -> 
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect::<String>()
-        || paste_placeholder(&text, prompt)
-}
-
-fn paste_placeholder(text: &str, prompt: &str) -> bool {
-    let Some(inner) = text
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-    else {
-        return false;
-    };
-    if let Some(rest) = inner.strip_prefix("Pastedtext#") {
-        let Some((number, lines)) = rest.split_once('+') else {
-            return false;
-        };
-        return !number.is_empty()
-            && number.bytes().all(|ch| ch.is_ascii_digit())
-            && lines
-                .strip_suffix("lines")
-                .and_then(|n| n.parse::<usize>().ok())
-                == Some(prompt.lines().count());
-    }
-    inner
-        .strip_prefix("PastedContent")
-        .and_then(|rest| rest.strip_suffix("chars"))
-        .and_then(|n| n.parse::<usize>().ok())
-        == Some(prompt.chars().count())
 }
 
 #[cfg(test)]
@@ -143,90 +115,6 @@ mod tests {
         fn wait_ms(&self, ms: u64) {
             self.0.set(self.0.get() + ms);
         }
-    }
-
-    fn candidate() -> DispatchCandidate {
-        DispatchCandidate {
-            alias: "recipient".into(),
-            delivery_id: crate::DeliveryId::new("delivery"),
-            pane_type: crate::PaneType::Agent,
-            address_id: crate::PaneAddressId::new("address"),
-            binding_id: crate::PaneBindingId::new("binding"),
-            pane_id: "pane".into(),
-            agent_session_id: crate::AgentSessionId::new("session"),
-            registration_id: "registration".into(),
-            message_id: crate::MessageId::new("message"),
-            retry_of_attempt_id: None,
-            settled_delay_ms: 0,
-        }
-    }
-
-    #[test]
-    fn a_store_open_fault_leaves_confirmation_unconfirmed_without_input() {
-        let root = std::env::temp_dir().join(format!(
-            "namedrop-confirmation-store-{}",
-            std::process::id()
-        ));
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(root.join("namedrop.sqlite3"), "not sqlite").unwrap();
-        let mux = crate::mux::fake::FakeMux::world()
-            .space("space")
-            .pane("pane")
-            .claude()
-            .idle()
-            .build();
-        let clock = WaitClock(Cell::new(0));
-        let runtime = LifecycleRuntime {
-            state_directory: &root,
-            home_directory: None,
-            agent_config: Default::default(),
-            cwd: &root,
-            workspace_id: Some("space"),
-            current_pane_id: None,
-            session_socket_id: "socket",
-            mux: &mux,
-            clock: &clock,
-            ids: &(),
-        };
-        let pane = crate::DiscoveredPane {
-            pane_id: "pane".into(),
-            terminal_id: "terminal".into(),
-            tab_id: "tab".into(),
-            workspace_id: "space".into(),
-            cwd: None,
-            pane_label: None,
-            agent: Some(crate::mux::AgentIdentity {
-                kind: crate::mux::AgentKind::Known(crate::AgentRuntime::ClaudeCode),
-                label: None,
-                session: crate::mux::SessionClaim::Reported(crate::AgentSessionId::new("session")),
-            }),
-            agent_status: Some(AgentState::Idle),
-            idle_state_label: None,
-        };
-        mux.set_screen("pane", Some("an unseen composer"));
-        let reach = agent_wait(&runtime, &pane).unwrap();
-        assert!(
-            matches!(reach, AgentWait::ConfirmationStore(..)),
-            "{reach:?}"
-        );
-        let mut report = DrainReport::default();
-        report.note_draft(&Reach::Waits(reach), &candidate().address_id, &candidate());
-        assert!(report.needs_mailbox_worker());
-        let effects = crate::pane_effects::PaneEffects::acquire(&root, "socket", "pane").unwrap();
-        confirm(
-            &runtime,
-            &StateNamespace::for_space("socket", "space"),
-            &candidate(),
-            &DeliveryAttemptId::new("attempt"),
-            "pointer",
-            &effects,
-        );
-        assert!(mux.attempts().is_empty());
-        assert_eq!(clock.0.get(), 0);
-        drop(effects);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -246,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn the_recorded_paste_placeholders_allow_enter() {
+    fn recorded_paste_placeholders_do_not_identify_a_pointer() {
         for (agent, screen) in [
             (
                 crate::AgentRuntime::ClaudeCode,
@@ -266,13 +154,13 @@ mod tests {
             } else {
                 "p".repeat(2870)
             };
-            assert!(box_holds_pointer(screen, agent, &prompt));
+            assert!(!box_holds_pointer(screen, agent, &prompt));
             assert!(!box_holds_pointer(screen, agent, "Namedrop message nonce"));
         }
     }
 
     #[test]
-    fn only_the_pointer_or_a_paste_placeholder_allows_enter() {
+    fn only_the_visible_pointer_allows_enter() {
         for (agent, open, close) in [
             (crate::AgentRuntime::ClaudeCode, "────\n❯ ", "\n────"),
             (crate::AgentRuntime::Codex, "› ", "\n\n"),

@@ -1261,13 +1261,7 @@ fn attempt_state(f: &Fixture, attempt: &namedrop::DeliveryAttemptId) -> namedrop
         .unwrap()
 }
 
-fn emulate_submission(
-    f: &Fixture,
-    host: AgentRuntime,
-    fast: bool,
-    enter_works: bool,
-    placeholder: bool,
-) {
+fn emulate_submission(f: &Fixture, host: AgentRuntime, fast: bool, enter_works: bool) {
     let root = f.root.clone();
     let home = f.home.clone();
     let endpoint = f.endpoint;
@@ -1278,11 +1272,7 @@ fn emulate_submission(
         let submit = match &attempt.input {
             SentInput::Prompt(text) => {
                 *pointer.lock().unwrap() = text.clone();
-                let held = if placeholder {
-                    format!("[Pasted text #1 +{} lines]", text.lines().count())
-                } else {
-                    text.clone()
-                };
+                let held = text;
                 let screen = match host {
                     AgentRuntime::ClaudeCode => format!("────\n❯ {held}\n────"),
                     AgentRuntime::Codex => format!("› {held}\n\n"),
@@ -1335,29 +1325,27 @@ fn a_pointer_left_by_an_ignored_first_enter_is_submitted_once_more() {
         AgentRuntime::Codex,
         AgentRuntime::Antigravity,
     ] {
-        for placeholder in [false, true] {
-            let f = Fixture::new(host, "idle");
-            if host == AgentRuntime::Antigravity {
-                f.screen(Some("────\n> \n────\n? for shortcuts"));
-            }
-            emulate_submission(&f, host, false, true, placeholder);
-            let (report, typed) = f.drain_report();
-            assert_eq!(typed.len(), 1);
-            assert_eq!(*f.herdr.keys.lock().unwrap(), [vec!["enter"]]);
-            assert_eq!(
-                attempt_state(&f, &report.submitted[0]),
-                namedrop::DeliveryState::Acknowledged
-            );
-            assert_eq!(f.drain_report().1.len(), 0);
-            assert_eq!(f.herdr.keys.lock().unwrap().len(), 1);
+        let f = Fixture::new(host, "idle");
+        if host == AgentRuntime::Antigravity {
+            f.screen(Some("────\n> \n────\n? for shortcuts"));
         }
+        emulate_submission(&f, host, false, true);
+        let (report, typed) = f.drain_report();
+        assert_eq!(typed.len(), 1);
+        assert_eq!(*f.herdr.keys.lock().unwrap(), [vec!["enter"]]);
+        assert_eq!(
+            attempt_state(&f, &report.submitted[0]),
+            namedrop::DeliveryState::Acknowledged
+        );
+        assert_eq!(f.drain_report().1.len(), 0);
+        assert_eq!(f.herdr.keys.lock().unwrap().len(), 1);
     }
 }
 
 #[test]
 fn a_second_ignored_enter_leaves_the_attempt_submitted() {
     let f = Fixture::new(AgentRuntime::ClaudeCode, "idle");
-    emulate_submission(&f, AgentRuntime::ClaudeCode, false, false, false);
+    emulate_submission(&f, AgentRuntime::ClaudeCode, false, false);
     let (sent, typed) = f.drain_report();
     assert_eq!(typed.len(), 1);
     assert_eq!(f.herdr.keys.lock().unwrap().len(), 1);
@@ -1383,7 +1371,7 @@ fn a_fast_hook_receives_the_pointer_before_the_mux_returns() {
         if host == AgentRuntime::Antigravity {
             f.screen(Some("────\n> \n────\n? for shortcuts"));
         }
-        emulate_submission(&f, host, true, false, false);
+        emulate_submission(&f, host, true, false);
         let (sent, typed) = f.drain_report();
         assert_eq!(typed.len(), 1);
         assert!(f.herdr.keys.lock().unwrap().is_empty());
@@ -1589,7 +1577,7 @@ fn a_hook_during_the_first_wait_acknowledges_without_another_enter() {
 #[test]
 fn a_hook_receipt_outweighs_a_late_transport_error() {
     let f = Fixture::new(AgentRuntime::ClaudeCode, "idle");
-    emulate_submission(&f, AgentRuntime::ClaudeCode, true, false, false);
+    emulate_submission(&f, AgentRuntime::ClaudeCode, true, false);
     f.herdr.space.script(
         "pane-recipient",
         InputOutcome::Ambiguous("reply lost after submission".into()),
@@ -1609,7 +1597,7 @@ fn ambiguous_agent_input_recovers_on_each_host_before_holding() {
     for endpoint in ["socket-a", "rex:default", "hc:default"] {
         for accepted in [false, true] {
             let f = Fixture::on(endpoint, AgentRuntime::ClaudeCode, "idle");
-            emulate_submission(&f, AgentRuntime::ClaudeCode, false, accepted, false);
+            emulate_submission(&f, AgentRuntime::ClaudeCode, false, accepted);
             f.herdr.space.script(
                 "pane-recipient",
                 InputOutcome::Ambiguous("Enter was not observed".into()),
@@ -1799,4 +1787,260 @@ fn discovery_failure_during_confirmation_keeps_the_scheduled_attempt() {
         namedrop::DeliveryState::Submitted
     );
     assert!(f.herdr.keys.lock().unwrap().is_empty());
+}
+
+#[test]
+fn confirmation_holds_remain_in_the_exact_sessions_inbox() {
+    let f = Fixture::new(AgentRuntime::Codex, "idle");
+    let (sent, _) = f.drain_report();
+    f.clock.0.store(36_000, Ordering::Relaxed);
+    assert_eq!(f.drain_report().0.held, sent.submitted);
+    let inbox = execute_integration_operation("delivery.inbox", json!({}), &f.runtime()).unwrap();
+    assert_eq!(
+        inbox["envelopes"][0]["control"]["attempt_id"],
+        json!(sent.submitted[0])
+    );
+    assert!(inbox.get("held").is_none(), "{inbox}");
+}
+
+#[test]
+fn explicit_receipts_revive_only_confirmation_holds_from_the_live_registered_session() {
+    for operation in ["ack", "complete", "reply"] {
+        for boundary in [
+            "valid",
+            "ordinary hold",
+            "replacement",
+            "unregistered",
+            "other attempt session",
+        ] {
+            let f = Fixture::new(AgentRuntime::Codex, "idle");
+            let (sent, _) = f.drain_report();
+            let attempt = &sent.submitted[0];
+            if boundary == "ordinary hold" {
+                StateStore::open(f.state())
+                    .unwrap()
+                    .transaction(|tx| {
+                        tx.hold_delivery_attempt(
+                            &StateNamespace::for_space(f.endpoint, "workspace-1"),
+                            attempt,
+                            &MutationAttribution::new(ActorKind::Human, "test", 2_000),
+                        )
+                    })
+                    .unwrap();
+            } else {
+                f.clock.0.store(36_000, Ordering::Relaxed);
+                assert_eq!(f.drain_report().0.held, sent.submitted);
+            }
+            let db = rusqlite::Connection::open(f.state().join("namedrop.sqlite3")).unwrap();
+            match boundary {
+                "replacement" => f.herdr.space.set_session("pane-recipient", "replacement"),
+                "unregistered" => {
+                    db.execute("UPDATE integration_registrations SET active=0", [])
+                        .unwrap();
+                }
+                "other attempt session" => {
+                    f.herdr.space.set_session("pane-recipient", "replacement");
+                    StateStore::open(f.state())
+                        .unwrap()
+                        .transaction(|tx| {
+                            tx.observe_agent_session(
+                                &StateNamespace::for_space(f.endpoint, "workspace-1"),
+                                "replacement-observation",
+                                &PaneAddressId::new("address-recipient"),
+                                &AgentSessionId::new("replacement"),
+                                "idle",
+                                &MutationAttribution::new(ActorKind::Plugin, "test", 36_000),
+                            )
+                        })
+                        .unwrap();
+                    let challenge = issue_registration_challenge(
+                        &PaneAddressId::new("address-recipient"),
+                        AgentRuntime::Codex,
+                        &f.runtime(),
+                    )
+                    .unwrap();
+                    execute_integration_operation("register", json!({"runtime":"codex", "protocol_version":"collab/v1", "nonce":challenge.nonce, "capabilities":complete_capability_profile()}), &f.runtime()).unwrap();
+                }
+                _ => {}
+            }
+            let result = if operation == "reply" {
+                namedrop::execute_message_operation("reply", json!({
+                    "attempt_id":attempt, "request_id":"fallback-reply", "source":"@author Received.",
+                    "in_reply_to":"message-1", "author_kind":"agent_session"
+                }), &f.runtime()).map(|_| ())
+            } else {
+                execute_integration_operation(
+                    operation,
+                    json!({"attempt_id":attempt}),
+                    &f.runtime(),
+                )
+                .map(|_| ())
+            };
+            assert_eq!(
+                result.is_ok(),
+                boundary == "valid",
+                "{operation}: {boundary}: {result:?}"
+            );
+            assert_eq!(
+                attempt_state(&f, attempt),
+                if boundary == "valid" {
+                    if operation == "ack" {
+                        namedrop::DeliveryState::Acknowledged
+                    } else {
+                        namedrop::DeliveryState::Settled
+                    }
+                } else {
+                    namedrop::DeliveryState::Held
+                }
+            );
+            if boundary == "valid" {
+                let attention: i64 = db.query_row("SELECT COUNT(*) FROM attention_items WHERE source_kind='delivery_attempt' AND resolved_at_ms IS NULL", [], |row| row.get(0)).unwrap();
+                assert_eq!(attention, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn known_refused_hooks_skip_confirmation_at_dispatch() {
+    let f = Fixture::new(AgentRuntime::Codex, "idle");
+    namedrop::record_hook_run(
+        &json!({"session_id":SESSION}).to_string(),
+        f.state(),
+        Some(&f.home.join("removed-plugin")),
+    );
+    let (sent, _) = f.drain_report();
+    assert_eq!(
+        attempt_state(&f, &sent.submitted[0]),
+        namedrop::DeliveryState::Acknowledged
+    );
+    assert!(sent.pending_grace.is_empty());
+    assert!(f.herdr.keys.lock().unwrap().is_empty());
+}
+
+#[test]
+fn recovery_enter_requires_a_fresh_opening() {
+    for (host, status, stopped, expected) in [
+        (AgentRuntime::Codex, AgentState::Blocked, false, false),
+        (AgentRuntime::Codex, AgentState::Working, false, false),
+        (AgentRuntime::ClaudeCode, AgentState::Working, false, false),
+        (AgentRuntime::ClaudeCode, AgentState::Blocked, true, false),
+        (AgentRuntime::ClaudeCode, AgentState::Working, true, true),
+        (AgentRuntime::Codex, AgentState::Done, false, true),
+    ] {
+        let f = Fixture::new(host, "idle");
+        if stopped {
+            f.edge(TurnEdge::Stop, 900);
+        }
+        let label = format!("{host:?} {status:?} {stopped}");
+        f.herdr.space.on_input(move |mux, attempt| {
+            if let SentInput::Prompt(text) = &attempt.input {
+                let screen = if host == AgentRuntime::ClaudeCode {
+                    format!("────\n❯ {text}\n────")
+                } else {
+                    format!("› {text}\n\n")
+                };
+                mux.set_screen("pane-recipient", Some(&screen));
+                mux.set_state("pane-recipient", status.clone());
+            }
+        });
+        let (sent, _) = f.drain_report();
+        assert_eq!(
+            !f.herdr.keys.lock().unwrap().is_empty(),
+            expected,
+            "{label}"
+        );
+        f.clock.0.store(36_000, Ordering::Relaxed);
+        assert_eq!(f.drain_report().0.held, sent.submitted);
+    }
+}
+
+#[test]
+fn recorded_collapsed_pastes_never_authorize_enter() {
+    for (host, screen) in [
+        (
+            AgentRuntime::ClaudeCode,
+            include_str!("fixtures/between-turns/claude-2.1.322-paste-placeholder.ansi"),
+        ),
+        (
+            AgentRuntime::Codex,
+            include_str!("fixtures/between-turns/codex-0.167.0-paste-placeholder.ansi"),
+        ),
+    ] {
+        let f = Fixture::new(host, "idle");
+        f.herdr.space.on_input(move |mux, attempt| {
+            if matches!(attempt.input, SentInput::Prompt(_)) {
+                mux.set_screen("pane-recipient", Some(screen));
+            }
+        });
+        let (sent, _) = f.drain_report();
+        assert!(f.herdr.keys.lock().unwrap().is_empty());
+        f.clock.0.store(36_000, Ordering::Relaxed);
+        assert_eq!(f.drain_report().0.held, sent.submitted);
+    }
+}
+
+#[test]
+fn acknowledgement_grace_starts_when_a_late_receipt_arrives() {
+    for held in [false, true] {
+        let f = Fixture::new(AgentRuntime::Codex, "idle");
+        let (sent, typed) = f.drain_report();
+        if held {
+            f.clock.0.store(36_000, Ordering::Relaxed);
+            assert_eq!(f.drain_report().0.held, sent.submitted);
+        }
+        f.clock.0.store(50_000, Ordering::Relaxed);
+        submit_pointer(&f, &typed[0]);
+        let (grace, _) = f.drain_report();
+        assert!(grace.settled.is_empty());
+        assert_eq!(grace.pending_grace[0].due_at_ms, 80_000);
+        f.clock.0.store(80_000, Ordering::Relaxed);
+        assert_eq!(f.drain_report().0.settled, sent.submitted);
+    }
+}
+
+#[test]
+fn passive_confirmation_waits_leave_the_pane_lock_available() {
+    use std::os::fd::AsRawFd;
+    struct LockClock<'a>(&'a Fixture, AtomicU64);
+    impl Clock for LockClock<'_> {
+        fn now_unix_ms(&self) -> u64 {
+            self.0.clock.now_unix_ms()
+        }
+        fn wait_ms(&self, _: u64) {
+            if self.0.herdr.prompts.lock().unwrap().is_empty() {
+                return;
+            }
+            for entry in fs::read_dir(self.0.state().join("pane-effects")).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|ext| ext == "lock") {
+                    let file = fs::File::open(path).unwrap();
+                    assert_eq!(
+                        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                        0,
+                        "confirmation kept the pane lock during a passive wait"
+                    );
+                    self.1.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    let f = Fixture::new(AgentRuntime::ClaudeCode, "idle");
+    emulate_submission(&f, AgentRuntime::ClaudeCode, false, false);
+    let clock = LockClock(&f, AtomicU64::new(0));
+    let runtime = f.runtime();
+    let _ = drain_mailboxes(&LifecycleRuntime {
+        clock: &clock,
+        state_directory: runtime.state_directory,
+        home_directory: runtime.home_directory,
+        agent_config: runtime.agent_config,
+        cwd: runtime.cwd,
+        workspace_id: runtime.workspace_id,
+        current_pane_id: runtime.current_pane_id,
+        session_socket_id: runtime.session_socket_id,
+        mux: runtime.mux,
+        ids: runtime.ids,
+    })
+    .unwrap();
+    assert_eq!(clock.1.load(Ordering::Relaxed), 50);
 }
