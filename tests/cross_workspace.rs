@@ -3067,8 +3067,12 @@ fn a_single_workspace_terminal_preserves_input_while_discovering_codex_homes() {
     fixture.add_terminal("w1", "build", "pane-1-build");
     fixture.herdr.commands.lock().unwrap().clear();
     fixture.agent_send("w1", "pane-1-lead", "build-1", "@build echo ok");
-    fixture.run_terminal("w1", "pane-1-build").unwrap();
+    assert_eq!(fixture.run_terminal("w1", "pane-1-build").unwrap(), 0);
     fixture.drain("w1");
+    assert_eq!(
+        fixture.texts("SELECT command FROM terminal_executions"),
+        ["echo ok"]
+    );
     let commands: Vec<String> = fixture
         .herdr
         .commands
@@ -3094,22 +3098,22 @@ fn a_single_workspace_terminal_preserves_input_while_discovering_codex_homes() {
     let expected: Vec<&str> = [
         &discover[..],
         &discover,
-        &codex_homes,
         &[shell],
         &discover,
         &[shell, "line pane-1-build"],
+        // The terminal drain first needs Codex homes when publishing labels.
         &codex_homes,
         &metadata,
         &discover,
         &[shell],
         &discover,
-        &codex_homes,
         &[prompt_box],
+        // The result drain reuses its agent lookup for labels.
+        &codex_homes,
         &discover,
         &[prompt_box, "prompt pane-1-lead"],
         &discover,
         &[prompt_box],
-        &codex_homes,
         &metadata,
     ]
     .concat();
