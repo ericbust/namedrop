@@ -314,10 +314,11 @@ pub(super) fn drain(state: &Path, mux: &dyn MuxConnector, namespace: &StateNames
         }
     };
     let ids = crate::ProcessIds::default();
+    let directories = crate::InheritedDirectories::from_environment();
     let runtime = crate::LifecycleRuntime {
         state_directory: state,
-        home_directory: None,
-        agent_config: crate::AgentConfigDirectories::default(),
+        home_directory: directories.home(),
+        agent_config: directories.agent_config(),
         cwd: Path::new("/"),
         workspace_id: Some(namespace.space_id.as_str()),
         current_pane_id: None,

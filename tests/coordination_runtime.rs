@@ -31,16 +31,24 @@ use std::{
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+struct HookClock(Arc<AtomicU64>);
+impl Clock for HookClock {
+    fn now_unix_ms(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+    fn wait_ms(&self, _: u64) {}
+}
+
 struct Fixture {
     root: PathBuf,
     state: PathBuf,
     home: PathBuf,
     ids: AtomicU64,
-    now: AtomicU64,
+    now: Arc<AtomicU64>,
     statuses: Arc<Mutex<BTreeMap<String, String>>>,
     sessions: Arc<Mutex<BTreeMap<String, String>>>,
     prompts: Arc<Mutex<Vec<(String, Value)>>>,
-    typed: Arc<Mutex<Vec<String>>>,
+    hooks: Arc<Mutex<BTreeMap<String, Value>>>,
     fail_next_nudge: Arc<Mutex<bool>>,
     pane_lists: Arc<AtomicU64>,
     lead_working_after: Arc<AtomicU64>,
@@ -68,7 +76,8 @@ impl Fixture {
         ])));
         let sessions = Arc::new(Mutex::new(BTreeMap::new()));
         let prompts = Arc::new(Mutex::new(Vec::new()));
-        let typed = Arc::new(Mutex::new(Vec::new()));
+        let hooks = Arc::new(Mutex::new(BTreeMap::new()));
+        let now = Arc::new(AtomicU64::new(100));
         let fail_next_nudge = Arc::new(Mutex::new(false));
         let pane_lists = Arc::new(AtomicU64::new(0));
         let lead_working_after = Arc::new(AtomicU64::new(u64::MAX));
@@ -143,16 +152,46 @@ impl Fixture {
             (nudge && std::mem::take(&mut *failing.lock().unwrap()))
                 .then(|| InputOutcome::Declined(Retry::OnEvent, "synthetic-preinvocation".into()))
         });
-        let (raw, decoded) = (Arc::clone(&typed), Arc::clone(&prompts));
-        mux.on_input(move |_, attempt| {
+        let decoded = Arc::clone(&prompts);
+        let received = Arc::clone(&hooks);
+        let (hook_root, hook_state, hook_home) = (root.clone(), state.clone(), home.clone());
+        let hook_clock = HookClock(Arc::clone(&now));
+        let hook_ids = ProcessIds::default();
+        mux.on_input(move |mux, attempt| {
             if let SentInput::Prompt(prompt) = &attempt.input
                 && !matches!(attempt.outcome, InputOutcome::Declined(..))
             {
-                raw.lock().unwrap().push(prompt.clone());
-                decoded.lock().unwrap().push((
-                    attempt.pane.as_str().to_owned(),
-                    delivered::envelope_of(prompt),
-                ));
+                let envelope = delivered::envelope_of(prompt);
+                decoded
+                    .lock()
+                    .unwrap()
+                    .push((attempt.pane.as_str().to_owned(), envelope.clone()));
+                if attempt.outcome == InputOutcome::Delivered {
+                    let runtime = LifecycleRuntime {
+                        state_directory: &hook_state,
+                        home_directory: Some(&hook_home),
+                        agent_config: AgentConfigDirectories::default(),
+                        cwd: &hook_root,
+                        workspace_id: Some("synthetic-workspace"),
+                        current_pane_id: Some(attempt.pane.as_str()),
+                        session_socket_id: "synthetic-socket",
+                        mux,
+                        clock: &hook_clock,
+                        ids: &hook_ids,
+                    };
+                    if let Some(output) = execute_user_prompt_submit_hook(
+                        &json!({"hook_event_name":"UserPromptSubmit", "prompt":prompt}).to_string(),
+                        &runtime,
+                    ) {
+                        received.lock().unwrap().insert(
+                            envelope["control"]["attempt_id"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned(),
+                            output,
+                        );
+                    }
+                }
             }
         });
         let f = Self {
@@ -160,11 +199,11 @@ impl Fixture {
             state,
             home,
             ids: AtomicU64::new(1),
-            now: AtomicU64::new(100),
+            now,
             statuses,
             sessions,
             prompts,
-            typed,
+            hooks,
             fail_next_nudge,
             pane_lists,
             lead_working_after,
@@ -292,15 +331,8 @@ impl Fixture {
             .unwrap();
     }
     fn check_rendered_actions(&self, envelope: &Value) {
-        let prompt = {
-            let typed = self.typed.lock().unwrap();
-            delivered::as_typed(typed.iter().map(String::as_str), &envelope.to_string())
-        };
-        let hook = execute_user_prompt_submit_hook(
-            &json!({"hook_event_name":"UserPromptSubmit", "prompt":prompt}).to_string(),
-            &self.runtime("lead"),
-        )
-        .unwrap();
+        let hook =
+            self.hooks.lock().unwrap()[envelope["control"]["attempt_id"].as_str().unwrap()].clone();
         let guidance = hook["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap();
@@ -4540,15 +4572,7 @@ fn a_many_assignment_nudge_keeps_its_hook_under_the_cap_and_says_what_it_left_ou
     f.status("lead", "idle");
     f.settle_lead_inputs();
     let nudge = f.nudge_prompts().pop().expect("a lead callback");
-    let prompt = {
-        let typed = f.typed.lock().unwrap();
-        delivered::as_typed(typed.iter().map(String::as_str), &nudge.to_string())
-    };
-    let hook = execute_user_prompt_submit_hook(
-        &json!({"hook_event_name":"UserPromptSubmit", "prompt":prompt}).to_string(),
-        &f.runtime("lead"),
-    )
-    .unwrap();
+    let hook = f.hooks.lock().unwrap()[nudge["control"]["attempt_id"].as_str().unwrap()].clone();
     let context = hook["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();

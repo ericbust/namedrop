@@ -1168,3 +1168,50 @@ fn packaging_rejects_foreign_architecture_unexecutable_input_and_a_version_misma
         "a refused build left release output behind"
     );
 }
+
+#[test]
+fn delivery_recovery_docs_match_the_runtime_schema_and_receipt_contract() {
+    let runtime: serde_json::Value = serde_json::from_str(include_str!("../runtime.json")).unwrap();
+    let schema = runtime["state_schema"].as_u64().unwrap();
+    let migrations = runtime["live_migrate_from"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let operations = include_str!("../docs/operations.md");
+    for expected in [
+        format!("ledger uses schema {schema}."),
+        format!("Schema {schema} migrates earlier databases"),
+        format!("live_migrate_from: [{migrations}]` for schema {schema}"),
+        format!("Namedrop uses schema **{schema}**."),
+        format!("fresh directory at schema {schema}."),
+        format!("A schema-8 binary refuses a schema-{schema} store."),
+    ] {
+        assert!(operations.contains(&expected), "{expected}");
+    }
+    assert!(operations.contains("pre-update database backup"));
+    let recovery = operations
+        .lines()
+        .find(|line| line.starts_with("| A delivery is held or uncertain |"))
+        .unwrap();
+    for expected in [
+        "confirmation hold clears",
+        "exact live registered session",
+        "prompt hook",
+        "`reply`",
+        "`complete --no-reply`",
+        "`ack`",
+        "`delivery inbox`",
+    ] {
+        assert!(recovery.contains(expected), "{expected}");
+    }
+    let release = include_str!("../docs/releasing.md");
+    assert!(release.contains(&format!(
+        "pins `runtime.json` to the schema-{schema} contract"
+    )));
+    let skill = include_str!("../integrations/SKILL.md");
+    assert!(!skill.contains("The router records receipt."));
+    assert!(skill.contains("The hook confirms receipt."));
+}

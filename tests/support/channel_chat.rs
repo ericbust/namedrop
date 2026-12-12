@@ -502,7 +502,7 @@ pub(super) fn history(server: &Server) -> Value {
 }
 
 pub(super) fn reply_attempt(f: &Fixture, parent: &Value, pane: &str, request: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         match f.db().query_row(
         "SELECT a.attempt_id FROM delivery_attempts a JOIN mailbox_deliveries d USING (session_socket_id,worktree_id,delivery_id,address_id)

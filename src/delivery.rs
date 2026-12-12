@@ -1,3 +1,5 @@
+mod confirmation;
+
 use crate::lifecycle::PaneLabel;
 use crate::mux::{AgentState, Badge, Effect, Gone, InputOutcome, MuxError, PaneId, Retry};
 use crate::store::LostSettle;
@@ -69,7 +71,7 @@ impl Default for DrainReport {
         Self {
             terminal_waiting: Vec::new(),
             terminal_running: Vec::new(),
-            delivery_notice: "Best-effort after a Settled Observation; the router records receipt and one terminal disposition is required.",
+            delivery_notice: "Best-effort after a Settled Observation; agent prompt hooks confirm receipt and one terminal disposition is required.",
             submitted: Vec::new(),
             pane_lock_deferred: Vec::new(),
             requeued: Vec::new(),
@@ -288,12 +290,31 @@ pub(crate) fn reconcile_delivery_state(
         }
         match observe_agent_attempt(&attempt, pane, restart, attribution.occurred_at_ms) {
             Observation::Hold => {
-                transaction.transition_delivery_attempt(
-                    namespace,
-                    &attempt.attempt_id,
-                    DeliveryState::Held,
-                    attribution,
-                )?;
+                if same_confirmation_session(&attempt, pane)
+                    && attempt.state == DeliveryState::Submitted
+                {
+                    let reason = if crate::hook_runs::refused(
+                        state_directory,
+                        attempt.agent_session_id.as_str(),
+                    ) {
+                        crate::hook_runs::REFUSED_REASON
+                    } else {
+                        "The agent prompt hook has not confirmed this delivery pointer."
+                    };
+                    transaction.hold_unconfirmed_delivery(
+                        namespace,
+                        &attempt.attempt_id,
+                        reason,
+                        attribution,
+                    )?;
+                } else {
+                    transaction.transition_delivery_attempt(
+                        namespace,
+                        &attempt.attempt_id,
+                        DeliveryState::Held,
+                        attribution,
+                    )?;
+                }
                 report.held.push(attempt.attempt_id);
             }
             Observation::Settle => {
@@ -348,18 +369,31 @@ enum Observation {
     Unchanged,
 }
 
+fn same_confirmation_session(
+    attempt: &InflightDeliveryAttempt,
+    pane: Option<&DiscoveredPane>,
+) -> bool {
+    attempt.binding_active
+        && pane.and_then(|pane| pane.agent_session_id()) == Some(&attempt.agent_session_id)
+}
+
 fn observe_agent_attempt(
     attempt: &InflightDeliveryAttempt,
     pane: Option<&DiscoveredPane>,
     restart: bool,
     now_ms: u64,
 ) -> Observation {
-    let same_session = attempt.binding_active
-        && pane.and_then(|pane| pane.agent_session_id()) == Some(&attempt.agent_session_id);
+    let same_session = same_confirmation_session(attempt, pane);
     let session_is_settled = pane.is_some_and(DiscoveredPane::accepts_prompt);
     let grace_due_at_ms = attempt
-        .created_at_ms
-        .saturating_add(ACKNOWLEDGEMENT_GRACE_MS);
+        .acknowledged_at_ms
+        .unwrap_or(attempt.created_at_ms)
+        .saturating_add(ACKNOWLEDGEMENT_GRACE_MS)
+        .saturating_add(if attempt.state == DeliveryState::Submitted {
+            confirmation::WINDOW_MS
+        } else {
+            0
+        });
     let idle_past_grace = session_is_settled && now_ms >= grace_due_at_ms;
     let lease_expired = attempt
         .lease_expires_at_ms
@@ -367,9 +401,12 @@ fn observe_agent_attempt(
     match attempt.state {
         _ if !same_session => Observation::Hold,
         DeliveryState::Dispatching if restart || lease_expired => Observation::Hold,
-        DeliveryState::Submitted if restart || idle_past_grace => Observation::Hold,
+        DeliveryState::Submitted if now_ms >= grace_due_at_ms => Observation::Hold,
         DeliveryState::Acknowledged if idle_past_grace => Observation::Settle,
-        DeliveryState::Submitted | DeliveryState::Acknowledged if session_is_settled => {
+        DeliveryState::Submitted | DeliveryState::Acknowledged
+            if now_ms < grace_due_at_ms
+                && (session_is_settled || attempt.state == DeliveryState::Submitted) =>
+        {
             Observation::PendingGrace {
                 due_at_ms: grace_due_at_ms,
             }
@@ -385,6 +422,15 @@ pub(crate) fn publish_status_metadata<M, C, I>(
 where
     M: crate::mux::Mux,
 {
+    let served = crate::codex_app_server::served_codex_panes(runtime, &discovered.panes);
+    publish_pane_status(runtime, discovered, served.as_ref())
+}
+
+fn publish_pane_status<M: crate::mux::Mux, C, I>(
+    runtime: &LifecycleRuntime<'_, M, C, I>,
+    discovered: &crate::DiscoveredWorktree,
+    served: Option<&crate::codex_app_server::ServedPanes>,
+) -> Result<(), String> {
     let namespace = discovered.namespace(runtime.session_socket_id);
     let mut store = StateStore::open(runtime.state_directory).map_err(|error| error.to_string())?;
     let (waiting, attention, bindings, addresses) = store
@@ -400,7 +446,6 @@ where
             ))
         })
         .map_err(|error| error.to_string())?;
-    let served = crate::codex_app_server::served_codex_panes(runtime, &discovered.panes);
     let agy_modes = crate::agy_modes::modes(runtime.mux, &discovered.panes);
     for binding in bindings {
         if let Some(pane) = discovered
@@ -414,7 +459,7 @@ where
             {
                 let label = PaneLabel::for_pane(
                     pane,
-                    served.as_ref(),
+                    served,
                     agy_modes
                         .get(pane.pane_id.as_str())
                         .copied()
@@ -592,8 +637,22 @@ where
             )
         })
         .map_err(|error| error.to_string())?;
+    // Start ready shells before an agent can spend a confirmation window
+    // waiting for its hook. Keep address order within each group.
     let addresses = store
-        .transaction(|transaction| transaction.queued_mailbox_addresses(&namespace))
+        .transaction(|tx| {
+            let mut addresses = tx.queued_mailbox_addresses(&namespace)?;
+            if addresses.len() > 1 {
+                let terminals: std::collections::HashSet<_> = tx
+                    .list_pane_addresses(&namespace)?
+                    .into_iter()
+                    .filter(|address| address.pane_type == crate::PaneType::Terminal)
+                    .map(|address| address.id)
+                    .collect();
+                addresses.sort_by_key(|id| !terminals.contains(id));
+            }
+            Ok(addresses)
+        })
         .map_err(|error| error.to_string())?;
     let mut report = DrainReport {
         settled: reconciled.settled,
@@ -604,6 +663,11 @@ where
         ..DrainReport::default()
     };
 
+    // One process lookup per Codex pane serves both dispatch and metadata.
+    // A terminal-only drain needs it only after dispatch.
+    let served_codex = std::cell::LazyCell::new(|| {
+        crate::codex_app_server::served_codex_panes(runtime, &first_discovery.panes)
+    });
     for address_id in addresses {
         let first = store
             .transaction(|transaction| transaction.dispatch_candidate(&namespace, &address_id))
@@ -622,6 +686,10 @@ where
             continue;
         }
 
+        let shared_server = first.pane_type == crate::PaneType::Agent
+            && served_codex
+                .as_ref()
+                .is_some_and(|served| served.serves(&first.pane_id));
         runtime.clock.wait_ms(first.settled_delay_ms);
         let effects = match crate::pane_effects::PaneEffects::acquire(
             runtime.state_directory,
@@ -821,6 +889,12 @@ where
             report.failed.push(leased.attempt_id);
             continue;
         };
+        let confirm_submission = second.pane_type == crate::PaneType::Agent
+            && !crate::hook_runs::refused(
+                runtime.state_directory,
+                leased.agent_session_id.as_str(),
+            )
+            && !shared_server;
         let owner = crate::pane_effects::InputOwner::delivery(
             &namespace,
             &leased.attempt_id,
@@ -845,6 +919,7 @@ where
                 },
             )
         };
+        drop(effects);
         let attribution = MutationAttribution::new(
             ActorKind::Plugin,
             "namedrop-dispatch",
@@ -862,6 +937,27 @@ where
             // A runner's durable claim/result outranks a late transport error.
             continue;
         }
+        let outcome = if second.pane_type == crate::PaneType::Agent
+            && outcome != InputOutcome::Delivered
+            && store
+                .transaction(|tx| tx.delivery_pointer(&namespace, &leased.attempt_id))
+                .map_err(|error| error.to_string())?
+                .is_some_and(|pointer| pointer.presented)
+        {
+            InputOutcome::Delivered
+        } else {
+            outcome
+        };
+        let transport_reason = match &outcome {
+            InputOutcome::Ambiguous(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        let ambiguous = transport_reason.is_some();
+        let outcome = if confirm_submission && ambiguous {
+            InputOutcome::Delivered
+        } else {
+            outcome
+        };
         match outcome {
             InputOutcome::Delivered => {
                 store
@@ -879,20 +975,82 @@ where
                             }
                             return Ok(());
                         }
-                        transaction.transition_delivery_attempt(
-                            &namespace,
-                            &leased.attempt_id,
-                            DeliveryState::Submitted,
-                            &attribution,
-                        )?;
-                        transaction.ensure_delivery_attempt_acknowledged(
-                            &namespace,
-                            &leased.attempt_id,
-                            &leased.agent_session_id,
-                            &attribution,
-                        )
+                        if !ambiguous
+                            && transaction.delivery_attempt_state(&namespace, &leased.attempt_id)?
+                                == DeliveryState::Dispatching
+                        {
+                            transaction.transition_delivery_attempt(
+                                &namespace,
+                                &leased.attempt_id,
+                                DeliveryState::Submitted,
+                                &attribution,
+                            )?;
+                        }
+                        if !confirm_submission
+                            || transaction
+                                .delivery_pointer(&namespace, &leased.attempt_id)?
+                                .is_some_and(|pointer| pointer.presented)
+                        {
+                            transaction.ensure_delivery_attempt_acknowledged(
+                                &namespace,
+                                &leased.attempt_id,
+                                &leased.agent_session_id,
+                                &attribution,
+                            )?;
+                        }
+                        Ok(())
                     })
                     .map_err(|error| error.to_string())?;
+                if confirm_submission {
+                    confirmation::confirm(
+                        runtime,
+                        &namespace,
+                        &second,
+                        &leased.attempt_id,
+                        &prompt,
+                    );
+                    if store
+                        .transaction(|tx| tx.delivery_attempt_state(&namespace, &leased.attempt_id))
+                        .ok()
+                        .is_none_or(|state| state == DeliveryState::Submitted)
+                    {
+                        report.pending_grace.push(GraceDeadline {
+                            attempt_id: leased.attempt_id.clone(),
+                            due_at_ms: leased
+                                .expires_at_ms
+                                .saturating_sub(LEASE_DURATION_MS)
+                                .saturating_add(confirmation::WINDOW_MS)
+                                .saturating_add(ACKNOWLEDGEMENT_GRACE_MS),
+                        });
+                    }
+                }
+                if let Some(transport_reason) = transport_reason.filter(|_| confirm_submission) {
+                    let reason = if crate::hook_runs::refused(
+                        runtime.state_directory,
+                        leased.agent_session_id.as_str(),
+                    ) {
+                        crate::hook_runs::REFUSED_REASON
+                    } else {
+                        "The agent prompt hook has not confirmed this delivery pointer."
+                    };
+                    let held = store
+                        .transaction(|tx| {
+                            tx.hold_unconfirmed_delivery(
+                                &namespace,
+                                &leased.attempt_id,
+                                &format!("{reason} {transport_reason}"),
+                                &attribution,
+                            )
+                        })
+                        .map_err(|error| error.to_string())?;
+                    if held {
+                        report
+                            .pending_grace
+                            .retain(|deadline| deadline.attempt_id != leased.attempt_id);
+                        report.held.push(leased.attempt_id);
+                        continue;
+                    }
+                }
                 report.submitted.push(leased.attempt_id);
             }
             InputOutcome::Declined(retry, _) => {
@@ -982,7 +1140,7 @@ where
             Ok((running, waiting))
         })
         .map_err(|e| e.to_string())?;
-    publish_status_metadata(runtime, &first_discovery)?;
+    publish_pane_status(runtime, &first_discovery, served_codex.as_ref())?;
     Ok(report)
 }
 
@@ -2086,6 +2244,7 @@ mod observation_tests {
             pane_id: "pane-1".to_owned(),
             agent_session_id: AgentSessionId::new("session-1"),
             created_at_ms: CREATED_AT_MS,
+            acknowledged_at_ms: None,
             lease_expires_at_ms: None,
         }
     }
@@ -2105,6 +2264,23 @@ mod observation_tests {
             }),
             agent_status: Some(AgentState::parse(status)),
             idle_state_label: None,
+        }
+    }
+
+    #[test]
+    fn reconcile_preserves_the_confirmation_window_and_grace() {
+        let attempt = attempt(DeliveryState::Submitted);
+        let pane = pane("session-1", "idle");
+        let due = CREATED_AT_MS + confirmation::WINDOW_MS + ACKNOWLEDGEMENT_GRACE_MS;
+        for restart in [false, true] {
+            assert_eq!(
+                observe_agent_attempt(&attempt, Some(&pane), restart, due - 1),
+                Observation::PendingGrace { due_at_ms: due }
+            );
+            assert_eq!(
+                observe_agent_attempt(&attempt, Some(&pane), restart, due),
+                Observation::Hold
+            );
         }
     }
 
@@ -2133,7 +2309,16 @@ mod observation_tests {
                 "session-1",
                 "idle",
                 10_000,
-                pending,
+                Observation::PendingGrace {
+                    due_at_ms: CREATED_AT_MS + confirmation::WINDOW_MS + ACKNOWLEDGEMENT_GRACE_MS,
+                },
+            ),
+            (
+                DeliveryState::Submitted,
+                "session-1",
+                "idle",
+                35_000,
+                Observation::Hold,
             ),
             (
                 DeliveryState::Acknowledged,

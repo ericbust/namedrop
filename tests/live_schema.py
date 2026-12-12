@@ -60,10 +60,10 @@ def simulator(base, gated, name=None):
     return path
 
 
-def contracts(gated):
+def contracts(gated, previous_schema=3):
     declared = json.loads((REPO / 'runtime.json').read_text())
     old = {key: declared[key] for key in ('runtime_protocol', 'live_upgrade_epoch', 'collaboration_protocol')}
-    old['state_schema'] = 3
+    old['state_schema'] = previous_schema
     if gated:
         old['command_gate'] = 1
     return old, declared
@@ -78,12 +78,14 @@ def rows(state):
 
 
 class Fixture:
-    def __init__(self, base, actual, simulator, gated):
+    def __init__(self, base, actual, simulator, gated, previous_schema=3):
         self.state = base / 'state'
         self.rt = self.state / 'runtime'
         self.rt.mkdir(parents=True)
         self.gated = gated
-        old, declared = contracts(gated)
+        old, declared = contracts(gated, previous_schema)
+        self.previous_schema = previous_schema
+        self.target_schema = declared['state_schema']
         self.old = self.release(simulator, old)
         self.new = self.release(actual, declared)
         (self.rt / 'current').symlink_to(self.old)
@@ -92,10 +94,18 @@ class Fixture:
         # Actual legacy table definitions; the production Rust migration adds
         # coordination tables and must preserve every existing row and pause.
         with sqlite3.connect(self.state / 'namedrop.sqlite3') as db:
-            for name in ('src/store.rs', 'src/store/groups.rs', 'src/store/terminal.rs'):
-                source = (REPO / name).read_text()
-                schema = source.split('const SCHEMA: &str = r#"', 1)[1].split('"#;', 1)[0]
-                db.executescript(schema)
+            if previous_schema == 8:
+                definitions = (REPO / 'src/store/schema-v8.txt').read_text().splitlines()
+                for kind in ('table', 'index', 'trigger', 'view'):
+                    for definition in definitions:
+                        if definition.startswith(kind + ' '):
+                            db.executescript(definition.split(': ', 1)[1] + ';')
+            else:
+                assert previous_schema == 3
+                for name in ('src/store.rs', 'src/store/groups.rs', 'src/store/terminal.rs'):
+                    source = (REPO / name).read_text()
+                    schema = source.split('const SCHEMA: &str = r#"', 1)[1].split('"#;', 1)[0]
+                    db.executescript(schema)
             db.execute("INSERT INTO worktrees VALUES ('socket', 'w', 1, 1, 0, 0)")
             legacy = ['describe', 'register', 'ack', 'send', 'reply', 'complete.no-reply',
                       'delivery.inbox', 'snapshot.publish', 'context.inspect', 'context.read',
@@ -117,9 +127,13 @@ class Fixture:
                 db.execute("INSERT INTO mailbox_deliveries VALUES ('socket','w',?,'worker',?,?,?,0)",
                            (status+'-delivery', order, status+'-message', status))
             db.execute("INSERT INTO delivery_attempts VALUES ('socket','w','held-attempt','held-delivery','worker','worker-binding','worker-session',NULL,0)")
-            db.execute("INSERT INTO delivery_attempt_state VALUES ('socket','w','held-attempt','worker','held',0)")
+            db.execute("INSERT INTO delivery_attempt_state (session_socket_id,worktree_id,attempt_id,address_id,state,active) VALUES ('socket','w','held-attempt','worker','held',0)")
             assert not db.execute('PRAGMA foreign_key_check').fetchall()
-            db.execute('PRAGMA user_version=3')
+            if previous_schema == 8:
+                db.execute("UPDATE delivery_attempt_state SET pointer_nonce='old-nonce', pointer_presented_at_ms=7")
+                columns = [row[1] for row in db.execute('PRAGMA table_info(delivery_attempt_state)')]
+                assert 'hold_cause' not in columns
+            db.execute(f'PRAGMA user_version={previous_schema}')
         self.before = rows(self.state)
         self.children = []
 
@@ -170,6 +184,9 @@ class Fixture:
             assert len(after) == len(before), f'Legacy rows changed in {table}'
             assert all(new[:len(old)] == old for old, new in zip(before, after)), \
                 f'Legacy state or pause changed in {table}'
+        if schema == self.target_schema:
+            with sqlite3.connect(self.state / 'namedrop.sqlite3') as db:
+                assert db.execute('SELECT hold_cause FROM delivery_attempt_state').fetchall() == [(None,)]
 
     def close(self):
         for child in self.children:
@@ -208,7 +225,7 @@ def verify_completed(fixture, migration, pending):
     assert migration.returncode == 0, (out, err)
     out, err = pending.communicate(timeout=8)
     assert pending.returncode == 0 and json.loads(out)['status'] == 'ok', (out, err)
-    fixture.verify_rows(8)
+    fixture.verify_rows(fixture.target_schema)
     assert runtime.current(fixture.rt) == fixture.new
     assert not (fixture.rt / 'migration.json').exists()
     assert (fixture.rt / fixture.old / 'namedrop').is_file()
@@ -222,7 +239,7 @@ def legacy_success(fixture):
     pending = fixture.command()
     time.sleep(.2)
     assert all(old.poll() is None for old in older) and migration.poll() is None and pending.poll() is None
-    fixture.verify_rows(3)
+    fixture.verify_rows(fixture.previous_schema)
     # Finish the direct snapshot first; both symlink-launched commands
     # must independently keep the migration waiting.
     for old in reversed(older):
@@ -231,7 +248,7 @@ def legacy_success(fixture):
         if any(other.poll() is None for other in older):
             time.sleep(.15)
             assert migration.poll() is None and pending.poll() is None
-            fixture.verify_rows(3)
+            fixture.verify_rows(fixture.previous_schema)
     verify_completed(fixture, migration, pending)
 
 
@@ -248,7 +265,7 @@ def gated_success(fixture):
             assert migration.poll() is None, 'Migration ran while an old command held the gate'
             assert runtime.current(fixture.rt) == fixture.old
             assert not (fixture.rt / 'migration.json').exists()
-            fixture.verify_rows(3)
+            fixture.verify_rows(fixture.previous_schema)
             if old is older[0]:
                 database.execute('BEGIN IMMEDIATE')
             finish(old)
@@ -256,7 +273,7 @@ def gated_success(fixture):
         pending = fixture.command()
         time.sleep(.2)
         assert migration.poll() is None and pending.poll() is None, 'A command bypassed the migration gate'
-        fixture.verify_rows(3)
+        fixture.verify_rows(fixture.previous_schema)
     finally:
         database.rollback()
         database.close()
@@ -280,7 +297,7 @@ def timeout(fixture):
         # after the switch finds it still running and names its PID.
         assert b'Older Namedrop commands are still finishing (PIDs %d)' % old.pid in err, err
     assert old.poll() is None, 'Updater stopped a running command'
-    fixture.verify_rows(3)
+    fixture.verify_rows(fixture.previous_schema)
     assert runtime.current(fixture.rt) == fixture.old
     assert not (fixture.rt / 'migration.json').exists()
 
@@ -343,7 +360,7 @@ def stuck_helpers(fixture, queued):
         assert migration.returncode == 0 and b'migration completed' in out, (out, err)
         assert b'Restarted Namedrop helpers after the update: status worker (was PID %d).' % helper.pid in err, err
         assert helper.wait(timeout=5) == -signal.SIGTERM, helper.returncode
-        fixture.verify_rows(8)
+        fixture.verify_rows(fixture.target_schema)
         assert runtime.current(fixture.rt) == fixture.new
         # The restarted status worker runs the new runtime against the same queue.
         wait_for(lambda: (fixture.state.parent / 'herdr-called').exists(),
@@ -376,7 +393,7 @@ def fixed_helper_finishes(fixture, simulator):
         assert migration.returncode == 0 and b'migration completed' in out, (out, err)
         assert helper.wait(timeout=5) == 0, 'The update stopped a helper in the middle of its job'
         assert b'Restarted' not in err, err
-        fixture.verify_rows(8)
+        fixture.verify_rows(fixture.target_schema)
     finally:
         finish_job.cancel()
 
@@ -396,7 +413,7 @@ def foreign_holder(fixture):
     assert migration.returncode != 0 and b'PID %d (namedrop hook agent-status-worker)' % holder.pid in err, (out, err)
     assert holder.poll() is None, 'The update stopped a process that is not a Namedrop helper'
     assert b'Restarted' not in err
-    fixture.verify_rows(3)
+    fixture.verify_rows(fixture.previous_schema)
     assert runtime.current(fixture.rt) == fixture.old
 
 
@@ -408,11 +425,11 @@ def interrupted_publication(fixture):
     assert runtime.current(fixture.rt) == fixture.old
     assert not (fixture.rt / 'next').is_symlink()
     assert not (fixture.rt / 'migration.json').exists()
-    fixture.verify_rows(3)
+    fixture.verify_rows(fixture.previous_schema)
     migration = fixture.migration()
     out, err = migration.communicate(timeout=8)
     assert migration.returncode == 0, (out, err)
-    fixture.verify_rows(8)
+    fixture.verify_rows(fixture.target_schema)
     # Foreign publication entries are never removed by recovery.
     (fixture.rt / 'next').symlink_to('/foreign/runtime')
     try:
@@ -454,7 +471,7 @@ def orphaned_migration(fixture):
         connection.rollback()
         out, err = pending.communicate(timeout=6)
         assert pending.returncode != 0 and b'activation was interrupted' in err, (out, err)
-        fixture.verify_rows(8)
+        fixture.verify_rows(fixture.target_schema)
         runtime.recover_migration(fixture.rt)
         assert not (fixture.rt / 'migration.json').exists()
         assert runtime.current(fixture.rt) == fixture.new
@@ -469,18 +486,18 @@ def interrupted(fixture, committed):
                             '--migrate-runtime-state', str(fixture.state)])
     out, err = direct.communicate(timeout=5)
     assert direct.returncode != 0 and b'inherited command gate' in err, (out, err)
-    fixture.verify_rows(3)
+    fixture.verify_rows(fixture.previous_schema)
     if committed:
         with runtime.lock(fixture.rt, 'commands.lock') as gate:
             runtime.migrate_selected(fixture.rt, fixture.new, gate)
     pending = fixture.command()
     out, err = pending.communicate(timeout=5)
     assert pending.returncode != 0 and b'activation was interrupted' in err, (out, err)
-    fixture.verify_rows(8 if committed else 3)
+    fixture.verify_rows(fixture.target_schema if committed else fixture.previous_schema)
     runtime.recover_migration(fixture.rt)
     assert not (fixture.rt / 'migration.json').exists()
     assert runtime.current(fixture.rt) == (fixture.new if committed else fixture.old)
-    fixture.verify_rows(8 if committed else 3)
+    fixture.verify_rows(fixture.target_schema if committed else fixture.previous_schema)
     if committed:
         pending = fixture.command()
         out, err = pending.communicate(timeout=5)
@@ -496,13 +513,13 @@ def ungated_refused(fixture):
     out, err = migration.communicate(timeout=8)
     assert migration.returncode != 0 and b'command gate' in err, (out, err)
     assert old.poll() is None, 'Updater stopped a running command'
-    fixture.verify_rows(3)
+    fixture.verify_rows(fixture.previous_schema)
     assert runtime.current(fixture.rt) == fixture.old
     assert not (fixture.rt / 'migration.json').exists()
 
 
-def run(base, name, actual, simulator, gated, case, *args):
-    fixture = Fixture(base / name, actual, simulator, gated)
+def run(base, name, actual, simulator, gated, case, *args, previous_schema=3):
+    fixture = Fixture(base / name, actual, simulator, gated, previous_schema)
     try:
         case(fixture, *args)
     finally:
@@ -705,18 +722,19 @@ def main():
         for old, new in (contracts(True), contracts(False)):
             assert runtime.live_compatible(old, new)
             assert runtime.live_compatible(dict(new), new)
-            for prior in (dict(old, state_schema=2), dict(old, state_schema=9),
+            for prior in (dict(old, state_schema=2), dict(old, state_schema=new['state_schema'] + 1),
                           dict(old, live_upgrade_epoch=2), dict(old, collaboration_protocol='unknown')):
                 assert not runtime.live_compatible(prior, new)
             assert not runtime.live_compatible(old, dict(new, command_gate=0))
             assert not runtime.live_compatible(old, dict(new, live_migrate_from=[]))
 
-        histories = {'gated': True}
+        histories = {'gated': (True, 3), 'gated_schema8': (True, 8)}
         if sys.platform == 'darwin':
-            histories['legacy_macos'] = False
-        for history, gated in histories.items():
+            histories['legacy_macos'] = (False, 3)
+        for history, (gated, previous_schema) in histories.items():
             def case(name, check, *args):
-                run(base, f'{history}-{name}', actual, simulators[gated], gated, check, *args)
+                run(base, f'{history}-{name}', actual, simulators[gated], gated, check, *args,
+                    previous_schema=previous_schema)
             case('success', gated_success if gated else legacy_success)
             case('timeout', timeout)
             if gated:

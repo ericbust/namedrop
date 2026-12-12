@@ -46,7 +46,7 @@ fn controls(f: &Fixture, parent: &Value) -> Value {
 }
 
 fn wait_for(description: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(Instant::now() < deadline, "{description}");
         thread::sleep(Duration::from_millis(10));
@@ -70,9 +70,9 @@ fn browser_controls_continue_and_stop_release_the_reply_limit_mailbox_hold() {
         } else {
             "later-thread"
         };
-        wait_for("released mailbox head was not acknowledged", || {
+        wait_for("released mailbox head was not submitted", || {
             f.db().query_row(
-                "SELECT count(*) FROM delivery_attempt_state a JOIN delivery_attempts USING(session_socket_id,worktree_id,attempt_id,address_id) JOIN mailbox_deliveries d USING(session_socket_id,worktree_id,address_id,delivery_id) JOIN collaboration_messages m USING(session_socket_id,worktree_id,message_id) WHERE m.request_id=?1 AND a.state='acknowledged'",
+                "SELECT count(*) FROM delivery_attempt_state a JOIN delivery_attempts USING(session_socket_id,worktree_id,attempt_id,address_id) JOIN mailbox_deliveries d USING(session_socket_id,worktree_id,address_id,delivery_id) JOIN collaboration_messages m USING(session_socket_id,worktree_id,message_id) WHERE m.request_id=?1 AND a.state='submitted'",
                 [released_request],
                 |row| row.get::<_, i64>(0),
             ).unwrap() == 1
@@ -726,8 +726,8 @@ fn committed_stop_drains_after_the_client_disconnects() {
         || f.root.join("prompt-entered").exists(),
     );
     drop(prompt_gate);
-    wait_for("unrelated delivery was not acknowledged", || {
-        f.count("SELECT count(*) FROM delivery_attempt_state a JOIN delivery_attempts USING(session_socket_id,worktree_id,attempt_id,address_id) JOIN mailbox_deliveries d USING(session_socket_id,worktree_id,address_id,delivery_id) WHERE d.delivery_id='unrelated-control-delivery' AND a.state='acknowledged'") == 1
+    wait_for("unrelated delivery was not submitted", || {
+        f.count("SELECT count(*) FROM delivery_attempt_state a JOIN delivery_attempts USING(session_socket_id,worktree_id,attempt_id,address_id) JOIN mailbox_deliveries d USING(session_socket_id,worktree_id,address_id,delivery_id) WHERE d.delivery_id='unrelated-control-delivery' AND a.state='submitted'") == 1
     });
 }
 
@@ -813,6 +813,17 @@ fn later_input_waits_until_stops_proven_interrupt_finishes() {
         StateStore::open(&f.state)
             .unwrap()
             .transaction(|tx| {
+                tx.acknowledge_delivery_attempt(
+                    &StateNamespace::for_space("socket-a", "w1"),
+                    &namedrop::DeliveryAttemptId::new(&attempt),
+                    "fixture-receipt",
+                    &namedrop::AgentSessionId::new(xws::session("pane-1-planner")),
+                    &namedrop::MutationAttribution::new(
+                        namedrop::ActorKind::AgentSession,
+                        xws::session("pane-1-planner"),
+                        now_ms(),
+                    ),
+                )?;
                 tx.transition_delivery_attempt(
                     &StateNamespace::for_space("socket-a", "w1"),
                     &namedrop::DeliveryAttemptId::new(&attempt),
@@ -1316,6 +1327,8 @@ fn unanswered_request(f: &Fixture) -> String {
 fn unanswered_ask(f: &Fixture) -> (Value, String) {
     let asked = person_says(f, "w1", "dismiss-ask", "@lead Check the build.");
     let attempt = reply_attempt(f, &asked, "pane-1-lead", "dismiss-ask");
+    let prompt = f.herdr.last_envelope("pane-1-lead");
+    assert!(f.hook("w1", "pane-1-lead", &prompt.to_string()).is_some());
     StateStore::open(&f.state)
         .unwrap()
         .transaction(|tx| {

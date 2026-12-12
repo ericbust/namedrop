@@ -1400,7 +1400,7 @@
       "file": "src/store.rs",
       "reason": "The plugin actor kind, a stored value of the attribution.",
       "literals": [
-        [8106, "plugin"]
+        [8137, "plugin"]
       ]
     },
     {
@@ -1692,7 +1692,7 @@
         [349, "Herdr app"],
         [350, "Herdr app"],
         [1526, "the current Herdr app pane is required for registration"],
-        [1952, "the current Herdr app pane is required for delivery.inbox"]
+        [1967, "the current Herdr app pane is required for delivery.inbox"]
       ]
     },
     {

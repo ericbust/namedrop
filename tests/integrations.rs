@@ -2081,7 +2081,7 @@ fn codex_and_claude_code_packages_expose_the_same_complete_profile() {
             shared_catalog = Some(catalog);
         }
         assert!(package.instructions.starts_with("---\nname: namedrop"));
-        assert!(package.instructions.contains("router records receipt"));
+        assert!(package.instructions.contains("The hook confirms receipt."));
         // The instructions permit only collab/v1 operations, so the operation
         // that makes the contract discoverable has to be one of them.
         assert!(package.instructions.contains("describe <operation-token>"));

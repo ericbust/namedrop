@@ -88,7 +88,26 @@ fn assign(fixture: &Fixture, id: &Value, key: &str, mention: &str) -> Result<Val
 
 fn delivered(fixture: &Fixture, workspace: &str, pane: &str) -> Value {
     fixture.drain(workspace);
-    fixture.herdr.last_envelope(pane)
+    let envelope = fixture.herdr.last_envelope(pane);
+    let state = StateStore::open(&fixture.state)
+        .unwrap()
+        .transaction(|tx| {
+            tx.delivery_attempt_state(
+                &StateNamespace::for_space("socket-a", workspace),
+                &namedrop::DeliveryAttemptId::new(
+                    envelope["control"]["attempt_id"].as_str().unwrap(),
+                ),
+            )
+        })
+        .unwrap();
+    if state == namedrop::DeliveryState::Submitted {
+        assert!(
+            fixture
+                .hook(workspace, pane, &envelope.to_string())
+                .is_some()
+        );
+    }
+    envelope
 }
 
 fn reply(

@@ -390,7 +390,7 @@ fn coordination_migration_and_reopen() {
             .unwrap()
             .schema_version()
             .unwrap(),
-        8
+        9
     );
     let after = f.snapshot();
     // Migration is additive: every legacy row keeps its rows and its existing
@@ -886,6 +886,13 @@ fn coordination_work_is_not_delivery() {
     StateStore::open(&f.state)
         .unwrap()
         .transaction(|tx| {
+            tx.acknowledge_delivery_attempt(
+                &StateNamespace::for_space("synthetic-socket", "synthetic-workspace"),
+                &report_attempt,
+                "synthetic-report-receipt",
+                &AgentSessionId::new("session-lead"),
+                &MutationAttribution::new(ActorKind::AgentSession, "session-lead", 100),
+            )?;
             tx.transition_delivery_attempt(
                 &StateNamespace::for_space("synthetic-socket", "synthetic-workspace"),
                 &report_attempt,

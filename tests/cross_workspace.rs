@@ -2440,6 +2440,12 @@ fn a_remote_request_that_settles_unanswered_shows_its_attempt_to_the_author() {
     fixture.register_all();
     let sent = fixture.agent_send("w1", "pane-1-lead", "settle-1", "#ws2 @tester Check this.");
     fixture.drain("w2");
+    let prompt = fixture.herdr.last_envelope("pane-2-tester");
+    assert!(
+        fixture
+            .hook("w2", "pane-2-tester", &prompt.to_string())
+            .is_some()
+    );
     let attempt = copy_attempt(&fixture, "w2", "tester");
     let before = results(&fixture, "w1", "pane-1-lead", &sent["message_id"]);
     assert_eq!(before["recipients"][0]["attempt_id"], Value::Null);
@@ -2483,7 +2489,19 @@ fn purging_a_workspace_cancels_the_deliveries_its_copies_still_owed() {
     );
     let local = fixture.herdr.last_envelope("pane-1-planner");
     fixture.reply_to("w1", "pane-1-planner", &local, "@lead Release checked.");
+    let local_reply = fixture.herdr.last_envelope("pane-1-lead");
+    assert!(
+        fixture
+            .hook("w1", "pane-1-lead", &local_reply.to_string())
+            .is_some()
+    );
     fixture.drain("w2");
+    let prompt = fixture.herdr.last_envelope("pane-2-tester");
+    assert!(
+        fixture
+            .hook("w2", "pane-2-tester", &prompt.to_string())
+            .is_some()
+    );
     fixture.advance(31_000);
     fixture.drain("w2");
     assert!(
@@ -3043,14 +3061,18 @@ fn a_terminal_cannot_start_a_conversation_in_another_workspace() {
 }
 
 #[test]
-fn a_single_workspace_terminal_issues_the_same_herdr_commands_as_before() {
+fn a_single_workspace_terminal_preserves_input_while_discovering_codex_homes() {
     let fixture = Fixture::with_activated(1);
     fixture.register_all_activated(1);
     fixture.add_terminal("w1", "build", "pane-1-build");
     fixture.herdr.commands.lock().unwrap().clear();
     fixture.agent_send("w1", "pane-1-lead", "build-1", "@build echo ok");
-    fixture.run_terminal("w1", "pane-1-build").unwrap();
+    assert_eq!(fixture.run_terminal("w1", "pane-1-build").unwrap(), 0);
     fixture.drain("w1");
+    assert_eq!(
+        fixture.texts("SELECT command FROM terminal_executions"),
+        ["echo ok"]
+    );
     let commands: Vec<String> = fixture
         .herdr
         .commands
@@ -3069,6 +3091,7 @@ fn a_single_workspace_terminal_issues_the_same_herdr_commands_as_before() {
         "badges pane-1-lead [Awaiting(1), Attention(0)]",
         "badges pane-1-planner [Awaiting(1), Attention(0)]",
     ];
+    let codex_homes = ["process pane-1-lead", "process pane-1-planner"];
     let shell = "process pane-1-build";
     // Before typing into the idle agent, each check reads its prompt box.
     let prompt_box = "screen pane-1-lead AsDrawn Ansi 60";
@@ -3078,13 +3101,19 @@ fn a_single_workspace_terminal_issues_the_same_herdr_commands_as_before() {
         &[shell],
         &discover,
         &[shell, "line pane-1-build"],
+        // The terminal drain first needs Codex homes when publishing labels.
+        &codex_homes,
         &metadata,
         &discover,
         &[shell],
         &discover,
         &[prompt_box],
+        // The result drain reuses its agent lookup for labels.
+        &codex_homes,
         &discover,
         &[prompt_box, "prompt pane-1-lead"],
+        &discover,
+        &[prompt_box],
         &metadata,
     ]
     .concat();

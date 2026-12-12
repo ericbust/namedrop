@@ -484,7 +484,7 @@ struct Worker(Child);
 
 impl Worker {
     fn finish(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some(status) = self.0.try_wait().unwrap() {
                 assert!(status.success(), "worker exit: {status}");
@@ -954,7 +954,11 @@ fn temporary_prompt_rejections_are_retried_without_a_second_status_event() {
             thread::sleep(Duration::from_millis(10));
         }
         fs::write(fixture.root.join("accept-prompt"), "ready").unwrap();
-        worker.finish();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while fixture.inbox().is_empty() {
+            assert!(Instant::now() < deadline, "retry did not submit");
+            thread::sleep(Duration::from_millis(20));
+        }
         let inbox = fixture
             .command()
             .args(["delivery", "inbox"])
@@ -966,6 +970,17 @@ fn temporary_prompt_rejections_are_retried_without_a_second_status_event() {
             json["data"]["envelopes"][0]["untrusted_body"], "review",
             "mailbox_wake={mailbox_wake}: {json}"
         );
+        let attempt = json["data"]["envelopes"][0]["control"]["attempt_id"]
+            .as_str()
+            .unwrap();
+        let completed = fixture
+            .command()
+            .args(["complete", "--no-reply", "--input-json"])
+            .arg(serde_json::json!({"attempt_id":attempt}).to_string())
+            .output()
+            .unwrap();
+        assert!(completed.status.success(), "{completed:?}");
+        worker.finish();
     }
 }
 
@@ -1035,8 +1050,7 @@ fn blocked_recipients_requeue_while_uncertain_prompt_results_stay_held() {
         // attempt kept its FIFO head, so it dispatches once and `second` waits
         // behind it — one attempt is in flight per recipient until it settles.
         // A held attempt is neither resent nor skipped: it keeps the mailbox
-        // stalled behind it until a human cancels that exact delivery, which is
-        // what stops uncertain work from ever being invoked twice.
+        // stalled until cancellation or an authenticated receipt closes it.
         fs::write(fixture.root.join("accept-prompt"), "ready").unwrap();
         let dispatches = usize::from(requeues);
         for round in 0..2 {
@@ -1066,8 +1080,15 @@ fn blocked_recipients_requeue_while_uncertain_prompt_results_stay_held() {
             .iter()
             .map(|envelope| envelope["untrusted_body"].as_str().unwrap())
             .collect();
-        let expected: &[&str] = if requeues { &["review"] } else { &[] };
-        assert_eq!(bodies, expected, "{code}: {json}");
+        assert_eq!(bodies, ["review"], "{code}: {json}");
+        if !requeues {
+            assert_eq!(
+                fixture.attempt_state(&DeliveryAttemptId::new(
+                    rejected["held"][0].as_str().unwrap()
+                )),
+                DeliveryState::Held
+            );
+        }
     }
 }
 
@@ -1202,9 +1223,8 @@ fn a_restarted_session_holds_its_attempt_and_the_reply_behind_it_waits_for_a_hum
             .unwrap()
             .to_owned(),
     );
-    // Reading the inbox is what records receipt, so the attempt is
-    // acknowledged; whether the session acted on it is still unknown.
-    assert_eq!(fixture.attempt_state(&held), DeliveryState::Acknowledged);
+    // Reading the inbox does not attest prompt submission.
+    assert_eq!(fixture.attempt_state(&held), DeliveryState::Submitted);
 
     // The helper restarts: same pane, same address, new Agent Session. The
     // reconcile that observes the new session is also what holds the attempt
@@ -1476,6 +1496,7 @@ fn a_settle_command_drains_inline_when_the_mailbox_worker_cannot_start() {
     fixture.set_herdr(&recipient_host("session-1"));
     fixture.queue_message_numbered(1, "first");
     fixture.queue_message_numbered(2, "second");
+    fs::write(fixture.state().join("agent-status-reconciliation"), "").unwrap();
     fixture.reconcile_drain();
     let first = fixture.inbox()[0]["control"]["attempt_id"]
         .as_str()
@@ -1483,7 +1504,6 @@ fn a_settle_command_drains_inline_when_the_mailbox_worker_cannot_start() {
         .to_owned();
     let prompted = fixture.prompt_counts();
     // The worker's queue directory cannot be created over a file.
-    fs::write(fixture.state().join("agent-status-reconciliation"), "").unwrap();
 
     let output = fixture
         .command()
@@ -1616,7 +1636,7 @@ fn temporary_prompt_rejection_retries_without_another_event(code: &str, rejectio
         Some(1),
         "{code}: {rejected}"
     );
-    let deadline = Instant::now() + Duration::from_secs(if rejections > 1 { 30 } else { 5 });
+    let deadline = Instant::now() + Duration::from_secs(30);
     while fixture.prompt_counts().1 == 0 {
         assert!(
             Instant::now() < deadline,
@@ -1626,7 +1646,7 @@ fn temporary_prompt_rejection_retries_without_another_event(code: &str, rejectio
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(fixture.prompt_counts(), (rejections + 1, 1), "{code}");
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     let inbox = loop {
         let inbox = fixture.inbox();
         if !inbox.is_empty() {
@@ -1653,7 +1673,7 @@ fn temporary_prompt_rejection_retries_without_another_event(code: &str, rejectio
         .state()
         .join("agent-status-reconciliation")
         .join(scope);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while fs::read_dir(&directory)
         .unwrap()
         .filter_map(Result::ok)

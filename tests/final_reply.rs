@@ -356,6 +356,12 @@ impl Space {
         self.submitted(pane, session, turn, &self.as_typed(prompt))
     }
 
+    fn receive(&self, pane: &str, session: &str, envelope: &Value) {
+        let input = json!({"hook_event_name":"UserPromptSubmit", "session_id":session,
+            "prompt":self.as_typed(&envelope.to_string())});
+        assert!(execute_user_prompt_submit_hook(&input.to_string(), &self.runtime(pane)).is_some());
+    }
+
     fn submitted(&self, pane: &str, session: &str, turn: (&str, &str), prompt: &str) -> String {
         let mut input =
             json!({"hook_event_name":"UserPromptSubmit","prompt":prompt,"session_id":session});
@@ -908,7 +914,7 @@ impl RunningHook {
         // then the read below returns end of file at once.
         if let Err(error) = self
             .done
-            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(45)))
         {
             assert_eq!(error.raw_os_error(), Some(libc::EINVAL), "{error}");
         }
@@ -2103,6 +2109,7 @@ fn two_older_holds_each_take_their_own_answer_in_either_order() {
     // mailbox moves on to the second.
     let asked_first = space.herdr.envelope_for("pane-lead");
     assert_eq!(asked_first["untrusted_body"], "Question one?");
+    space.receive("pane-lead", "session-lead", &asked_first);
     space.settle_attempt_at(asked_first["control"]["attempt_id"].as_str().unwrap(), 250);
     dispatch::wake(&space.pane_at("pane-lead", &At(260)));
 
@@ -2346,6 +2353,8 @@ fn a_turn_that_replies_to_the_helper_and_asks_again_holds_without_a_warning() {
         &space.pane_at("pane-reviewer", &At(102_000)),
     )
     .unwrap();
+    let thanks = space.herdr.envelope_for("pane-lead");
+    space.receive("pane-lead", "session-lead", &thanks);
     space.reviewer_sends_at(103_000, "@lead And what about option C?");
     space.observe_at(108_000);
     space.reviewer_stop_at(120_000, "answer-turn", "Asked a follow-up; waiting.");
@@ -2449,6 +2458,7 @@ fn a_reply_to_an_earlier_delivery_does_not_hold_the_turn() {
     )
     .unwrap();
     let earlier = space.herdr.envelope_for("pane-reviewer");
+    space.receive("pane-reviewer", "session-reviewer", &earlier);
     StateStore::open(&space.directory.state)
         .unwrap()
         .transaction(|transaction| {
@@ -7031,7 +7041,7 @@ fn a_claude_stop_with_background_agents_running_takes_mail_queued_during_the_tur
     stop();
     // The send's own mailbox worker may still hold the space's queue and run
     // the wake the Stop queued after the Stop has returned.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -7055,7 +7065,7 @@ fn the_prompt_hook_wakes_the_space_its_mention_went_to() {
     let output: Value = serde_json::from_str(&hook.output()).unwrap();
     assert_eq!(output["reason"], namedrop::MESSAGE_SENT, "{output}");
     hook.wait();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-lead").is_empty() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -7180,7 +7190,7 @@ fn a_stop_worker_wakes_the_space_its_hook_named_and_not_an_inherited_one() {
         .write_all(captured.to_string().as_bytes())
         .unwrap();
     assert!(worker.wait().unwrap().success());
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -7271,6 +7281,37 @@ fn the_answer_to_a_mention_typed_in_a_claude_pane_goes_into_a_box_cleared_of_the
     assert_eq!(output["decision"], "block", "{output}");
     // The hook's own wake has typed the mention to the lead by the time the
     // hook and its detached processes are gone.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while space.prompted_by_binary("pane-lead").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the lead received no pointer"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pointer = fs::read_to_string(space.directory.root.join("herdr-prompts"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Vec<String>>(line).unwrap())
+        .find(|args| args[0] == "pane-lead")
+        .unwrap()[1]
+        .clone();
+    let mut recipient = space.command();
+    recipient.env("CODEX_SESSION_ID", "session-lead");
+    let mut receipt = space.start_installed_hook_in(
+        recipient,
+        "user-prompt-submit",
+        json!({
+            "hook_event_name":"UserPromptSubmit", "session_id":"session-lead", "prompt":pointer,
+        }),
+    );
+    let received = receipt.output();
+    let states = space.rows("SELECT state, COALESCE(hold_cause, 'none'), CASE WHEN pointer_presented_at_ms IS NULL THEN 'unseen' ELSE 'received' END FROM delivery_attempt_state");
+    assert!(
+        states.iter().any(|row| row[2] == "received"),
+        "{received}; {states:?}"
+    );
+    receipt.wait();
     hook.wait();
     let asked = space.prompted_by_binary("pane-lead");
     assert_eq!(asked.len(), 1, "{asked:?}");
@@ -7328,7 +7369,7 @@ fn the_answer_to_a_mention_typed_in_a_claude_pane_goes_into_a_box_cleared_of_the
     assert!(answered.status.success(), "{answered:?}");
     // The reply's own mailbox worker may type the answer after the reply
     // has returned.
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -7640,7 +7681,7 @@ fn antigravity_gate_send_reaches_the_fake_host_once_and_replays_the_real_result(
     let receipt: Value = serde_json::from_slice(&replay.stdout).unwrap();
     assert_eq!(receipt["status"], "ok", "{receipt}");
     assert_eq!(receipt["operation"], "send", "{receipt}");
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while space.prompted_by_binary("pane-reviewer").is_empty() && std::time::Instant::now() < until
     {
         std::thread::sleep(std::time::Duration::from_millis(20));

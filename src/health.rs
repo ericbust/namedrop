@@ -1501,8 +1501,8 @@ where
         if let AgentWait::ScreenBusy(_, status) = &wait {
             waiting.diagnostic["screen_status"] = serde_json::json!(status);
         }
-        if let AgentWait::ScreenUnread(_, why) = wait {
-            waiting.diagnostic["screen_fault"] = serde_json::Value::String(why);
+        if let AgentWait::ScreenUnread(_, why) = &wait {
+            waiting.diagnostic["screen_fault"] = serde_json::Value::String(why.clone());
         }
         issues.push(waiting);
     }

@@ -1705,7 +1705,7 @@ where
 /// the persisted identity must match Herdr's native occupant and hold an active
 /// Integration Registration. Every attempt operation, including inbox recovery,
 /// is authorized here.
-fn authorized_delivery_session(
+pub(crate) fn authorized_delivery_session(
     transaction: &crate::StateTransaction<'_>,
     namespace: &StateNamespace,
     discovered: &DiscoveredWorktree,
@@ -1759,14 +1759,18 @@ where
     I: crate::IdGenerator,
 {
     let _: DeliveryInboxInput = serde_json::from_value(input).map_err(crate::input_schema_error)?;
-    with_outstanding_envelopes(runtime, |transaction, namespace, session, envelopes| {
-        let mut inbox = json!({"envelopes": envelopes});
-        let held = transaction.held_pointers_for_session(namespace, session)?;
-        if !held.is_empty() {
-            inbox["held"] = json!({"nonces": held, "guidance": HELD_GUIDANCE});
-        }
-        Ok(inbox)
-    })
+    with_outstanding_envelopes(
+        runtime,
+        false,
+        |transaction, namespace, session, envelopes| {
+            let mut inbox = json!({"envelopes": envelopes});
+            let held = transaction.held_pointers_for_session(namespace, session)?;
+            if !held.is_empty() {
+                inbox["held"] = json!({"nonces": held, "guidance": HELD_GUIDANCE});
+            }
+            Ok(inbox)
+        },
+    )
 }
 
 /// What a submitted prompt carries. The hook only selects with it; everything
@@ -1799,7 +1803,7 @@ where
     C: crate::Clock,
     I: crate::IdGenerator,
 {
-    with_outstanding_envelopes(runtime, |transaction, namespace, _, envelopes| {
+    with_outstanding_envelopes(runtime, false, |transaction, namespace, _, envelopes| {
         let Some(first) = envelopes.first() else {
             return Ok(None);
         };
@@ -1859,76 +1863,87 @@ where
     C: crate::Clock,
     I: crate::IdGenerator,
 {
-    with_outstanding_envelopes(runtime, |transaction, namespace, session, envelopes| {
-        for outstanding in envelopes {
-            let attempt_id = &outstanding.control.attempt_id;
-            let value = serde_json::to_value(&outstanding)
-                .map_err(|error| crate::StoreError::invalid_input(error.to_string()))?;
-            let leftover = match carried {
-                CarriedDelivery::HcNote { text } => match runtime.mux.endpoint().kind {
-                    crate::mux::MuxKind::Hc if submitted_session == Some(session.as_str()) => {
-                        transaction
+    with_outstanding_envelopes(
+        runtime,
+        true,
+        |transaction, namespace, session, envelopes| {
+            for outstanding in envelopes {
+                let attempt_id = &outstanding.control.attempt_id;
+                if transaction.delivery_attempt_state(namespace, attempt_id)?
+                    == crate::DeliveryState::Held
+                    && submitted_session != Some(session.as_str())
+                {
+                    continue;
+                }
+                let value = serde_json::to_value(&outstanding)
+                    .map_err(|error| crate::StoreError::invalid_input(error.to_string()))?;
+                let leftover = match carried {
+                    CarriedDelivery::HcNote { text } => match runtime.mux.endpoint().kind {
+                        crate::mux::MuxKind::Hc if submitted_session == Some(session.as_str()) => {
+                            transaction
+                                .delivery_pointer(namespace, attempt_id)?
+                                .filter(|pointer| !pointer.presented)
+                                .and_then(|pointer| crate::pointer::prompt(&value, &pointer))
+                                .and_then(|expected| crate::pointer::hc_done_note(&expected))
+                                .filter(|expected| expected == text)
+                                .map(|_| false)
+                        }
+                        crate::mux::MuxKind::Hc
+                        | crate::mux::MuxKind::Herdr
+                        | crate::mux::MuxKind::Rex => None,
+                    },
+                    CarriedDelivery::Envelope { envelope, leftover } => (value == *envelope
+                        && transaction
                             .delivery_pointer(namespace, attempt_id)?
-                            .filter(|pointer| !pointer.presented)
-                            .and_then(|pointer| crate::pointer::prompt(&value, &pointer))
-                            .and_then(|expected| crate::pointer::hc_done_note(&expected))
-                            .filter(|expected| expected == text)
-                            .map(|_| false)
-                    }
-                    crate::mux::MuxKind::Hc
-                    | crate::mux::MuxKind::Herdr
-                    | crate::mux::MuxKind::Rex => None,
-                },
-                CarriedDelivery::Envelope { envelope, leftover } => (value == *envelope
-                    && transaction
+                            .is_none())
+                    .then_some(*leftover),
+                    CarriedDelivery::Pointer { text, outside } => transaction
                         .delivery_pointer(namespace, attempt_id)?
-                        .is_none())
-                .then_some(*leftover),
-                CarriedDelivery::Pointer { text, outside } => transaction
-                    .delivery_pointer(namespace, attempt_id)?
-                    .filter(|pointer| !pointer.presented)
-                    .and_then(|pointer| crate::pointer::prompt(&value, &pointer))
-                    .and_then(|expected| {
-                        crate::pointer::strip_matching(text, &expected)
-                            .map(|before| *outside || !before.trim().is_empty())
-                    }),
-            };
-            let Some(leftover) = leftover else {
-                continue;
-            };
-            let pointer = matches!(
-                carried,
-                CarriedDelivery::Pointer { .. } | CarriedDelivery::HcNote { .. }
-            );
-            if pointer {
-                transaction.mark_pointer_presented(
-                    namespace,
-                    attempt_id,
-                    runtime.clock.now_unix_ms(),
-                )?;
+                        .filter(|pointer| !pointer.presented)
+                        .and_then(|pointer| crate::pointer::prompt(&value, &pointer))
+                        .and_then(|expected| {
+                            crate::pointer::strip_matching(text, &expected)
+                                .map(|before| *outside || !before.trim().is_empty())
+                        }),
+                };
+                let Some(leftover) = leftover else {
+                    continue;
+                };
+                let pointer = matches!(
+                    carried,
+                    CarriedDelivery::Pointer { .. } | CarriedDelivery::HcNote { .. }
+                );
+                if pointer {
+                    transaction.mark_pointer_presented(
+                        namespace,
+                        attempt_id,
+                        runtime.clock.now_unix_ms(),
+                    )?;
+                }
+                return Ok(Some(AuthenticatedDelivery {
+                    hc_note: matches!(carried, CarriedDelivery::HcNote { .. }),
+                    kind: DeliveryKind::of(&outstanding.control),
+                    answers: transaction.own_message_answered(namespace, attempt_id)?,
+                    relayed: transaction.relays_to_person(namespace, attempt_id)?,
+                    control: pointer.then(|| outstanding.control.clone()),
+                    leftover,
+                    envelope: value,
+                    agent_session_id: session.clone(),
+                    namespace: namespace.clone(),
+                }));
             }
-            return Ok(Some(AuthenticatedDelivery {
-                hc_note: matches!(carried, CarriedDelivery::HcNote { .. }),
-                kind: DeliveryKind::of(&outstanding.control),
-                answers: transaction.own_message_answered(namespace, attempt_id)?,
-                relayed: transaction.relays_to_person(namespace, attempt_id)?,
-                control: pointer.then(|| outstanding.control.clone()),
-                leftover,
-                envelope: value,
-                agent_session_id: session.clone(),
-                namespace: namespace.clone(),
-            }));
-        }
-        Ok(None)
-    })
+            Ok(None)
+        },
+    )
     .ok()
     .flatten()
 }
 
 fn with_outstanding_envelopes<M, C, I, T>(
     runtime: &LifecycleRuntime<'_, M, C, I>,
+    for_prompt_hook: bool,
     read: impl FnOnce(
-        &crate::StateTransaction<'_>,
+        &mut crate::StateTransaction<'_>,
         &StateNamespace,
         &AgentSessionId,
         Vec<DeliveryEnvelope>,
@@ -1968,7 +1983,12 @@ where
             let (address_id, agent_session_id) =
                 authorized_delivery_session(transaction, &namespace, &discovered, pane_id)?;
             let envelopes = transaction
-                .outstanding_delivery_attempts(&namespace, &address_id, &agent_session_id)?
+                .outstanding_delivery_attempts(
+                    &namespace,
+                    &address_id,
+                    &agent_session_id,
+                    for_prompt_hook,
+                )?
                 .iter()
                 .map(|attempt_id| {
                     transaction.delivery_envelope(&namespace, attempt_id, tool.clone())

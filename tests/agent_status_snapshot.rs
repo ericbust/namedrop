@@ -666,7 +666,7 @@ fn origin_is_bound_and_peers_are_named_from_namedrop_state() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 8, "exercise the installed runtime schema");
+    assert_eq!(version, 9, "exercise the installed runtime schema");
     let before_read = std::fs::read(&database_path).unwrap();
 
     let snapshot = collect(
@@ -861,10 +861,13 @@ fn outstanding_requests_report_delivery_truth_and_never_pane_text() {
     assert!(waits[0]["reason"].as_str().unwrap().contains("held"));
     assert_eq!(waits[0]["pane_id"], "pane-tests");
 
-    // Delivered, and honestly described as unanswered rather than as working.
+    // A write without a hook receipt is still unconfirmed.
     assert_eq!(waits[1]["alias"], "reviewer");
-    assert_eq!(waits[1]["state"], "acknowledged");
-    assert_eq!(waits[1]["reason"], "receipt recorded; no result yet");
+    assert_eq!(waits[1]["state"], "submitted");
+    assert_eq!(
+        waits[1]["reason"],
+        "submitted to the recipient's session; no receipt recorded yet"
+    );
     assert!(
         waits[1]["description"]
             .as_str()
@@ -1050,12 +1053,18 @@ fn unreadable_namedrop_state_is_unavailable_evidence_not_zero_dependencies() {
 
     // State written by a newer Namedrop is reported, never migrated or guessed.
     let database = rusqlite::Connection::open(directory.state.join("namedrop.sqlite3")).unwrap();
-    database.pragma_update(None, "user_version", 9).unwrap();
+    let current_schema: u32 = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    let future_schema = current_schema + 1;
+    database
+        .pragma_update(None, "user_version", future_schema)
+        .unwrap();
     drop(database);
     let newer = collect(&lead, "terminal-lead", Some("session-lead"), None, &open).unwrap();
     assert_eq!(newer["handoffs_available"], false);
     assert!(
-        warnings(&newer).contains("schema 9"),
+        warnings(&newer).contains(&format!("schema {future_schema}")),
         "{}",
         warnings(&newer)
     );
@@ -1065,7 +1074,10 @@ fn unreadable_namedrop_state_is_unavailable_evidence_not_zero_dependencies() {
         .unwrap()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9, "active state must not be migrated by a read");
+    assert_eq!(
+        version, future_schema,
+        "active state must not be migrated by a read"
+    );
 }
 
 #[test]
