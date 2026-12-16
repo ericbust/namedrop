@@ -37,7 +37,9 @@ Activation installs `~/.local/bin/namedrop`, a launcher for the stable runtime c
 
 For zsh, activation adds an idempotent PATH entry to `.zshrc` (honoring `ZDOTDIR` inside your home directory). For bash, it updates `.bashrc` and the existing login profile, choosing `.profile` if none exists. Activation preserves existing settings. Open a new terminal, or run `export PATH="$HOME/.local/bin:$PATH"` in the current one. For other shells or a `ZDOTDIR` outside your home directory, add `~/.local/bin` to PATH in your shell configuration. Activation reports that manual step.
 
-An unrelated `~/.local/bin/namedrop` or a symlinked install or startup path stops command installation before activation changes those files. Move the conflicting command or use a regular startup file, then activate again. Activation reports the launcher path and the exact startup files it configured.
+If a selected startup file or a directory on its path under `HOME` is a symbolic link, activation still installs or refreshes the launcher. It skips all startup edits, including both bash files if either path contains a link. This also applies to dangling links. The report shows `path_configured: false` and an empty `shell_startup_files` list, even if your current PATH already includes `~/.local/bin`. Add that directory to your shell configuration if needed.
+
+An unrelated command or a symbolic link anywhere on the launcher path under `HOME` still stops installation. Move the conflicting command or replace the linked path with a regular installation path before activating again.
 
 ## Command output
 

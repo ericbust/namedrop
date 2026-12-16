@@ -105,7 +105,7 @@ A failure inside the install prints the install's own message and exits with its
 | Rex module | `namedrop.lua`, in the folder of the `init.lua` that the Rex server reads. Its first line is `-- Managed by Namedrop. `namedrop install` rewrites this file, so edits here are lost.` |
 | Rex config line | `pcall(require, "namedrop");` as the first line of `init.lua`. When `init.lua` already exists, the install first copies it to `init.lua.namedrop-<UTC time>.bak` beside it. Only the newest backup is kept |
 | Shell command | `~/.local/bin/namedrop` |
-| PATH lines | A `# Namedrop CLI` block in `.zshrc` under zsh, or in `.bashrc` and a login file under bash. Other shells get none |
+| PATH lines | A `# Namedrop CLI` block in `.zshrc` under zsh, or in `.bashrc` and a login file under bash. Other shells and [linked startup paths](operations.md#shell-command) get none |
 | Codex package | `~/.agents/skills/namedrop` |
 | Claude Code package | `~/.claude/skills/namedrop` |
 | Claude Code permissions | `$CLAUDE_CONFIG_DIR/settings.json`, else `~/.claude/settings.json` |
