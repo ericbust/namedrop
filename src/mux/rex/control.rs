@@ -148,6 +148,11 @@ pub(super) struct Connection<'a, S: Timed> {
 }
 
 impl<'a, S: Timed> Connection<'a, S> {
+    #[cfg(target_os = "linux")]
+    pub(super) fn stream(&self) -> &S {
+        self.socket.stream()
+    }
+
     /// The upgrade, hello, and welcome together take one request's budget
     /// and stop when the flag is set.
     pub(super) fn open(stream: S, limits: Limits<'a>) -> Result<Self, Fault> {

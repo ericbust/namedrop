@@ -1,9 +1,33 @@
 //! The only code that decides whether a Rex server runs on this machine.
 
-use super::control::{Control, Fault};
+use super::control::{Connection, Control, Fault, Limits};
 use crate::mux::{Endpoint, REX_SCHEME};
 use serde_json::Value;
 use std::{io, os::unix::net::UnixStream, path::Path};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(super) use linux::Responder;
+#[cfg(not(target_os = "linux"))]
+pub(super) type Responder = UnixStream;
+
+/// Authenticate the responder on the very stream used for control. Linux
+/// checks each subsequent read against the PID from the upgrade and welcome.
+pub(super) fn open<'a>(
+    stream: UnixStream,
+    limits: Limits<'a>,
+) -> Result<(Connection<'a, Responder>, u32), Fault> {
+    let fault = |e: io::Error| Fault::NotLocal(format!("cannot identify Rex responder: {e}"));
+    #[cfg(not(target_os = "linux"))]
+    let pid = peer_pid(&stream).map_err(fault)?;
+    #[cfg(target_os = "linux")]
+    let stream = Responder::new(stream).map_err(fault)?;
+    let connection = Connection::open(stream, limits)?;
+    #[cfg(target_os = "linux")]
+    let pid = connection.stream().pid().map_err(fault)?;
+    Ok((connection, pid))
+}
 
 pub(super) struct LocalServer {
     /// `rex:` and the server's primary Unix socket, however it was dialed.
@@ -25,7 +49,7 @@ pub(super) fn peer_pid(_stream: &UnixStream) -> io::Result<u32> {
 /// The process at the other end of `stream`. A forwarder's peer is the
 /// forwarder, not the server behind it. On macOS that is the last process
 /// to use the server's end, and on Linux the process that called `listen`,
-/// which for `rex server run` are both the server.
+/// which may be systemd rather than Rex on an activated socket.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn peer_pid(stream: &UnixStream) -> io::Result<u32> {
     use std::os::fd::AsRawFd;

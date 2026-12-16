@@ -57,6 +57,8 @@ An explicit `--host rex` or `--host hc` selects the integration. `--herdr-app` i
 8. With a record that names a Herdr state, Herdr's plugin list. The state is adopted only while the list names Namedrop.
 9. The Rex server, which the package's own `namedrop --install-preview` finds. That is the socket that `REX_SERVER` names, else Rex's default socket. On macOS, the default is `~/Library/Application Support/rex/server.sock`. On Linux, it is `$XDG_RUNTIME_DIR/rex/server.sock`. The preview writes nothing.
 
+On Linux, systemd can listen on `rex.socket` and pass the socket to Rex. Namedrop checks the process credentials on the replies against the PID in `server.status`. Use the local socket directly. A forwarding process cannot stand in for Rex.
+
 `install.sh` reads Herdr's plugin list where Herdr reads it. With `XDG_CONFIG_HOME` set, even to an empty or relative value, the list is `$XDG_CONFIG_HOME/herdr/plugins.json`. `install.sh` resolves an empty or relative value from the directory you run it in. With `XDG_CONFIG_HOME` unset, the list is `~/.config/herdr/plugins.json`. A missing list names no plugin. Under an empty or relative `XDG_CONFIG_HOME`, a missing list stops the run as an unreadable one does, because Herdr resolves that directory from its own working directory.
 
 | Decision | When | What it does |

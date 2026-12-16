@@ -179,7 +179,10 @@ fn load_start_guard_accepts_only_the_server_parent() {
         fn ancestors(&self) -> Vec<u32> {
             panic!("no process survey")
         }
-        fn peer(&self, socket: &Path) -> io::Result<u32> {
+        fn peer(&self, _: &Path) -> io::Result<u32> {
+            Ok(42) // socket manager
+        }
+        fn rex_peer(&self, socket: &Path) -> io::Result<u32> {
             self.calls.borrow_mut().push(socket.into());
             self.peer.ok_or_else(|| io::ErrorKind::NotFound.into())
         }
@@ -197,7 +200,8 @@ fn load_start_guard_accepts_only_the_server_parent() {
     };
     // The server names itself by its listener, which the bridge is keyed by.
     let proved = RefCell::new(Vec::new());
-    let prove = |socket: &Path| {
+    let prove = |socket: &Path, parent: u32| {
+        assert_eq!(parent, 123);
         proved.borrow_mut().push(socket.to_owned());
         Some(Endpoint::parse("rex:/private/tmp/rex guard.sock"))
     };
@@ -209,8 +213,8 @@ fn load_start_guard_accepts_only_the_server_parent() {
         proved.borrow().as_slice(),
         [Path::new("/tmp/rex guard.sock")]
     );
-    assert!(server_start_endpoint(&start, 123, |_| None).is_none());
-    assert!(server_start_endpoint(&start, 456, prove).is_none());
+    assert!(server_start_endpoint(&start, 123, |_, _| None).is_none());
+    assert!(server_start_endpoint(&start, 42, prove).is_none());
     assert_eq!(
         start.calls.borrow().as_slice(),
         [
@@ -228,7 +232,7 @@ fn load_start_guard_accepts_only_the_server_parent() {
     start.server = None;
     assert!(server_start_endpoint(&start, 123, prove).is_none());
     assert!(start.calls.borrow().is_empty());
-    // A refused start makes no protocol request.
+    // A refused start makes no status request.
     assert_eq!(proved.borrow().len(), 1);
 }
 

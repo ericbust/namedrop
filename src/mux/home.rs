@@ -255,6 +255,10 @@ pub trait Inherited {
     /// One non-blocking connect to `socket`, bounded at 20 ms, and the pid of
     /// the process at its other end. Nothing is sent.
     fn peer(&self, socket: &Path) -> io::Result<u32>;
+    /// The process answering Rex, which can differ from its listener.
+    fn rex_peer(&self, socket: &Path) -> io::Result<u32> {
+        self.peer(socket)
+    }
     /// One connection to the Rex server at `socket` that proves it local,
     /// resolves and attaches the session that holds `block`, and reads the
     /// block's process.
@@ -335,6 +339,11 @@ impl Inherited for ThisProcess {
 
     fn peer(&self, socket: &Path) -> io::Result<u32> {
         super::rex::peer_within(socket, std::time::Duration::from_millis(20))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rex_peer(&self, socket: &Path) -> io::Result<u32> {
+        super::rex::responder_within(socket, std::time::Duration::from_millis(20))
     }
 
     fn claimed(&self, socket: &Path, block: &str) -> Result<Claimed, String> {
@@ -441,8 +450,8 @@ struct Claim {
     named: bool,
 }
 
-fn probe(inherited: &dyn Inherited, claim: &Claim, ancestors: &[u32]) -> Probe {
-    match inherited.peer(&claim.socket) {
+fn probe(result: io::Result<u32>, claim: &Claim, ancestors: &[u32]) -> Probe {
+    match result {
         Ok(peer) => match ancestors.iter().position(|pid| *pid == peer) {
             Some(depth) => Probe::Ancestor(depth),
             None if claim.named => Probe::Stranger,
@@ -715,15 +724,16 @@ impl HostProbes {
     fn read(inherited: &dyn Inherited, rex_named: bool) -> Self {
         let ancestors = inherited.ancestors();
         let rex = rex_named.then(|| rex_claim(inherited)).flatten();
-        let rex_probe = rex
-            .as_ref()
-            .map_or(Probe::Doubt, |claim| probe(inherited, claim, &ancestors));
+        let rex_probe = rex.as_ref().map_or(Probe::Doubt, |claim| {
+            probe(inherited.rex_peer(&claim.socket), claim, &ancestors)
+        });
         let herdr_named = [Locator::Endpoint, Locator::Space, Locator::Pane]
             .iter()
             .any(|locator| inherited.var(locator.herdr_var()).is_some());
         let herdr_probe = herdr_named.then(|| {
-            herdr_claim(inherited)
-                .map_or(Probe::Doubt, |claim| probe(inherited, &claim, &ancestors))
+            herdr_claim(inherited).map_or(Probe::Doubt, |claim| {
+                probe(inherited.peer(&claim.socket), &claim, &ancestors)
+            })
         });
         Self {
             ancestors,
