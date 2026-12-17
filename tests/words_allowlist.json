@@ -1301,7 +1301,7 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr's default socket path.",
       "literals": [
-        [549, "herdr/herdr.sock"]
+        [558, "herdr/herdr.sock"]
       ]
     },
     {
@@ -2052,13 +2052,13 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr app home resolution. It runs only when HC_TERMINAL_* or an hc: endpoint names a Herdr app core.",
       "literals": [
-        [269, "Herdr app identity is unavailable"],
-        [391, "the Herdr app server returned an empty core id"],
-        [397, "herdr.space"],
-        [404, "the Herdr app terminal has no process"],
-        [692, "Herdr app core identity changed"],
-        [697, "Herdr app terminal is outside the requested space"],
-        [770, "the Herdr app server changed during identity verification"]
+        [273, "Herdr app identity is unavailable"],
+        [400, "the Herdr app server returned an empty core id"],
+        [406, "herdr.space"],
+        [413, "the Herdr app terminal has no process"],
+        [701, "Herdr app core identity changed"],
+        [706, "Herdr app terminal is outside the requested space"],
+        [780, "the Herdr app server changed during identity verification"]
       ]
     },
     {
