@@ -204,11 +204,16 @@ with tempfile.TemporaryDirectory(prefix='nd-u7-protocol-',dir='/tmp') as folder:
                 for p in place.rglob('*') if p.name!='r.sock'}
     # install.sh lists the preview's targets before it asks, and the report's
     # after. Every file the install writes must be under one of them.
-    for shell,login in [('/bin/zsh',None),('/bin/bash','.bash_profile'),('/bin/bash',None),('/bin/sh',None)]:
+    for shell,login in [('/bin/zsh',None),('/bin/zsh','linked'),('/bin/bash','.bash_profile'),('/bin/bash',None),('/bin/sh',None)]:
         place,config,server=case('targets'+shell.replace('/','-')+str(login))
         try:
-            if login:(place/'home'/login).write_text('# mine\n')
             extra={'SHELL':shell,'CLAUDE_CONFIG_DIR':str(place/'claude config'),'CODEX_HOME':str(place/'codex home')}
+            if login=='linked':
+                # A snapshot of .zshrc through this link would fail with ENOTDIR.
+                directory=place/'home/zsh'
+                directory.symlink_to(config)
+                extra['ZDOTDIR']=str(directory)
+            elif login:(place/'home'/login).write_text('# mine\n')
             env={'HOME':str(place/'home'),'PATH':'/usr/bin:/bin','NAMEDROP_STATE_DIR':str(place/'state'),'REX_SERVER':'unix://'+str(server.socket),**extra}
             before=tree(place)
             p=subprocess.run([str(BINARY),'--install-preview'],env=env,input=b'',capture_output=True,timeout=30)
@@ -229,6 +234,9 @@ with tempfile.TemporaryDirectory(prefix='nd-u7-protocol-',dir='/tmp') as folder:
             startup={path for what,path in listed if what=='PATH lines'}
             home=place/'home'
             expected={'/bin/zsh':{home/'.zshrc'},'/bin/bash':{home/'.bashrc',home/(login or '.profile')},'/bin/sh':set()}[shell]
+            if login=='linked':
+                expected=set()
+                assert report['shell_command']['path_configured'] is False
             assert startup=={str(p) for p in expected},(shell,startup)
             assert {str(p) for p in report['shell_command']['shell_startup_files']}==startup
             assert ('Claude Code package',str(home/'.claude/skills/namedrop')) in listed
