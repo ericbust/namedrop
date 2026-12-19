@@ -16,6 +16,7 @@ struct Scripted {
     vars: HashMap<String, String>,
     id: u32,
     ancestors: Vec<u32>,
+    rex_responder: Option<u32>,
     peers: HashMap<PathBuf, Result<u32, i32>>,
     claimed: Option<Result<Claimed, String>>,
     hc_claimed: Option<Result<HcClaimed, HcIdentityFailure>>,
@@ -103,6 +104,12 @@ impl Inherited for Scripted {
             Some(Err(errno)) => Err(io::Error::from_raw_os_error(*errno)),
             None => panic!("{} was probed and has no answer", socket.display()),
         }
+    }
+
+    fn rex_peer(&self, socket: &Path) -> io::Result<u32> {
+        self.rex_responder
+            .map(Ok)
+            .unwrap_or_else(|| self.peer(socket))
     }
 
     fn claimed(&self, socket: &Path, block: &str) -> Result<Claimed, String> {
@@ -1692,4 +1699,18 @@ fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
             }
         }
     }
+}
+
+#[test]
+fn socket_activation_ranks_the_rex_responder_instead_of_the_listener() {
+    let ancestors = [110, SERVER, HERDR_SERVER, 42, 1];
+    let mut process = plain_block()
+        .ancestors(&ancestors)
+        .peer(REX, Ok(42))
+        .var("HERDR_SOCKET_PATH", HERDR)
+        .peer(HERDR, Ok(HERDR_SERVER));
+    process.rex_responder = Some(SERVER);
+    assert_eq!(resolved(&process), Ok(rex_place_under(&ancestors)));
+    process.rex_responder = Some(42);
+    assert_eq!(resolved(&process), Ok(Home::Herdr));
 }

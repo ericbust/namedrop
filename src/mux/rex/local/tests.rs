@@ -1,8 +1,5 @@
 use super::*;
-use crate::mux::{
-    Budget, MuxKind,
-    rex::control::{Connection, tests::Server},
-};
+use crate::mux::{Budget, MuxKind, rex::control::tests::Server};
 use serde_json::json;
 use std::{
     io::{self as stdio},
@@ -134,10 +131,9 @@ pub(in crate::mux::rex) fn forward(listen: &Path, target: PathBuf) -> JoinHandle
 }
 
 fn prove(dial: &Path, stream: UnixStream) -> Result<LocalServer, Fault> {
-    let peer = peer_pid(&stream).unwrap();
     let budget = || Ok(Budget::ADAPTER_DEFAULT);
     let cancelled = AtomicBool::new(false);
-    let mut control = Connection::open(
+    let (mut control, peer) = open(
         stream,
         super::super::control::Limits {
             budget: Box::new(budget),
@@ -314,4 +310,99 @@ fn a_peer_probe_of_a_full_listener_fails_at_once() {
         matches!(errno, Some(libc::ECONNREFUSED | libc::EAGAIN)),
         "{errno:?}"
     );
+}
+
+#[test]
+fn a_status_claiming_a_different_pid_is_refused_even_on_the_primary_socket() {
+    let (client, stream) = UnixStream::pair().unwrap();
+    let server = thread::spawn(move || {
+        serve(
+            stream,
+            status(std::process::id() + 1, unix_listener("/tmp/rex.sock")),
+        );
+    });
+    assert!(matches!(
+        prove(Path::new("/tmp/rex.sock"), client),
+        Err(Fault::NotLocal(_))
+    ));
+    server.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "child with an inherited listening socket on stdin"]
+fn activated_child() {
+    use std::os::fd::AsFd;
+    let Some(path) = std::env::var_os(SERVE) else {
+        return;
+    };
+    let listener = UnixListener::from(std::io::stdin().as_fd().try_clone_to_owned().unwrap());
+    let (stream, _) = listener.accept().unwrap();
+    let mut server = Server::upgrade(stream);
+    server.welcome();
+    if std::env::var_os("NAMEDROP_TEST_PROBE").is_none() {
+        let request = server.message();
+        assert_eq!(request["method"], "server.status");
+        let reply = status(std::process::id(), unix_listener(path.to_str().unwrap()));
+        server.send(json!({"type":"response","id":request["id"],"seq":0,"payload":reply}));
+    }
+    server.close_code();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inherited_listener_identifies_each_responder_across_restarts() {
+    use crate::mux::{
+        processes::ThisMachine,
+        rex::{RexMux, Socket, responder_within},
+    };
+    use std::{os::fd::AsFd, sync::Arc};
+    let scratch = Scratch::new("activated");
+    let path = scratch.0.join("primary.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let spawn = |probe: bool| {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "mux::rex::local::tests::activated_child",
+            "--exact",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .stdin(listener.as_fd().try_clone_to_owned().unwrap())
+        .env(SERVE, &path)
+        .env_remove("NAMEDROP_TEST_PROBE");
+        if probe {
+            cmd.env("NAMEDROP_TEST_PROBE", "1");
+        }
+        ChildServer(cmd.spawn().unwrap())
+    };
+    let mut child = spawn(true);
+    assert_eq!(
+        responder_within(&path, Duration::from_secs(5)).unwrap(),
+        child.id()
+    );
+    assert!(child.succeeded());
+    let mux = RexMux::new(
+        Socket::new(path.clone(), Budget::ADAPTER_DEFAULT, Arc::default()),
+        Endpoint::parse(&format!("rex:{}", path.display())),
+        &scratch.0,
+        Arc::new(ThisMachine),
+    );
+    for _ in 0..2 {
+        let mut child = spawn(false);
+        drop(mux.call().unwrap());
+        assert_eq!(mux.proven.lock().unwrap().as_ref().unwrap().pid, child.id());
+        assert!(child.succeeded());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_silent_listener_cannot_stall_the_rex_probe() {
+    let scratch = Scratch::new("silent");
+    let path = scratch.0.join("silent.sock");
+    let _listener = UnixListener::bind(&path).unwrap();
+    let start = Instant::now();
+    assert!(crate::mux::rex::responder_within(&path, Duration::from_millis(20)).is_err());
+    assert!(start.elapsed() < Duration::from_secs(1));
 }

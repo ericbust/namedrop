@@ -1,6 +1,6 @@
 use super::{
     control::{Connection, Control, Fault, Limits},
-    local::{peer_pid, prove_local, tests::forward},
+    local::{open, prove_local, tests::forward},
     ws::{Message, WebSocket},
 };
 use crate::mux::{Budget, MuxKind};
@@ -93,12 +93,11 @@ fn the_scratch_server_is_local_and_a_socket_forwarded_to_it_is_not() {
     let budget = || Ok(Budget::ADAPTER_DEFAULT);
     let prove = |dial: &std::path::Path| {
         let stream = UnixStream::connect(dial).unwrap();
-        let peer = peer_pid(&stream).unwrap();
         let limits = Limits {
             budget: Box::new(budget),
             cancelled: &cancelled,
         };
-        let mut control = Connection::open(stream, limits).unwrap();
+        let (mut control, peer) = open(stream, limits).unwrap();
         (peer, prove_local(dial, &mut control, peer))
     };
     let (peer, server) = prove(&socket());

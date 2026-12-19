@@ -29,7 +29,7 @@ use crate::{SpaceId, WorktreeId};
 use agent::{Locality, Observed, pane_agent, shell_of};
 use binding::Bindings;
 pub(crate) use binding::{Caller, bound, refusal};
-use control::{Connection, Control, Fault, Limits, Narrower, Wire};
+use control::{Control, Fault, Limits, Narrower, Wire};
 use serde_json::{Value, json};
 use std::{
     os::unix::net::UnixStream,
@@ -70,12 +70,37 @@ pub(crate) fn peer_within(socket: &Path, within: Duration) -> std::io::Result<u3
     local::peer_within(socket, within)
 }
 
+/// Linux socket activation separates the listener from the process
+/// serving the block. Ask only Rex for its handshake, within the probe
+/// deadline. Preserve connect errors for sandbox deferral.
+#[cfg(target_os = "linux")]
+pub(crate) fn responder_within(socket: &Path, within: Duration) -> std::io::Result<u32> {
+    let deadline = std::time::Instant::now() + within;
+    let stream = local::connect_within(socket, within)?;
+    let cancelled = AtomicBool::new(false);
+    let limits = Limits {
+        budget: Box::new(|| {
+            Ok(Budget {
+                timeout: deadline.saturating_duration_since(std::time::Instant::now()),
+                ..Budget::ADAPTER_DEFAULT
+            })
+        }),
+        cancelled: &cancelled,
+    };
+    local::open(stream, limits)
+        .map(|(_, pid)| pid)
+        .map_err(|fault| std::io::Error::other(format!("Rex handshake failed: {fault:?}")))
+}
+
 /// The endpoint the local Rex server at `socket` names itself by, its
 /// primary Unix listener, over one connection that proves it local.
-pub(crate) fn local_endpoint(socket: &Path) -> Result<Endpoint, String> {
+pub(crate) fn local_endpoint(socket: &Path, parent: u32) -> Result<Endpoint, String> {
     let wire = Socket::new(socket.to_owned(), Budget::ADAPTER_DEFAULT, Arc::default());
     let fault = |fault| mux_error(fault, Gone::Pane).to_string();
     let (mut control, peer) = wire.open(Narrower::none()).map_err(fault)?;
+    if peer != parent {
+        return Err("Rex responder changed during config start".into());
+    }
     local::prove_local(socket, &mut *control, peer)
         .map(|server| server.endpoint)
         .map_err(fault)
@@ -193,13 +218,8 @@ impl Wire for Socket {
                 self.path.display()
             ))
         })?;
-        let peer = local::peer_pid(&stream).map_err(|error| {
-            Fault::NotLocal(format!(
-                "{} cannot be proved a Rex server on this machine: {error}",
-                self.path.display()
-            ))
-        })?;
-        Ok((Box::new(Connection::open(stream, limits)?), peer))
+        let (connection, peer) = local::open(stream, limits)?;
+        Ok((Box::new(connection), peer))
     }
 
     /// The budget's timeout, held to `NAMEDROP_REX_TIMEOUT_MS` only when it

@@ -2,6 +2,12 @@
 
 Each release is a section here, newest first. The GitHub release for a version uses its section as the release notes. See [releasing](docs/releasing.md) for how versions are chosen.
 
+## [1.14.2] - 2026-12-16
+
+### Fixed
+
+- On Linux, Namedrop now identifies the Rex process answering a connection when systemd opens the listening socket. This fixes installation and host selection for socket-activated Rex servers. Thanks to @dagrlx for [reporting the issue](https://github.com/ericbust/namedrop/issues/281).
+
 ## [1.14.1] - 2026-12-16
 
 ### Fixed

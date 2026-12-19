@@ -230,23 +230,24 @@ pub fn error_line(error: &str) -> String {
 #[cfg(test)]
 mod tests;
 
-/// A config start is accepted only when its socket peer is its parent.
-/// Refusal performs no protocol request or state lookup. An accepted start
+/// A config start is accepted only when its parent answers Rex. Linux
+/// identifies the responder during the handshake. A mismatch makes no
+/// status request and performs no state lookup. An accepted start
 /// is keyed by the endpoint the server names itself by, which `prove` reads,
 /// as each action's `endpoint()` is, however `REX_SERVER` spells the socket.
 pub fn server_start_endpoint(
     inherited: &dyn crate::mux::home::Inherited,
     parent: u32,
-    prove: impl FnOnce(&Path) -> Option<Endpoint>,
+    prove: impl FnOnce(&Path, u32) -> Option<Endpoint>,
 ) -> Option<Endpoint> {
     let socket = crate::mux::home::rex_socket(inherited)?;
-    let peer = inherited.peer(&socket).ok()?;
-    (peer == parent && parent > 1)
-        .then(|| prove(&socket))
-        .flatten()
+    if parent <= 1 || inherited.rex_peer(&socket).ok()? != parent {
+        return None;
+    }
+    prove(&socket, parent)
 }
 
 /// The endpoint the local Rex server at `socket` names itself by.
-pub fn local_endpoint(socket: &Path) -> Option<Endpoint> {
-    crate::mux::rex::local_endpoint(socket).ok()
+pub fn local_endpoint(socket: &Path, parent: u32) -> Option<Endpoint> {
+    crate::mux::rex::local_endpoint(socket, parent).ok()
 }

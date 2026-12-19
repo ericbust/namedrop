@@ -136,7 +136,7 @@ pub(crate) struct Perform {
 pub(crate) const RELAY_ACTION: &str = "namedrop.relay";
 
 pub(crate) struct RexEvents<'a> {
-    connection: Connection<'a, UnixStream>,
+    connection: Connection<'a, local::Responder>,
     wake: &'a Wake,
     bindings: Bindings,
     host_id: Option<String>,
@@ -170,13 +170,7 @@ impl<'a> RexEvents<'a> {
         wake: &'a Wake,
         liveness: Liveness,
     ) -> Result<Self, String> {
-        let peer = local::peer_pid(&stream).map_err(|error| {
-            format!(
-                "{} cannot be proved a Rex server on this machine: {error}",
-                socket.display()
-            )
-        })?;
-        let mut connection = Connection::open(
+        let (mut connection, peer) = local::open(
             stream,
             Limits {
                 budget: Box::new(|| Ok(Budget::ADAPTER_DEFAULT)),
