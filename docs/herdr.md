@@ -63,7 +63,7 @@ Setup installs `namedrop` in `~/.local/bin` and adds that directory to your zsh 
 namedrop doctor
 ```
 
-Other shells need [manual PATH setup](operations.md#shell-command). Setup refuses to overwrite an unrelated `namedrop` command or a symlinked startup file.
+Other shells and linked startup paths need [manual PATH setup](operations.md#shell-command) if `~/.local/bin` is missing from PATH. Setup still installs the launcher when it skips linked startup files. It refuses to overwrite an unrelated `namedrop` command.
 
 Activation applies to the current workspace only. Open the setup tab in each workspace where you want agents to collaborate. To run setup inline or troubleshoot it, use the [setup helper](operations.md#setup-helper).
 

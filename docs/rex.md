@@ -156,7 +156,7 @@ Other problems:
 - **The palette lists no Namedrop actions.** Rex has not loaded the module. Check that `init.lua` has `pcall(require, "namedrop");` on its own line, run `rex config reload`, then run `namedrop doctor` and read `ND-REX-001`.
 - **A key does nothing.** Another binding holds it. Run the action from the palette or with `rex do`, and see [Open Namedrop's screens](#open-namedrops-screens).
 - **An action fails.** `Namedrop's launcher <path> is missing. Run sh scripts/install.sh again.` means the launcher is gone. Run `sh scripts/install.sh --host rex` to restore Rex support. `<title> did not finish within 25 s, so Rex stopped it.` usually means an update is running, so try again when it is done. [Palette actions and keys](rex-reference.md#palette-actions-and-keys) lists every action error.
-- **The `namedrop` command is not found.** Open a new Rex pane. The installer adds `~/.local/bin` to `PATH` in your zsh or bash startup files only. For another shell, add `~/.local/bin` to `PATH` yourself.
+- **The `namedrop` command is not found.** Open a new Rex pane. The installer adds `~/.local/bin` to `PATH` in your zsh or bash startup files only. For another shell or a [linked startup path](operations.md#shell-command), add `~/.local/bin` to `PATH` yourself.
 - **The installer stops.** Its message says why and what to do. [install.sh messages](rex-reference.md#installsh-messages) lists them.
 - **The palette does not work at all.** Use the shell commands in [Activate Namedrop and name your panes](#activate-namedrop-and-name-your-panes).
 

@@ -75,7 +75,7 @@ pub(crate) fn install_shell_command(
         "path_configured": !startup_files.is_empty(),
         "current_shell": "export PATH=\"$HOME/.local/bin:$PATH\"",
         "next_step": if startup_files.is_empty() {
-            "Add ~/.local/bin to your shell's PATH; automatic PATH setup supports zsh and bash startup files inside HOME."
+            "Add ~/.local/bin to your shell's PATH if needed. Automatic setup requires zsh or bash startup files inside HOME with no symbolic links in their paths."
         } else {
             "Open a new terminal, or run the current_shell command in this terminal."
         }
@@ -103,11 +103,32 @@ pub(crate) fn shell_startup_files(home: &Path) -> Vec<PathBuf> {
             startup_files.push(home.join(".bashrc"));
             let login = [".bash_profile", ".bash_login", ".profile"]
                 .into_iter()
-                .find(|name| home.join(name).exists())
+                // A dangling link still owns this name. Never fall through
+                // to a lower-priority login file or create a new one.
+                .find(|name| fs::symlink_metadata(home.join(name)).is_ok())
                 .unwrap_or(".profile");
             startup_files.push(home.join(login));
         }
         _ => {}
+    }
+    // Check from HOME outward so we never inspect a link's referent.
+    // Keep bash login and interactive setup together, including in the
+    // install preview and rollback snapshots.
+    for file in &startup_files {
+        let mut path = home.to_path_buf();
+        for component in file
+            .strip_prefix(home)
+            .expect("startup file under HOME")
+            .components()
+        {
+            if !matches!(component, std::path::Component::Normal(_)) {
+                break;
+            }
+            path.push(component);
+            if path.is_symlink() {
+                return Vec::new();
+            }
+        }
     }
     startup_files
 }
@@ -126,7 +147,7 @@ fn read_target(home: &Path, target: &Path) -> Result<Option<(String, u32)>, Stri
             Ok(metadata) if metadata.is_symlink() => {
                 return Err(conflict(
                     &path,
-                    "is a symbolic link; configure PATH manually or use a regular file",
+                    "is a symbolic link; use a path without symbolic links",
                 ));
             }
             Ok(metadata) if path == target && metadata.is_file() => {

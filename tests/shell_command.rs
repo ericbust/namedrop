@@ -181,21 +181,116 @@ fn activation_preserves_an_unrelated_command_and_shell_configuration() {
     );
 }
 
+fn manual_path(output: std::process::Output) {
+    let result: serde_json::Value = serde_json::from_str(&success(output)).unwrap();
+    let shell = &result["data"]["shell_command"];
+    assert_eq!(shell["path_configured"], false);
+    assert_eq!(shell["shell_startup_files"], serde_json::json!([]));
+    let step = shell["next_step"].as_str().unwrap();
+    assert!(
+        step.contains("~/.local/bin") && step.contains("PATH"),
+        "{step}"
+    );
+}
+
 #[test]
-fn activation_refuses_symlinked_startup_files_before_installing_the_command() {
+fn activation_refreshes_the_launcher_without_touching_a_linked_zshrc() {
     let f = Fixture::new("symlink");
     let original = f.0.join("user configuration");
+    let link = f.home().join(".zshrc");
+    let launcher = f.home().join(".local/bin/namedrop");
+    let binary = std::path::Path::new(binary::namedrop_path());
     fs::write(&original, "# preserved\n").unwrap();
-    std::os::unix::fs::symlink(&original, f.home().join(".zshrc")).unwrap();
-    let result = f.activate(std::path::Path::new(crate::binary::namedrop_path()));
-    assert!(!result.status.success());
-    assert!(
-        String::from_utf8(result.stdout)
-            .unwrap()
-            .contains("symbolic link")
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+    manual_path(f.activate(binary));
+    assert!(launcher.is_file());
+    assert_eq!(fs::read_link(&link).unwrap(), original);
+    assert_eq!(fs::read_to_string(&original).unwrap(), "# preserved\n");
+
+    let next = f.0.join("replacement binary");
+    executable::copy_executable(binary, &next);
+    manual_path(
+        f.command(&next)
+            .env(
+                "PATH",
+                format!("{}/.local/bin:/usr/bin:/bin", f.home().display()),
+            )
+            .arg("--plugin-state")
+            .arg(f.0.join("state"))
+            .args(["activate", "--input-json", r#"{"confirmed":true}"#])
+            .output()
+            .unwrap(),
     );
-    assert!(!f.home().join(".local/bin/namedrop").exists());
+    assert!(
+        fs::read_to_string(launcher)
+            .unwrap()
+            .contains("replacement binary")
+    );
+    assert_eq!(fs::read_link(link).unwrap(), original);
     assert_eq!(fs::read_to_string(original).unwrap(), "# preserved\n");
+}
+
+#[test]
+fn activation_skips_linked_startup_directories_and_entire_bash_pairs() {
+    for (shell, name, peer) in [
+        ("zsh", ".config-zsh", ".zshrc"),
+        ("zsh", ".zshrc", ".profile"),
+        ("bash", ".bashrc", ".profile"),
+        ("bash", ".bash_profile", ".bashrc"),
+    ] {
+        let f = Fixture::new(name);
+        let link = f.home().join(name);
+        let target = f.0.join("outside");
+        let peer = f.home().join(peer);
+        fs::write(&peer, "# unchanged\n").unwrap();
+        let mut command = f.command(binary::namedrop_path());
+        if name == ".config-zsh" {
+            fs::create_dir(&target).unwrap();
+            command.env("ZDOTDIR", link.join("nested"));
+        }
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        manual_path(
+            command
+                .env("SHELL", shell)
+                .arg("--plugin-state")
+                .arg(f.0.join("state"))
+                .args(["activate", "--input-json", r#"{"confirmed":true}"#])
+                .output()
+                .unwrap(),
+        );
+        assert!(f.home().join(".local/bin/namedrop").is_file());
+        assert_eq!(fs::read_link(link).unwrap(), target);
+        assert_eq!(fs::read_to_string(peer).unwrap(), "# unchanged\n");
+        if name == ".config-zsh" {
+            assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+        } else {
+            assert!(!target.exists());
+        }
+        if name == ".bash_profile" {
+            assert!(!f.home().join(".profile").exists());
+        }
+    }
+}
+
+#[test]
+fn activation_still_rejects_links_in_the_launcher_path() {
+    for name in [".local", ".local/bin/namedrop"] {
+        let f = Fixture::new("unsafe-launcher");
+        let link = f.home().join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let target = f.0.join("outside");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let result = f.activate(std::path::Path::new(binary::namedrop_path()));
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8(result.stdout)
+                .unwrap()
+                .contains("symbolic link")
+        );
+        assert_eq!(fs::read_link(link).unwrap(), target);
+        assert!(!target.exists());
+        assert!(!f.home().join(".zshrc").exists());
+    }
 }
 
 #[test]

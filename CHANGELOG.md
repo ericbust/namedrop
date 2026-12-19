@@ -8,6 +8,12 @@ Each release is a section here, newest first. The GitHub release for a version u
 
 - On Linux, Namedrop now identifies the Rex process answering a connection when systemd opens the listening socket. This fixes installation and host selection for socket-activated Rex servers. Thanks to @dagrlx for [reporting the issue](https://github.com/ericbust/namedrop/issues/281).
 
+## [1.14.1] - 2026-12-16
+
+### Fixed
+
+- Activation now installs or refreshes the Namedrop launcher even when a zsh or Bash startup path contains a symbolic link. Namedrop leaves the startup files untouched and explains how to add `~/.local/bin` to PATH if needed. Thanks to @kevinbringard for [reporting the issue](https://github.com/ericbust/namedrop/issues/237).
+
 ## [1.14.0] - 2026-12-09
 
 Namedrop now runs in the Herdr app on herdr-core. Herdr app support is beta and under active development. In Herdr, and in Rex (beta), Namedrop works as in 1.13.0, apart from the changes listed below.
