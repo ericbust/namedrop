@@ -334,7 +334,7 @@ impl Inherited for ThisProcess {
     }
 
     fn ancestors(&self) -> Vec<u32> {
-        super::processes::ancestors(&ThisMachine, std::process::id())
+        super::processes::own_ancestors()
     }
 
     fn peer(&self, socket: &Path) -> io::Result<u32> {

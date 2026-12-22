@@ -292,7 +292,7 @@ pub(crate) fn served_codex_panes<M: crate::mux::MuxRead, C, I>(
 }
 
 pub(crate) fn runs_inside_server() -> bool {
-    crate::terminal::ancestor_pids(std::process::id()).any(is_server_process)
+    crate::terminal::own_ancestor_pids().any(is_server_process)
 }
 
 const IN_PROCESS_FLAGS: [&str; 2] = ["--no-daemon", "--dangerously-bypass-hook-trust"];
@@ -726,7 +726,7 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(!is_server_process(std::process::id()));
-            let hosted = crate::terminal::ancestor_pids(std::process::id())
+            let hosted = crate::terminal::own_ancestor_pids()
                 .filter_map(crate::terminal::process_executable)
                 .any(|exe| {
                     exe.ancestors()
@@ -736,7 +736,7 @@ mod tests {
             assert_eq!(runs_inside_server(), hosted);
         }
         assert!(
-            crate::terminal::ancestor_pids(std::process::id())
+            crate::terminal::own_ancestor_pids()
                 .any(|pid| pid == crate::platform::process::parent_id())
         );
     }

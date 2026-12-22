@@ -1813,7 +1813,7 @@
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
         [57, "terminal runner requires its current Herdr app pane"],
-        [725, "name must run from the Herdr app pane being named"]
+        [723, "name must run from the Herdr app pane being named"]
       ]
     },
     {

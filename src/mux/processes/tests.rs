@@ -302,3 +302,112 @@ fn windows_shells_are_named_by_executable_case_insensitively() {
         assert_eq!(is_shell(Path::new(path)), shell, "{path}");
     }
 }
+
+/// `across_console` where `links` are each child and its parent, and a child
+/// with no link lost its parent.
+fn across(links: &[(u32, u32)], pid: u32, console: &[u32]) -> Vec<u32> {
+    across_console(pid, console, &|pid| {
+        links
+            .iter()
+            .find(|(child, _)| *child == pid)
+            .map(|(_, parent)| *parent)
+    })
+}
+
+#[test]
+fn a_chain_that_ends_on_the_console_goes_on_from_what_the_console_shares() {
+    const REX: u32 = 4;
+    const AGENT: u32 = 12;
+    const BASH: u32 = 100;
+    let whole = [(AGENT, 8), (8, REX), (BASH, AGENT)];
+    let with = |more: &[(u32, u32)]| [&whole[..], more].concat();
+
+    assert_eq!(
+        across(&with(&[(120, BASH)]), 120, &[120, BASH]),
+        [BASH, AGENT, 8, REX],
+        "an unbroken chain is left alone"
+    );
+    // `sh` (112) lost its parent, and so did another pipeline member (116).
+    assert_eq!(
+        across(&with(&[(120, 112)]), 120, &[120, 112, 116, BASH]),
+        [112, GAP, BASH, AGENT, 8, REX]
+    );
+    assert_eq!(
+        across(&with(&[]), 120, &[120, BASH]),
+        [GAP, BASH, AGENT, 8, REX],
+        "the parent of the process itself can be the one that exited"
+    );
+    assert_eq!(
+        across(
+            &with(&[(104, BASH), (108, BASH)]),
+            120,
+            &[120, 104, 108, BASH]
+        ),
+        [GAP, BASH, AGENT, 8, REX],
+        "104 and 108 are not known to be ancestors"
+    );
+    assert_eq!(
+        across(&with(&[]), 120, &[120]),
+        [0_u32; 0],
+        "no chain leads off the console"
+    );
+    assert_eq!(
+        across(&with(&[(120, 112)]), 120, &[]),
+        [112],
+        "a process without a console has nothing to go on"
+    );
+    assert_eq!(
+        across(
+            &[(120, 112), (BASH, REX), (104, 200)],
+            120,
+            &[120, 112, BASH, 104]
+        ),
+        [112],
+        "chains that share no ancestor say nothing"
+    );
+}
+
+/// Git Bash's `sh` starts another `sh`, whose parent then exits. The test
+/// binary runs again under it and must still find this process.
+#[cfg(windows)]
+#[test]
+fn own_ancestors_cross_the_process_git_bash_drops() {
+    use std::os::windows::process::CommandExt as _;
+    const CHILD: &str = "NAMEDROP_TEST_OWN_ANCESTORS";
+    if let Some(out) = std::env::var_os(CHILD) {
+        let found = serde_json::json!({
+            "read": ancestors(&ThisMachine, std::process::id()),
+            "own": own_ancestors(),
+        });
+        std::fs::write(out, found.to_string()).unwrap();
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("namedrop-ancestors-{}.json", std::process::id()));
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            "sh -c '\"$0\" \"$@\"; exit $?' \"$0\" \"$@\"; exit $?",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mux::processes::tests::own_ancestors_cross_the_process_git_bash_drops",
+        ])
+        .env(CHILD, &out)
+        .stdout(std::process::Stdio::null())
+        // A console of its own, as an agent's shell tool has.
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let found: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    let pids = |key: &str| -> Vec<u32> { serde_json::from_value(found[key].clone()).unwrap() };
+    let me = std::process::id();
+    assert!(!pids("read").contains(&me), "the chain is whole: {found}");
+    let own = pids("own");
+    let gap = own.iter().position(|pid| *pid == GAP);
+    let at = own.iter().position(|pid| *pid == me);
+    assert!(gap.is_some() && gap < at, "{found}");
+}

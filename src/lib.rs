@@ -337,7 +337,7 @@ pub use hook::codex_app_server_hook_output as test_codex_app_server_hook_output;
 #[doc(hidden)]
 pub fn test_expected_server_notice() -> Option<serde_json::Value> {
     #[cfg(windows)]
-    if terminal::ancestor_pids(std::process::id())
+    if terminal::own_ancestor_pids()
         .filter_map(terminal::process_executable)
         .any(|exe| {
             exe.ancestors()

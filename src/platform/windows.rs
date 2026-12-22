@@ -1866,9 +1866,39 @@ pub fn parent_pid(pid: u32) -> Option<u32> {
 
 /// Stop the ancestry walk at a missing parent or a PID reused since the child started.
 pub(crate) fn verified_parent(pid: u32) -> Option<u32> {
-    let child_started = started(pid)?;
-    let parent = parent_pid(pid)?;
-    (started(parent)? <= child_started).then_some(parent)
+    verified_parents()(pid)
+}
+
+/// `verified_parent` for many processes, from one listing of them.
+pub(crate) fn verified_parents() -> impl Fn(u32) -> Option<u32> {
+    let parents: std::collections::HashMap<u32, u32> = processes().into_iter().collect();
+    move |pid| {
+        let child_started = started(pid)?;
+        // A parent that exited can still be opened while anything holds a
+        // handle to it, so it counts only while it is listed.
+        let parent = parents
+            .get(&pid)
+            .copied()
+            .filter(|parent| *parent != 0 && parents.contains_key(parent))?;
+        (started(parent)? <= child_started).then_some(parent)
+    }
+}
+
+/// The processes on this process's console, itself included, or none when it
+/// has no console.
+pub(crate) fn console_processes() -> Vec<u32> {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut pids = vec![0_u32; 64];
+    loop {
+        // SAFETY: the call writes at most the buffer's length. When the list
+        // is longer, it writes nothing and returns the length it needs.
+        let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32) } as usize;
+        if count <= pids.len() {
+            pids.truncate(count);
+            return pids;
+        }
+        pids.resize(count * 2, 0);
+    }
 }
 
 /// The path of the executable a process runs, or `None` when unreadable.

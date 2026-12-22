@@ -663,6 +663,13 @@ fn the_hooks_agent_is_the_nearest_ancestor_whose_executable_is_not_a_shell() {
         }),
         "unless it is the foreground"
     );
+    // A nested agent's hook reaches its launcher's console, and so the outer
+    // agent, only across the gap. The hook must not bind as the outer agent.
+    assert_eq!(
+        hook_agent(&local, &[1, crate::mux::processes::GAP, 5], 5),
+        None,
+        "the agent may be among the processes missing from the gap"
+    );
 }
 
 /// A real `#!/bin/sh` wrapper, named as an installed one is, runs this test

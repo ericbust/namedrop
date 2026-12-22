@@ -215,7 +215,7 @@ pub fn verify_inherited_pane(
         )
     })?;
     let caller = std::process::id();
-    if ancestor_pids(caller).any(|pid| pid == shell_pid) {
+    if own_ancestor_pids().any(|pid| pid == shell_pid) {
         return Ok(());
     }
     if agent_session_ids.iter().any(|session| {
@@ -241,9 +241,12 @@ pub fn verify_inherited_pane(
     ))
 }
 
-/// The ancestors of `pid`, nearest first, at most 1024 of them.
-pub(crate) fn ancestor_pids(pid: u32) -> impl Iterator<Item = u32> {
-    std::iter::successors(parent_pid(pid), |pid| parent_pid(*pid)).take(1024)
+/// This process's ancestors, nearest first, at most 1024 of them.
+pub(crate) fn own_ancestor_pids() -> impl Iterator<Item = u32> {
+    #[cfg(windows)]
+    return crate::mux::processes::own_ancestors().into_iter();
+    #[cfg(not(windows))]
+    std::iter::successors(parent_pid(std::process::id()), |pid| parent_pid(*pid)).take(1024)
 }
 
 /// The pids the host reports in a pane's foreground process group, or `None`
@@ -661,11 +664,6 @@ pub(crate) fn process_executable(pid: u32) -> Option<std::path::PathBuf> {
 #[cfg(windows)]
 pub(crate) fn process_executable(pid: u32) -> Option<std::path::PathBuf> {
     crate::platform::process_executable(pid)
-}
-
-#[cfg(windows)]
-fn parent_pid(pid: u32) -> Option<u32> {
-    crate::platform::parent_pid(pid)
 }
 
 #[cfg(target_os = "linux")]

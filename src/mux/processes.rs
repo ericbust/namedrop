@@ -32,16 +32,23 @@ pub(crate) trait LocalProcesses: Send + Sync {
     fn list_group(&self, group: u32) -> Option<Vec<u32>>;
     /// The parent, read with the short call that also reads root's
     /// processes, such as the `login` under a Rex block's shell.
+    /// On Windows only tests use it: `own_ancestors` reads every parent from
+    /// one listing.
+    #[cfg_attr(windows, allow(dead_code))]
     fn parent(&self, pid: u32) -> Option<u32>;
     /// The executable, with symlinks resolved.
     fn executable(&self, pid: u32) -> Option<std::path::PathBuf>;
 }
 
 /// The ancestors of `pid`, its parent first, as far as they can be read.
+#[cfg(any(not(windows), test))]
 pub(crate) fn ancestors(local: &dyn LocalProcesses, pid: u32) -> Vec<u32> {
+    walk(pid, &|pid| local.parent(pid))
+}
+
+fn walk(mut pid: u32, parent: &dyn Fn(u32) -> Option<u32>) -> Vec<u32> {
     let mut ancestors = Vec::new();
-    let mut pid = pid;
-    while let Some(parent) = local.parent(pid) {
+    while let Some(parent) = parent(pid) {
         if ancestors.len() == 64 || ancestors.contains(&parent) {
             break;
         }
@@ -49,6 +56,67 @@ pub(crate) fn ancestors(local: &dyn LocalProcesses, pid: u32) -> Vec<u32> {
         pid = parent;
     }
     ancestors
+}
+
+/// This process's ancestors, its parent first. On Windows they can hold a
+/// `GAP`.
+pub(crate) fn own_ancestors() -> Vec<u32> {
+    #[cfg(windows)]
+    return across_console(
+        std::process::id(),
+        &crate::platform::console_processes(),
+        &crate::platform::verified_parents(),
+    );
+    #[cfg(not(windows))]
+    ancestors(&ThisMachine, std::process::id())
+}
+
+/// Stands in a chain of ancestors for the processes that exited out of it. No
+/// process has this pid, because Windows pids are multiples of four. So it
+/// reads as gone and has no executable, and the rules that bind an agent
+/// session refuse to look past it for the agent.
+#[cfg(any(windows, test))]
+pub(crate) const GAP: u32 = u32::MAX;
+
+/// The ancestors of `pid`, one of the processes on `console`, across the gap
+/// that Git Bash leaves.
+///
+/// When Git Bash starts one of its own programs, such as `sh` or `timeout`,
+/// the process that was the parent exits, and Windows forgets who started it.
+/// The program keeps its console, though, and every process on a console
+/// descends from the one that opened it. So when the chain ends on the
+/// console, it goes on after a `GAP` with the ancestors that all the chains
+/// leading off the console share. What only some of them have, such as an
+/// agent beside `pid`, says nothing about `pid` and is left out.
+#[cfg(any(windows, test))]
+fn across_console(pid: u32, console: &[u32], parent: &dyn Fn(u32) -> Option<u32>) -> Vec<u32> {
+    let mut own = walk(pid, parent);
+    if !console.contains(own.last().unwrap_or(&pid)) {
+        return own;
+    }
+    let shared = console
+        .iter()
+        .map(|member| {
+            let mut chain = walk(*member, parent);
+            chain.insert(0, *member);
+            chain
+        })
+        .filter(|chain| chain.last().is_some_and(|top| !console.contains(top)))
+        .reduce(|shared, chain| {
+            let common = shared
+                .iter()
+                .rev()
+                .zip(chain.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            shared[shared.len() - common..].to_vec()
+        })
+        .unwrap_or_default();
+    if !shared.is_empty() {
+        own.push(GAP);
+        own.extend(shared);
+    }
+    own
 }
 
 /// The live members of a process group: each listed pid passes through
@@ -299,6 +367,7 @@ mod platform {
         }
     }
 
+    #[allow(dead_code)] // as `LocalProcesses::parent`
     pub(super) fn parent(pid: u32) -> Option<u32> {
         crate::platform::verified_parent(pid)
     }
