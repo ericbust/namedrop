@@ -114,7 +114,7 @@ The rest of this page describes Namedrop in Herdr and Rex. [Herdr app (beta)](#h
 
 ## Install on Windows (beta)
 
-Namedrop 1.15.0 is the first release that includes Windows. You need x86_64 Windows, Claude Code or Codex, and one of these terminals: Rex, Herdr, or the Herdr app. Setup installs for your user only and needs no administrator rights, Rust, or Python.
+Namedrop 1.15.0 is the first release that includes Windows. You need x86_64 Windows, Claude Code or Codex, and one of these terminals: Rex, Herdr, or the Herdr app. For Claude Code, also install [Git for Windows](https://git-scm.com/downloads/win), so agents can run Namedrop's commands without asking you each time. Setup installs for your user only and needs no administrator rights, Rust, or Python.
 
 1. Download `Namedrop-Setup.exe` from the [latest release](https://github.com/ericbust/namedrop/releases/latest).
 2. The file isn't code-signed yet, so Windows may warn you about it. To check that the download is intact, compare its hash with `Namedrop-Setup.exe.sha256` from the same release:

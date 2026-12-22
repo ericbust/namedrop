@@ -1600,7 +1600,7 @@ fn generated_skill_command_forms_are_covered_by_managed_settings() {
             .iter()
             .filter(|rule| !rule.starts_with("Bash("))
             .collect::<Vec<_>>(),
-        [&format!("Read(/{}/channel-images/**)", state.display())],
+        [&image_rule(&state)],
         "the one other rule lets Claude Code open an image sent from Channels"
     );
     for rule in permissions.iter().filter(|rule| rule.starts_with("Bash(")) {
@@ -1663,7 +1663,7 @@ fn generated_skill_command_forms_are_covered_by_managed_settings() {
         ));
     }
     // Codex reads a file anywhere; only Claude Code needs the image directory allowed.
-    expected_permissions.push(format!("Read(/{}/channel-images/**)", state.display()));
+    expected_permissions.push(image_rule(&state));
     assert_eq!(permissions, expected_permissions);
     // Check every automatically permitted command named in the generated text.
     // User-requested management writes and doctor still require host approval.
@@ -3357,7 +3357,8 @@ fn assert_installed_package(home_directory: &Path, runtime: AgentRuntime) {
         "/scripts/stop"
     };
     assert!(stop["command"].as_str().unwrap().contains(expected_stop));
-    assert_eq!(stop["timeout"], 1);
+    // PowerShell alone takes about half a second to start.
+    assert_eq!(stop["timeout"], if cfg!(windows) { 5 } else { 1 });
     assert!(stop.get("async").is_none());
     let subagent = crate::binary::hook_script(&directory, "subagent");
     #[cfg(unix)]
@@ -5007,4 +5008,17 @@ fn managed_claude_rules_reject_environment_injection() {
             "managed rule permits LD_PRELOAD injection: {rule}"
         );
     }
+}
+
+/// The rule that lets Claude Code read `state`'s channel images. Claude Code
+/// writes a Windows path as `/c/...` in a rule.
+fn image_rule(state: &Path) -> String {
+    let state = state.display().to_string();
+    let state = match state.split_once(":\\") {
+        Some((drive, rest)) if cfg!(windows) => {
+            format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))
+        }
+        _ => state,
+    };
+    format!("Read(/{state}/channel-images/**)")
 }

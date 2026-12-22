@@ -177,10 +177,14 @@ pub(super) fn hooks_manifest(package_directory: &Path) -> Result<String, String>
     };
     let mut hooks = serde_json::Map::new();
     for (event, script, silent) in HOOK_EVENTS {
+        // Unix gives the Stop hook 1 second. Starting PowerShell alone takes
+        // about half of that here, and a hook that runs over is canceled, which
+        // can lose the turn's final answer. The front end still ends itself
+        // after 250 ms.
         let mut command = json!({
             "type": "command",
             "command": launch(script_file(script)),
-            "timeout": if matches!(script, HookScript::Stop) { 1 } else if silent { 5 } else { 10 }
+            "timeout": if silent || matches!(script, HookScript::Stop) { 5 } else { 10 }
         });
         if silent {
             command["async"] = json!(true);

@@ -182,10 +182,7 @@ print(json.dumps({'result':result}))
                 self.root.display()
             ))
         })
-        .chain([json!(format!(
-            "Read(/{}/channel-images/**)",
-            self.root.display()
-        ))])
+        .chain([json!(image_rule(&self.root))])
         .collect()
     }
     fn bootstrap_rule_for(&self, executable: &Path) -> Value {
@@ -289,10 +286,7 @@ fn activation_preserves_settings_and_adds_managed_command_permissions() {
             ))
         })
         // Codex reads a file anywhere; only Claude Code needs the image directory allowed.
-        .chain([json!(format!(
-            "Read(/{}/channel-images/**)",
-            f.root.display()
-        ))])
+        .chain([json!(image_rule(&f.root))])
         .collect();
     assert_eq!(&allow[3..], expected);
     assert!(!allow.iter().any(|entry| {
@@ -1399,4 +1393,17 @@ fn registration_flags_override_every_inherited_transport_value() {
         json!({"HERDR_PLUGIN_STATE_DIR":f.root,"HERDR_SOCKET_PATH":"socket-a","HERDR_WORKSPACE_ID":"workspace-1","HERDR_PANE_ID":"pane-1"})
     );
     assert!(!f.root.join("wrong-state").exists());
+}
+
+/// The rule that lets Claude Code read `state`'s channel images. Claude Code
+/// writes a Windows path as `/c/...` in a rule.
+fn image_rule(state: &Path) -> String {
+    let state = state.display().to_string();
+    let state = match state.split_once(":\\") {
+        Some((drive, rest)) if cfg!(windows) => {
+            format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))
+        }
+        _ => state,
+    };
+    format!("Read(/{state}/channel-images/**)")
 }

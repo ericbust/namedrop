@@ -80,6 +80,12 @@ After reviewing the preview, run `& $exe --json install --input-json '{"confirme
 
 Before removing the binaries, use the same environment and run `& $exe --json install --remove --input-json '{"confirmed":true}'` to remove the registration. Namedrop preserves state and configuration lines you added yourself.
 
+## Claude Code
+
+Registration also installs Namedrop's hooks for Claude Code and allows Namedrop's agent commands in its settings. The hooks load in the next Claude Code session, with nothing to approve.
+
+Install [Git for Windows](https://git-scm.com/downloads/win) if you don't have it. The allowed commands cover Claude Code's Bash tool, which needs Git Bash. In its PowerShell tool, Claude Code matches a command with a quoted program path only exactly, so it asks each time an agent runs a Namedrop command there.
+
 ## Codex plugin
 
 Registering with Rex or Herdr Desktop, and **Activate Namedrop** in every host, also add Namedrop's plugin to Codex when `codex` is on PATH. Namedrop runs `codex plugin marketplace add` for its local package and then `codex plugin add namedrop@namedrop`. It skips both when the plugin is current, and it never replaces a marketplace that has the same name and another source. It doesn't approve hooks for you, so review them in `/hooks` in a new Codex session.

@@ -889,15 +889,25 @@ fn claude_allow_rules(executable: &Path, state: &Path) -> Result<Vec<String>, St
     if !state
         .to_string_lossy()
         .contains(['?', '[', ']', '{', '}', '(', ')'])
+        && let Some(images) =
+            claude_rule_path(&state.join(crate::dashboard::CHANNEL_IMAGES_DIRECTORY))
     {
-        rules.push(format!(
-            "Read(/{}/**)",
-            state
-                .join(crate::dashboard::CHANNEL_IMAGES_DIRECTORY)
-                .display()
-        ));
+        rules.push(format!("Read(/{images}/**)"));
     }
     Ok(rules)
+}
+
+/// `path` as Claude Code compares it in a permission rule. It writes a Windows
+/// path as `/c/Users/...`, and a path without a drive letter gets no rule.
+fn claude_rule_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    if cfg!(not(windows)) {
+        return Some(text.into_owned());
+    }
+    let text = text.replace('\\', "/");
+    let (drive, rest) = text.split_once(":/")?;
+    (drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic())
+        .then(|| format!("/{}/{rest}", drive.to_ascii_lowercase()))
 }
 
 fn prepare_codex_policy(
@@ -2671,6 +2681,22 @@ mod permission_tests {
         assert!(!codex_home.join("rules/namedrop.rules").exists());
         assert!(!home.join(".config/namedrop/state-directory").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn the_image_rule_names_the_drive_as_claude_code_does() {
+        for (state, rule) in [
+            (
+                r"C:\Users\alice\nd state",
+                "Read(//c/Users/alice/nd state/channel-images/**)",
+            ),
+            (r"D:\nd", "Read(//d/nd/channel-images/**)"),
+        ] {
+            let rules = claude_allow_rules(Path::new(r"C:\nd.exe"), Path::new(state)).unwrap();
+            assert_eq!(rules.last().unwrap(), rule);
+        }
+        let share = claude_allow_rules(Path::new(r"C:\nd.exe"), Path::new(r"\\host\nd")).unwrap();
+        assert!(share.iter().all(|rule| rule.starts_with("Bash(")));
     }
     #[test]
     #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
