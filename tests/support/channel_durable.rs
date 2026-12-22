@@ -205,8 +205,8 @@ fn four_workers_claim_four_processes_while_extra_posts_remain_durable() {
     assert_eq!(model_pids.len(), 4);
     for pid in &model_pids {
         assert_eq!(
-            unsafe { libc::kill(*pid, 0) },
-            0,
+            namedrop::platform::liveness(*pid as u32),
+            namedrop::platform::Liveness::Alive,
             "blocked model process {pid} must still be running"
         );
     }
@@ -483,7 +483,7 @@ fn retiring_or_disabling_a_candidate_during_routing_prevents_delivery() {
 
 #[test]
 fn handoff_waits_for_admitted_mutation_then_cancels_router_before_successor() {
-    use std::{io::Read, os::fd::AsRawFd};
+    use std::io::Read;
     struct Gate(std::path::PathBuf);
     impl Drop for Gate {
         fn drop(&mut self) {
@@ -499,15 +499,8 @@ fn handoff_waits_for_admitted_mutation_then_cancels_router_before_successor() {
     next_frame(&mut stream, &mut buffered);
     fs::create_dir_all(f.state.join("runtime")).unwrap();
     let packages = fs::File::create(f.state.join("runtime/packages.lock")).unwrap();
-    fs::set_permissions(
-        f.state.join("runtime/packages.lock"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(packages.as_raw_fd(), libc::LOCK_EX) },
-        0
-    );
+    namedrop::platform::fs::set_mode(&f.state.join("runtime/packages.lock"), 0o600).unwrap();
+    packages.lock().unwrap();
     thread::scope(|scope| {
         let gate = Gate(f.root.join("discovery-gate"));
         fs::write(&gate.0, "").unwrap();

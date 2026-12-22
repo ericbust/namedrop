@@ -12,15 +12,23 @@ pub fn remove_fixture(root: &Path) -> io::Result<()> {
     loop {
         stop_background_writers(root, deadline);
         match fs::remove_dir_all(root) {
-            Err(error)
-                if error.kind() == io::ErrorKind::DirectoryNotEmpty
-                    && Instant::now() < deadline =>
-            {
+            Err(error) if still_in_use(&error) && Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(20));
             }
             removed => return removed,
         }
     }
+}
+
+/// Whether removing failed only because something still writes inside the
+/// fixture. Windows removes no file that a detached worker holds open; it
+/// refuses with a sharing violation or a denial instead.
+fn still_in_use(error: &io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    error.kind() == io::ErrorKind::DirectoryNotEmpty
+        || (cfg!(windows)
+            && (error.kind() == io::ErrorKind::PermissionDenied
+                || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)))
 }
 
 /// The binary's detached modes that write into a state directory after the
@@ -43,6 +51,8 @@ fn stop_background_writers(root: &Path, deadline: Instant) {
         if writers.is_empty() || Instant::now() >= deadline {
             return;
         }
+        // Only Linux lists background writers, so only Unix stops them.
+        #[cfg(unix)]
         for writer in &writers {
             unsafe {
                 // Only a group this writer leads is the writer's own: its
@@ -61,6 +71,7 @@ fn stop_background_writers(root: &Path, deadline: Instant) {
 
 struct Writer {
     pid: i32,
+    #[cfg_attr(not(unix), allow(dead_code))]
     leads_group: bool,
 }
 
@@ -73,6 +84,7 @@ impl Writer {
 }
 
 /// `(state, process group)` from `/proc/<pid>/stat`, or `None` once it is gone.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn process_state(pid: i32) -> Option<(char, i32)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace();

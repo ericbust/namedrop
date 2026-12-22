@@ -2,13 +2,13 @@ use super::{
     ReplacementError, claude_allow_rules, conflict, replace_if_changed, replace_with_status,
 };
 use crate::installed_runtime::PackageLease;
+use crate::platform::fs::{OpenOptionsExt, PermissionsExt};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::ErrorKind,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 mod object;
@@ -86,14 +86,13 @@ fn followed(path: PathBuf, home: Option<&Path>) -> Result<PathBuf, String> {
     if !linked {
         // Resolving only the directories above cannot reach a link that
         // `verify_path` refuses; a directory not yet created keeps the name.
-        return Ok(path
-            .canonicalize()
-            .or_else(|_| directory.canonicalize().map(|real| real.join(name)))
+        return Ok(crate::platform::fs::canonicalize(&path)
+            .or_else(|_| crate::platform::fs::canonicalize(directory).map(|real| real.join(name)))
             .unwrap_or(path));
     }
     let home = home
         .ok_or_else(|| "no user home directory is available".to_owned())
-        .and_then(|home| home.canonicalize().map_err(|error| error.to_string()))
+        .and_then(|home| crate::platform::fs::canonicalize(home).map_err(|error| error.to_string()))
         .map_err(|error| {
             conflict(
                 &path,
@@ -104,9 +103,9 @@ fn followed(path: PathBuf, home: Option<&Path>) -> Result<PathBuf, String> {
         })?;
     let resolved = match fs::symlink_metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            directory.canonicalize().map(|real| real.join(name))
+            crate::platform::fs::canonicalize(directory).map(|real| real.join(name))
         }
-        _ => path.canonicalize(),
+        _ => crate::platform::fs::canonicalize(&path),
     }
     .map_err(|error| {
         conflict(
@@ -642,7 +641,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         // Settings paths are resolved, so the fault names the resolved file,
         // as on macOS, where the temporary directory is reached through /var.
-        let root = root.canonicalize().unwrap();
+        let root = crate::platform::fs::canonicalize(&root).unwrap();
         let directory = root.join("claude");
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("settings.json");
@@ -685,8 +684,7 @@ mod tests {
     }
     #[test]
     fn rollback_of_an_absent_unchanged_file_succeeds() {
-        let path = std::env::temp_dir()
-            .canonicalize()
+        let path = crate::platform::fs::canonicalize(std::env::temp_dir())
             .unwrap()
             .join(format!("nd21-never-created-{}.json", std::process::id()));
         let settings = Settings::read(&path).unwrap();
@@ -697,6 +695,10 @@ mod tests {
             .unwrap();
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn atomic_settings_replacement_preserves_mode_under_a_restrictive_umask() {
         const CHILD: &str = "NAMEDROP_MODE_TEST_CHILD";
         let root = std::env::temp_dir().join(format!("nd21-mode-{}", std::process::id()));
@@ -704,7 +706,7 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             let path = root.join("settings.json");
             fs::write(&path, "{}\n").unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
+            crate::platform::fs::set_mode(&path, 0o664).unwrap();
             let mut settings = Settings::read(&path).unwrap();
             settings.add("Read").unwrap();
             settings

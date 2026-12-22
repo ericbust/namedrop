@@ -317,6 +317,17 @@ fn bridged_with(state: &State, script: &dyn Server, stop: &Wake, away: &Away, ho
     );
 }
 
+#[test]
+fn replacing_the_lock_file_ends_ownership() {
+    let state = State::new();
+    let lock = take(&state);
+    assert!(lock.held());
+    fs::rename(&lock.path, lock.path.with_extension("old")).unwrap();
+    let replacement = take(&state);
+    assert!(!lock.held());
+    assert!(replacement.held());
+}
+
 /// The bridge's lock on `state`, once no one holds it. A bridge that just
 /// returned closed its lock, but a child another test is starting holds a
 /// copy of the lock's descriptor from its `fork` until its `exec`.
@@ -342,6 +353,7 @@ fn bridged(state: &State, script: &Script, stop: &Wake) -> Vec<String> {
 }
 
 #[test]
+#[cfg(unix)] // binds a Unix socket; Windows Rex is named pipes
 fn a_second_bridge_for_a_server_exits_at_once_and_never_dials() {
     let state = State::new();
     let socket = state.0.join("r.sock");
@@ -487,12 +499,11 @@ fn every_worker_the_bridge_starts_is_reaped_once_it_exits() {
     assert_eq!(spawned.len(), 40);
     let deadline = Instant::now() + Duration::from_secs(5);
     let left = loop {
-        // SAFETY: signal 0 only asks whether each process still exists, and
-        // an exited child that nobody reaped still does.
+        // An exited child that nobody reaped still exists on Unix.
         let left: Vec<u32> = pids
             .iter()
             .copied()
-            .filter(|pid| unsafe { libc::kill(*pid as libc::pid_t, 0) } == 0)
+            .filter(|pid| crate::platform::liveness(*pid) == crate::platform::Liveness::Alive)
             .collect();
         if (left.is_empty() && workers.live().is_empty()) || Instant::now() >= deadline {
             break left;
@@ -580,6 +591,7 @@ fn a_flush_queues_each_activated_space_s_events_and_starts_its_worker_once() {
 /// arrives. That event is queued, and the bridge returns without dialing
 /// again.
 #[test]
+#[cfg(unix)] // Windows has no SIGTERM
 fn sigterm_stops_the_bridge_between_flushes() {
     let state = State::new();
     let stop = stop_on_signals().unwrap();
@@ -625,6 +637,7 @@ fn sigterm_stops_the_bridge_between_flushes() {
     );
 }
 
+#[cfg_attr(windows, allow(dead_code))] // its users talk to a scripted Unix server
 impl State {
     /// `session` activated, with the name `closed` bound to `block`.
     fn name(&self, session: &str, block: &str) {
@@ -712,6 +725,7 @@ impl State {
 /// stream they come out as a `Resync` of the session, and the moved block,
 /// last seen in the closed window, keeps its name.
 #[test]
+#[cfg(unix)] // a scripted Rex server over a Unix socket
 fn a_block_moved_out_of_a_window_it_was_alone_in_keeps_its_name() {
     use crate::mux::rex::events::tests_support::Scripted;
     const MOVED: &str = "block:01a1d894-8162-7ba4-a7a0-df247750b798";
@@ -763,6 +777,7 @@ fn a_block_moved_out_of_a_window_it_was_alone_in_keeps_its_name() {
 }
 
 /// The fixture's `block_closed` line, with its session and block.
+#[cfg(unix)]
 fn block_closed() -> (serde_json::Value, String, String) {
     let line: serde_json::Value = serde_json::from_str(
         include_str!("../mux/rex/fixtures/events/lifecycle.jsonl")
@@ -780,11 +795,13 @@ fn block_closed() -> (serde_json::Value, String, String) {
 }
 
 /// Each `open` dials a scripted server over the bridge's real stream once.
+#[cfg(unix)]
 struct Once<'s>(
     Mutex<Option<crate::mux::rex::events::tests_support::Scripted>>,
     &'s Path,
 );
 
+#[cfg(unix)]
 impl Server for Once<'_> {
     fn open<'w>(&'w self, stop: &'w Wake) -> Result<Box<dyn Stream + 'w>, String> {
         let server = self.0.lock().unwrap().take().ok_or("refused")?;
@@ -796,6 +813,7 @@ impl Server for Once<'_> {
 /// scripted server, flushed to the space's queue, and handled as the status
 /// worker handles a marker, retires the block's name.
 #[test]
+#[cfg(unix)] // a scripted Rex server over a Unix socket
 fn a_scripted_block_closed_retires_its_name_through_the_queue() {
     use crate::mux::rex::events::tests_support::Scripted;
     let (line, session, block) = block_closed();
@@ -823,6 +841,7 @@ fn a_scripted_block_closed_retires_its_name_through_the_queue() {
 /// so the close is never queued. The new bridge's first connection queues a
 /// `Resync`, which retires the block's name all the same.
 #[test]
+#[cfg(unix)] // a scripted Rex server over a Unix socket
 fn a_close_lost_to_a_re_exec_is_recovered_by_the_new_bridge_s_resync() {
     use crate::mux::rex::events::tests_support::Scripted;
     let (line, session, block) = block_closed();
@@ -1006,6 +1025,10 @@ fn a_connection_that_ends_at_once_counts_as_a_failed_try() {
 /// lock file, ends that bridge, so the directory made again gets exactly
 /// one.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames no directory while files in it are open"
+)]
 fn a_bridge_stops_once_its_state_directory_is_deleted_or_replaced() {
     for replaced in [false, true] {
         let state = State::new();
@@ -1068,8 +1091,11 @@ const REEXEC_TEST: &str =
 /// workers as `run` takes them and then stays up until this test has
 /// watched the worker.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "a sh launcher re-execs the image; Windows runtime replacement is not built yet"
+)]
 fn a_re_exec_d_bridge_reaps_the_workers_its_old_image_started() {
-    use std::os::unix::fs::PermissionsExt;
     match std::env::var(IMAGE).as_deref() {
         Ok("old") => return old_image(),
         Ok("new") => {
@@ -1087,7 +1113,7 @@ fn a_re_exec_d_bridge_reaps_the_workers_its_old_image_started() {
     let state = State::new();
     let runtime = state.0.join("runtime");
     fs::create_dir_all(runtime.join("current")).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/true", runtime.join("current/namedrop")).unwrap();
+    crate::platform::fs::symlink("/usr/bin/true", runtime.join("current/namedrop")).unwrap();
     let exe = std::env::current_exe().unwrap();
     let launcher = runtime.join("namedrop");
     crate::executable::write_executable(
@@ -1097,7 +1123,7 @@ fn a_re_exec_d_bridge_reaps_the_workers_its_old_image_started() {
             exe.display()
         ),
     );
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::platform::fs::set_mode(&launcher, 0o700).unwrap();
     let mut image = std::process::Command::new(&exe)
         .args([REEXEC_TEST, "--exact", "--nocapture", "--test-threads=1"])
         .env(IMAGE, "old")
@@ -1109,7 +1135,7 @@ fn a_re_exec_d_bridge_reaps_the_workers_its_old_image_started() {
     let worker = loop {
         if let Some(pid) = fs::read_to_string(state.0.join("worker.pid"))
             .ok()
-            .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
         {
             break pid;
         }
@@ -1122,12 +1148,12 @@ fn a_re_exec_d_bridge_reaps_the_workers_its_old_image_started() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
-    // SAFETY: signal 0 only asks whether the worker still exists, and a
-    // zombie still does.
-    while unsafe { libc::kill(worker, 0) } == 0 && Instant::now() < deadline {
+    while crate::platform::liveness(worker) == crate::platform::Liveness::Alive
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let gone = unsafe { libc::kill(worker, 0) } != 0;
+    let gone = crate::platform::liveness(worker) != crate::platform::Liveness::Alive;
     let image_ran = image.try_wait().unwrap().is_none();
     fs::write(state.0.join("watched"), "").unwrap();
     let status = image.wait().unwrap();
@@ -1244,6 +1270,10 @@ impl Server for Replacing<'_> {
 /// nothing from that bridge: no `host_id`, no marker, and no worker.
 /// Another bridge holds the new directory's lock.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames no directory while files in it are open"
+)]
 fn a_bridge_whose_state_directory_is_replaced_while_it_waits_writes_nothing_there() {
     let nothing_written = |state: &State, host: &FakeHost, case: &str| {
         assert!(state.queued("session:s").is_empty(), "{case}");
@@ -1506,6 +1536,46 @@ fn a_server_never_reached_ends_the_bridge_at_its_first_refusal() {
     assert_eq!(dials.dialed().len(), 1);
 }
 
+fn local_owner_principal() -> Value {
+    #[cfg(unix)]
+    {
+        serde_json::json!({"kind": "peer", "uid": crate::platform::uid()})
+    }
+    #[cfg(windows)]
+    {
+        serde_json::json!({
+            "kind": "windows_peer",
+            "transport": "named_pipe",
+            "sid": crate::platform::current_user_sid().unwrap(),
+        })
+    }
+}
+
+fn echo_accept_command(host_id: &str) -> std::process::Command {
+    #[cfg(unix)]
+    {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args([
+            "-c",
+            &format!(
+                r#"cat >/dev/null; printf '{{"host_id":"{host_id}","can_reply":true,"outbox":[],"more":false}}'"#
+            ),
+        ]);
+        command
+    }
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("python");
+        command.args([
+            "-I",
+            "-c",
+            "import json, sys; sys.stdin.read(); print(json.dumps({'host_id': sys.argv[1], 'can_reply': True, 'outbox': [], 'more': False}))",
+            host_id,
+        ]);
+        command
+    }
+}
+
 /// A relay call is answered on the connection it came on: a refused one at
 /// once, and an admitted one when its accept exits, while events go on.
 #[test]
@@ -1519,29 +1589,18 @@ fn the_bridge_answers_each_relay_call_on_its_connection() {
             principal,
         })
     };
-    // SAFETY: `getuid` has no preconditions.
-    let uid = unsafe { libc::getuid() };
     let script = Script::new(vec![(
         Some("host-b"),
         vec![
             call("call-1", serde_json::json!({"kind": "anonymous"})),
-            call("call-2", serde_json::json!({"kind": "peer", "uid": uid})),
+            call("call-2", local_owner_principal()),
         ],
         Some(MuxEvent::Resync(SpaceId::new("session:s"))),
     )]);
     let stop = Wake::new().unwrap();
     let mut relay = Receiver::with(
         &state.0,
-        Box::new(|host_id| {
-            let mut command = std::process::Command::new("/bin/sh");
-            command.args([
-                "-c",
-                &format!(
-                    r#"cat >/dev/null; printf '{{"host_id":"{host_id}","can_reply":true,"outbox":[],"more":false}}'"#
-                ),
-            ]);
-            Ok(command)
-        }),
+        Box::new(|host_id| Ok(echo_accept_command(host_id))),
         receive::ANSWER_WITHIN,
     );
     std::thread::scope(|scope| {
@@ -1576,6 +1635,89 @@ fn the_bridge_answers_each_relay_call_on_its_connection() {
     assert!(!relay.busy());
 }
 
+#[cfg(windows)]
+#[test]
+fn the_bridge_refuses_synthetic_unix_peer_and_untrusted_windows_callers() {
+    let state = State::new();
+    let current_sid = crate::platform::current_user_sid().unwrap();
+    let call = |id: &str, principal: Value| {
+        Next::Perform(crate::mux::rex::events::Perform {
+            call_id: id.to_owned(),
+            args: serde_json::json!({"op": "collect", "expect_host_id": "host-b",
+                "from": {"host_id": "host-a", "name": "alice", "host": "laptop"}}),
+            principal,
+        })
+    };
+    let script = Script::new(vec![(
+        Some("host-b"),
+        vec![
+            call("call-1", serde_json::json!({"kind": "peer", "uid": 0})),
+            call(
+                "call-2",
+                serde_json::json!({
+                    "kind": "windows_peer",
+                    "transport": "tcp",
+                    "sid": current_sid,
+                }),
+            ),
+            call(
+                "call-3",
+                serde_json::json!({
+                    "kind": "windows_peer",
+                    "transport": "named_pipe",
+                    "sid": "S-1-1-0",
+                }),
+            ),
+            call("call-4", local_owner_principal()),
+        ],
+        Some(MuxEvent::Resync(SpaceId::new("session:s"))),
+    )]);
+    let stop = Wake::new().unwrap();
+    let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let started = std::sync::Arc::clone(&starts);
+    let mut relay = Receiver::with(
+        &state.0,
+        Box::new(move |host_id| {
+            started.fetch_add(1, Ordering::SeqCst);
+            Ok(echo_accept_command(host_id))
+        }),
+        receive::ANSWER_WITHIN,
+    );
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while script.replies.lock().unwrap().len() < 4 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            stop.wake();
+        });
+        let lock = Lock::take(&state.0, &endpoint()).unwrap().unwrap();
+        bridge(
+            &state.0,
+            &endpoint(),
+            &script,
+            &stop,
+            &lock,
+            &mut FakeHost::default(),
+            &NO_WAIT,
+            &mut relay,
+        );
+    });
+    let replies = script.replies.lock().unwrap();
+    assert_eq!(replies.len(), 4, "{replies:?}");
+    for (idx, id) in ["call-1", "call-2", "call-3"].into_iter().enumerate() {
+        assert_eq!(replies[idx].0, id);
+        assert_eq!(replies[idx].1["result"]["status"], "refused");
+    }
+    assert_eq!(replies[3].0, "call-4");
+    assert_eq!(
+        replies[3].1,
+        serde_json::json!({"host_id": "host-b", "can_reply": true, "outbox": [], "more": false})
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(!relay.busy());
+}
+
 /// A server other than the one the bridge knows at its socket has other
 /// state, so the bridge refuses its relay calls as `wrong_host` and starts
 /// no accept.
@@ -1583,15 +1725,13 @@ fn the_bridge_answers_each_relay_call_on_its_connection() {
 fn the_bridge_refuses_relay_calls_for_a_server_it_does_not_know() {
     let state = State::new();
     crate::rex_bridge::remember_host_id(&state.0, &endpoint(), "host-old");
-    // SAFETY: `getuid` has no preconditions.
-    let uid = unsafe { libc::getuid() };
     let script = Script::new(vec![(
         Some("host-b"),
         vec![Next::Perform(crate::mux::rex::events::Perform {
             call_id: "call-1".to_owned(),
             args: serde_json::json!({"op": "collect", "expect_host_id": "host-b",
                 "from": {"host_id": "host-a", "name": "alice", "host": "laptop"}}),
-            principal: serde_json::json!({"kind": "peer", "uid": uid}),
+            principal: local_owner_principal(),
         })],
         None,
     )]);

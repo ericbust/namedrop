@@ -525,6 +525,7 @@ fn a_context_reference_alone_discloses_no_context_and_starts_no_turn() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn stored_context_failure_preserves_a_final_period_without_repeating_the_action() {
     let directory = TestDirectory::new();
     git_init_space(&directory);
@@ -1089,6 +1090,9 @@ fn context_pin_refs(directory: &TestDirectory) -> Vec<String> {
 
 #[test]
 fn credential_file_aliases_are_blocked_until_an_exact_human_reveal() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let directory = TestDirectory::new();
     git_init_space(&directory);
     setup(&directory);
@@ -1103,10 +1107,12 @@ fn credential_file_aliases_are_blocked_until_an_exact_human_reveal() {
         "protected-directory-content\n",
     )
     .unwrap();
-    std::os::unix::fs::symlink(".env", directory.repo.join("innocent.txt")).unwrap();
-    std::os::unix::fs::symlink("innocent.txt", directory.repo.join("second-alias.txt")).unwrap();
-    std::os::unix::fs::symlink(".aws", directory.repo.join("settings")).unwrap();
-    std::os::unix::fs::symlink("../outside.txt", directory.repo.join("outside-alias.txt")).unwrap();
+    namedrop::platform::fs::symlink(".env", directory.repo.join("innocent.txt")).unwrap();
+    namedrop::platform::fs::symlink("innocent.txt", directory.repo.join("second-alias.txt"))
+        .unwrap();
+    namedrop::platform::fs::symlink(".aws", directory.repo.join("settings")).unwrap();
+    namedrop::platform::fs::symlink("../outside.txt", directory.repo.join("outside-alias.txt"))
+        .unwrap();
     let herdr = ContextSpace::new(&directory);
     let ids = SequenceIds(AtomicU64::new(1));
     let source = runtime(&directory, &herdr, &ids, "pane-source");
@@ -3145,7 +3151,10 @@ fn add_checkout(directory: &TestDirectory, name: &str) -> PathBuf {
 }
 
 fn canonical(path: &std::path::Path) -> String {
-    path.canonicalize().unwrap().display().to_string()
+    namedrop::platform::fs::canonicalize(path)
+        .unwrap()
+        .display()
+        .to_string()
 }
 
 fn read_evidence(
@@ -3171,6 +3180,9 @@ fn git_state_selection(path: &str) -> serde_json::Value {
 
 #[test]
 fn an_explicit_checkout_binds_capture_reads_and_protection_to_that_worktree() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let directory = TestDirectory::new();
     init_git_repo(&directory);
     setup(&directory);
@@ -3190,12 +3202,12 @@ fn an_explicit_checkout_binds_capture_reads_and_protection_to_that_worktree() {
     fs::write(worker.join("src/notes.txt"), "the worker's line\n").unwrap();
     fs::write(worker.join("src/[x].txt"), "bracketed worker file\n").unwrap();
     fs::write(directory.repo.join("src/link.txt"), "the Space's file\n").unwrap();
-    std::os::unix::fs::symlink(
+    namedrop::platform::fs::symlink(
         directory.root.join("outside.txt"),
         worker.join("src/link.txt"),
     )
     .unwrap();
-    std::os::unix::fs::symlink(
+    namedrop::platform::fs::symlink(
         directory.root.join("outside.txt"),
         directory.repo.join("src/history.txt"),
     )
@@ -3439,6 +3451,9 @@ fn an_invalid_or_unattached_checkout_selector_writes_nothing() {
 
 #[test]
 fn a_removed_or_replaced_checkout_refuses_evidence_without_reading_the_space_instead() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let directory = TestDirectory::new();
     init_git_repo(&directory);
     setup(&directory);
@@ -3451,7 +3466,7 @@ fn a_removed_or_replaced_checkout_refuses_evidence_without_reading_the_space_ins
     let sent = create_referenced_thread(&source);
     let worker = add_checkout(&directory, "worker");
     fs::write(worker.join("src/notes.txt"), "the worker's line\n").unwrap();
-    std::os::unix::fs::symlink(
+    namedrop::platform::fs::symlink(
         directory.root.join("outside.txt"),
         worker.join("src/innocuous-name.txt"),
     )

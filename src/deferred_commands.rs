@@ -1,4 +1,5 @@
 //! Durable handoff of bound agent commands when the pane cannot connect to Herdr.
+use crate::platform::net::LocalStream;
 use crate::{
     AgentSessionId, Clock, IdGenerator, LifecycleRuntime, PaneAddressId, ProcessIds,
     StateNamespace, StateStore, StoreError, SystemClock,
@@ -13,7 +14,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs, io,
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -348,19 +348,33 @@ fn decode_receipt(bytes: &[u8], fingerprint: &str) -> Result<Result<Value, Strin
 }
 
 fn permission_denied(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES))
+    matches!(
+        crate::platform::errno(error),
+        Some(libc::EPERM | libc::EACCES)
+    )
 }
 
 /// A connection to the socket an endpoint value names, as a liveness probe.
-fn probe(endpoint: &str) -> io::Result<UnixStream> {
-    Endpoint::parse(endpoint).unix_socket().map_or_else(
+fn probe(endpoint: &str) -> io::Result<LocalStream> {
+    let parsed = Endpoint::parse(endpoint);
+    #[cfg(windows)]
+    match parsed.kind {
+        crate::mux::MuxKind::Herdr => {
+            return LocalStream::connect_herdr(
+                std::path::Path::new(endpoint),
+                std::time::Duration::from_secs(1),
+            );
+        }
+        crate::mux::MuxKind::Rex | crate::mux::MuxKind::Hc => {}
+    }
+    parsed.unix_socket().map_or_else(
         || {
             Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{endpoint} names no Unix socket"),
             ))
         },
-        UnixStream::connect,
+        LocalStream::connect,
     )
 }
 
@@ -1042,6 +1056,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // binds a Unix socket
     fn a_probe_connects_to_a_herdr_socket_as_named_and_to_a_rex_socket_after_its_scheme() {
         let directory = env::temp_dir().join(format!("nd-probe-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
@@ -1063,6 +1078,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn a_deferred_command_for_a_rex_caller_connects_and_reads_the_state_as_a_herdr_one_does() {
         let state = env::temp_dir().join(format!("nd-defer-rex-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);

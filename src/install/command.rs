@@ -1,10 +1,10 @@
 use super::{conflict, replace_if_changed, shell_single_quote};
 use crate::installed_runtime::PackageLease;
+use crate::platform::fs::PermissionsExt;
 use serde_json::{Value, json};
 use std::{
     env, fs,
     io::ErrorKind,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -40,7 +40,8 @@ pub(crate) fn install_shell_command(
             "already exists and is not owned by Namedrop; move it before activating",
         ));
     }
-
+    #[cfg(windows)]
+    let win_cmd = prepare_windows_command(home, &bin, executable, state)?;
     let startup_files = shell_startup_files(home);
     // Validate every target before changing either the command or shell files.
     let updates = startup_files
@@ -64,16 +65,30 @@ pub(crate) fn install_shell_command(
         shell_single_quote(state.to_str().ok_or("state path is not UTF-8")?)
     );
     replace_if_changed(lease, &launcher, &script, Some(0o755))?;
+    #[cfg(windows)]
+    replace_if_changed(lease, &win_cmd.0, &win_cmd.1, Some(0o644))?;
     for (path, text, mode) in &updates {
         fs::create_dir_all(path.parent().expect("startup file has a parent"))
             .map_err(|e| conflict(path, &e.to_string()))?;
         replace_if_changed(lease, path, text, Some(*mode))?;
     }
+    #[cfg(windows)]
+    let reported_path = &win_cmd.0;
+    #[cfg(not(windows))]
+    let reported_path = &launcher;
+    #[cfg(windows)]
+    let current_shell = if startup_files.is_empty() {
+        "$env:PATH = \"$env:USERPROFILE\\.local\\bin;$env:PATH\""
+    } else {
+        "export PATH=\"$HOME/.local/bin:$PATH\""
+    };
+    #[cfg(not(windows))]
+    let current_shell = "export PATH=\"$HOME/.local/bin:$PATH\"";
     Ok(json!({
-        "path": launcher,
+        "path": reported_path,
         "shell_startup_files": startup_files,
         "path_configured": !startup_files.is_empty(),
-        "current_shell": "export PATH=\"$HOME/.local/bin:$PATH\"",
+        "current_shell": current_shell,
         "next_step": if startup_files.is_empty() {
             "Add ~/.local/bin to your shell's PATH if needed. Automatic setup requires zsh or bash startup files inside HOME with no symbolic links in their paths."
         } else {
@@ -180,5 +195,144 @@ pub(super) fn remove_shell_command(
     {
         fs::remove_file(path).map_err(|e| e.to_string())?;
     }
+    #[cfg(windows)]
+    remove_windows_command(home, state)?;
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+const WINDOWS_OWNER: &str = "@echo off\r\nrem Managed by Namedrop: shell command.\r\n";
+
+#[cfg(any(windows, test))]
+fn cmd_quote(value: &str) -> Result<String, String> {
+    if value.bytes().any(|b| b < 0x20 || b == b'"') {
+        return Err(
+            "Windows shell command paths cannot contain quotes or control characters".into(),
+        );
+    }
+    Ok(format!("\"{}\"", value.replace('%', "%%")))
+}
+
+#[cfg(any(windows, test))]
+fn windows_state_marker(state: &Path) -> Result<String, String> {
+    let state = state.to_str().ok_or("state path is not UTF-8")?;
+    Ok(format!(
+        "{} {} ",
+        crate::locator::Locator::StateDir.flag_for(crate::locator::Name::Neutral),
+        cmd_quote(state)?
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn windows_command_script(executable: &Path, state: &Path) -> Result<String, String> {
+    let executable = executable.to_str().ok_or("executable path is not UTF-8")?;
+    Ok(format!(
+        "{WINDOWS_OWNER}setlocal DisableDelayedExpansion\r\n{} {}%*\r\n",
+        cmd_quote(executable)?,
+        windows_state_marker(state)?
+    ))
+}
+
+#[cfg(any(windows, test))]
+fn prepare_windows_command(
+    home: &Path,
+    bin: &Path,
+    executable: &Path,
+    state: &Path,
+) -> Result<(PathBuf, String), String> {
+    let launcher = bin.join("namedrop.cmd");
+    let existing = read_target(home, &launcher)?;
+    if existing
+        .as_ref()
+        .is_some_and(|(text, _)| !text.starts_with(WINDOWS_OWNER))
+    {
+        return Err(conflict(
+            &launcher,
+            "already exists and is not owned by Namedrop; move it before activating",
+        ));
+    }
+    Ok((launcher, windows_command_script(executable, state)?))
+}
+
+#[cfg(any(windows, test))]
+fn remove_windows_command(home: &Path, state: &Path) -> Result<(), String> {
+    let path = home.join(".local/bin/namedrop.cmd");
+    if let Some((text, _)) = read_target(home, &path)?
+        && text.starts_with(WINDOWS_OWNER)
+        && text.contains(&windows_state_marker(state)?)
+    {
+        fs::remove_file(path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TempHome(PathBuf);
+    impl TempHome {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "nd-cmd-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn windows_cmd_wrapper_quotes_percent_and_rejects_quotes_and_controls() {
+        let exe = Path::new(r"C:\Users\me\100% dir\namedrop.exe");
+        let state = Path::new(r"C:\Temp\a&b(c)!d%TEMP%\state");
+        let script = windows_command_script(exe, state).unwrap();
+        assert!(script.starts_with(WINDOWS_OWNER));
+        assert!(script.contains("setlocal DisableDelayedExpansion\r\n"));
+        assert!(script.contains(r#""C:\Users\me\100%% dir\namedrop.exe""#));
+        assert!(script.contains(r#"--plugin-state "C:\Temp\a&b(c)!d%%TEMP%%\state" %*"#));
+        assert!(cmd_quote("bad\"quote").is_err());
+        assert!(cmd_quote("bad\nline").is_err());
+    }
+
+    #[test]
+    fn windows_cmd_wrapper_ownership_and_state_scoped_removal() {
+        let f = TempHome::new("win-cmd");
+        let home = f.0.join("home");
+        let bin = home.join(".local/bin");
+        let exe = f.0.join("bin/namedrop.exe");
+        let state_a = f.0.join("state-a");
+        let state_b = f.0.join("state-b");
+        fs::create_dir_all(&bin).unwrap();
+
+        // Refuses pre-existing unowned namedrop.cmd.
+        let cmd_path = bin.join("namedrop.cmd");
+        fs::write(&cmd_path, "@echo off\r\necho mine\r\n").unwrap();
+        assert!(
+            prepare_windows_command(&home, &bin, &exe, &state_a)
+                .unwrap_err()
+                .contains("not owned by Namedrop")
+        );
+        // Removal leaves unowned namedrop.cmd intact.
+        remove_windows_command(&home, &state_a).unwrap();
+        assert!(cmd_path.is_file());
+
+        // Owned namedrop.cmd is written and removed only for its own state.
+        fs::remove_file(&cmd_path).unwrap();
+        let (path, script) = prepare_windows_command(&home, &bin, &exe, &state_a).unwrap();
+        assert_eq!(path, cmd_path);
+        fs::write(&path, &script).unwrap();
+        remove_windows_command(&home, &state_b).unwrap();
+        assert!(cmd_path.is_file());
+        remove_windows_command(&home, &state_a).unwrap();
+        assert!(!cmd_path.exists());
+    }
 }

@@ -10,12 +10,14 @@ pub use retirement::{
 pub(crate) fn test_package_lease() -> PackageLease {
     PackageLease::development()
 }
+#[cfg(unix)]
+use crate::platform::fs::MetadataExt;
+use crate::platform::fs::OpenOptionsExt;
 use sha2::Digest;
 use std::{
     env,
     ffi::OsString,
     fs, io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, OnceLock},
@@ -54,7 +56,7 @@ fn command_guard_inner(
     }
     let guard = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(&path)
         .or_else(|error| {
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -66,7 +68,7 @@ fn command_guard_inner(
                 .read(true)
                 .write(true)
                 .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
                 .open(&path)
         })
         .map_err(|error| error.to_string())?;
@@ -120,7 +122,7 @@ fn interrupted(state: &std::path::Path) -> String {
 /// It returns only when this process is the selected runtime, or with the
 /// reason the selected one could not start.
 pub fn reexec_if_replaced(state: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
+    use crate::platform::process::CommandExt;
     match replacement(state)? {
         Some(mut command) => Err(command.exec().to_string()),
         None => Ok(()),
@@ -159,7 +161,8 @@ pub(crate) fn reexec_command(launcher: &Path, selected: &Path) -> Result<Option<
     // A retry of a rejected hop must wait for a different selection.
     let attempt = reexec_attempt_marker(identity);
     if previous.as_ref() == Some(&attempt) {
-        let selected = fs::canonicalize(selected).unwrap_or_else(|_| selected.to_path_buf());
+        let selected =
+            crate::platform::fs::canonicalize(selected).unwrap_or_else(|_| selected.to_path_buf());
         return Err(format!(
             "The launcher did not select {}. The previous executable is still running.",
             selected.display()
@@ -199,10 +202,23 @@ fn reexec_attempt_marker(identity: ExecutableIdentity) -> OsString {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ExecutableIdentity {
     device: u64,
+    #[cfg(unix)]
     inode: u64,
+    #[cfg(windows)]
+    inode: u128,
 }
 
 impl ExecutableIdentity {
+    #[cfg(windows)]
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let (device, inode) = crate::platform::fs::identity(&fs::File::open(path)?)?;
+        Ok(Self {
+            device,
+            inode: u128::from_le_bytes(inode),
+        })
+    }
+
+    #[cfg(unix)]
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         let metadata = fs::metadata(path)?;
         Ok(Self {
@@ -248,7 +264,7 @@ pub fn executable_image() -> io::Result<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        env::current_exe().and_then(fs::canonicalize)
+        env::current_exe().and_then(crate::platform::fs::canonicalize)
     }
 }
 
@@ -355,7 +371,7 @@ pub fn executable() -> Result<PathBuf, String> {
             Ok(launcher)
         }
         None => std::env::current_exe()
-            .and_then(fs::canonicalize)
+            .and_then(crate::platform::fs::canonicalize)
             .map_err(|error| error.to_string()),
     }
 }
@@ -383,9 +399,34 @@ pub fn validate_update_manifest(path: &std::path::Path) -> Result<(), String> {
                 .map(toml_edit::Value::as_str)
                 .collect::<Option<Vec<_>>>()
                 .ok_or("update command is not a string array")?;
+            // The Windows PTY has its own PATH. Only its panes use
+            // the fixed executable in the Windows package directly.
+            if section == "panes"
+                && entry
+                    .get("platforms")
+                    .and_then(toml_edit::Item::as_array)
+                    .is_some_and(|p| {
+                        p.len() == 1
+                            && p.get(0).and_then(toml_edit::Value::as_str) == Some("windows")
+                    })
+                && matches!(
+                    args.as_slice(),
+                    ["./bin/namedrop.exe", "--windows-tab", "setup" | "update"]
+                        | ["./bin/namedrop.exe", "ui", "run"]
+                        | [
+                            "./bin/namedrop.exe",
+                            "ui",
+                            "run",
+                            "manage" | "doctor" | "status" | "tour"
+                        ]
+                )
+            {
+                continue;
+            }
             if !matches!(
                 args.as_slice(),
                 ["sh", "./scripts/run.sh", ..]
+                    | ["python", "./scripts/run.py", ..]
                     | ["sh", "./scripts/setup.sh", "activate", "--keep-open"]
                     | ["sh", "./scripts/update.sh"]
                     | ["sh", "./scripts/update.sh", "--open"]

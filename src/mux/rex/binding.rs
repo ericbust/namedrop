@@ -17,7 +17,6 @@ use std::{
     ffi::OsStr,
     fs::File,
     io,
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
 };
 
@@ -119,10 +118,7 @@ impl Bindings {
             .truncate(false)
             .write(true)
             .open(path)?;
-        // SAFETY: flock only reads the descriptor, which `file` owns.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        file.lock()?;
         Ok(file)
     }
 
@@ -161,6 +157,7 @@ impl Bindings {
 
     /// Deletes a closed block's binding, refusal, and lock. Block IDs are
     /// never reused, so no hook binds the block again.
+    #[cfg_attr(windows, allow(dead_code))] // only the bridge calls it
     pub(super) fn forget(&self, block: &str) -> io::Result<()> {
         let lock = self.lock(block)?;
         let gone = |path: Option<PathBuf>| match path.map(std::fs::remove_file) {
@@ -369,12 +366,31 @@ fn decide(
     else {
         return Err(BindRefused::NotAlive);
     };
-    if h.group != f.group {
-        return Err(BindRefused::NotInGroup);
-    }
     let behind = agent.pid != foreground.pid;
-    if behind && !launches(local, &caller.ancestors, &agent, foreground.pid) {
-        return Err(BindRefused::Launcher);
+    if behind {
+        if !f.group.is_some_and(|group| h.group == Some(group)) {
+            return Err(BindRefused::NotInGroup);
+        }
+        if !launches(local, &caller.ancestors, &agent, foreground.pid) {
+            return Err(BindRefused::Launcher);
+        }
+    } else {
+        if h.incarnation != f.incarnation || h.group != f.group {
+            return Err(BindRefused::NotAlive);
+        }
+        if f.group.is_none() {
+            if agent.executable.is_none() {
+                return Err(BindRefused::NotAlive);
+            }
+            if foreground
+                .path
+                .as_deref()
+                .is_some_and(|path| is_shell(Path::new(path)))
+                || is_shell(Path::new(&foreground.name))
+            {
+                return Err(BindRefused::Launcher);
+            }
+        }
     }
     if let Some(record) = &caller.record
         && record

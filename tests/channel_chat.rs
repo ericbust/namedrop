@@ -31,7 +31,6 @@ mod xws;
 use channel_router_attempts::attempt_records;
 use namedrop::{StateNamespace, StateStore};
 use serde_json::{Value, json};
-use std::os::unix::fs::PermissionsExt;
 use std::{
     fs, thread,
     time::{Duration, Instant},
@@ -930,6 +929,7 @@ fn a_named_agents_scraped_terminal_text_stays_out_of_the_recap() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_leading_mention_naming_nobody_else_renders_the_same_with_or_without_history() {
     let rendered = |with_history: bool| {
         let f = Fixture::new();
@@ -1206,6 +1206,9 @@ fn a_named_recap_keeps_the_channel_recap_limits() {
 
 #[test]
 fn missing_corrupt_and_unsafe_sidecars_leave_ledger_projection_usable() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = fixture();
     let server = Server::start(&f, r#"{"to":["planner"],"reason":"planning"}"#, false);
     let (status, receipt) = post(
@@ -1228,14 +1231,14 @@ fn missing_corrupt_and_unsafe_sidecars_leave_ledger_projection_usable() {
     fs::remove_file(&sidecar).unwrap();
     check();
     fs::write(&sidecar, "unterminated junk").unwrap();
-    fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600)).unwrap();
+    namedrop::platform::fs::set_mode(&sidecar, 0o600).unwrap();
     let (status, after_partial) = post(&server, "after-partial", "Ask @planner.", None);
     assert_eq!(status, 200, "{after_partial}");
     assert_eq!(history(&server)[0]["channel"], after_partial["channel"]);
     fs::remove_file(&sidecar).unwrap();
     let target = f.root.join("must-stay-unchanged");
     fs::write(&target, "private").unwrap();
-    std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+    namedrop::platform::fs::symlink(&target, &sidecar).unwrap();
     let (status, _) = post(
         &server,
         "unsafe",
@@ -1775,6 +1778,7 @@ fn no_registered_host_stores_mentions_without_running_a_model() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn codex_routes_when_the_only_claude_registration_is_inactive() {
     let f = fixture();
     f.db()

@@ -1,6 +1,10 @@
 //! The tailnet link as a QR code, printed by `channels --tailscale --no-open`.
 //! Tailscale and Herdr are fakes throughout.
 
+// Runs the CLI in a pseudo-terminal and stops its server with pkill, which
+// Windows has neither of.
+#![cfg(unix)]
+
 #[path = "support/binary.rs"]
 mod binary;
 
@@ -98,7 +102,13 @@ impl Tailnet {
             .args(["channels", "--no-open"])
             .args(tailscale.then_some("--tailscale"))
             .current_dir(&self.0)
-            .env("PATH", format!("{}:{path}", self.0.display()))
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(self.0.clone()).chain(std::env::split_paths(&path)),
+                )
+                .unwrap(),
+            )
             .env("TMPDIR", &self.0)
             .env("HOME", self.0.join("home"))
             .env_remove("XDG_CONFIG_HOME")

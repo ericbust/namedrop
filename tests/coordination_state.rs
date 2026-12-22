@@ -323,6 +323,7 @@ impl Fixture {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn coordination_migration_and_reopen() {
     let f = Fixture::new();
     let legacy=f.message("lead","send",json!({"request_id":"legacy","source":"@worker legacy message","author_kind":"agent_session"})).unwrap();
@@ -765,6 +766,7 @@ fn completed_resolution_cancels_only_exact_queued_assignment_replies() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn coordination_work_is_not_delivery() {
     let f = Fixture::new();
     let c = f.begin("work");
@@ -1501,6 +1503,7 @@ fn adoption_refusals_change_nothing() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn adopted_then_resolved_coordination_releases_the_updater() {
     let f = Fixture::new();
     let id = f.begin("adopt-gate")["coordination_id"].clone();

@@ -1,14 +1,9 @@
+use crate::platform::{fs::OpenOptionsExt, process::CommandExt};
 use crate::{
     Clock, LifecycleRuntime, ProcessIds, StateStore, SystemClock, installed_runtime, mux::Budget,
 };
 use rusqlite::{Connection, OpenFlags};
-use std::{
-    fs,
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
-    path::Path,
-    thread,
-    time::Duration,
-};
+use std::{fs, path::Path, thread, time::Duration};
 
 fn selected_executable(state: &Path) -> Result<std::path::PathBuf, String> {
     let launcher = state.join("runtime/current/namedrop");
@@ -108,7 +103,7 @@ pub fn pending_count(state: &Path) -> u64 {
 pub fn clock_running(state: &Path) -> bool {
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(state.join("reminder-clock.lock"))
     else {
         return false;
@@ -187,7 +182,7 @@ pub fn run_clock(state: &Path, socket: &str) -> Result<(), String> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(state.join("reminder-clock.lock"))
         .map_err(|e| e.to_string())?;
     if !claim_clock(&lock) {

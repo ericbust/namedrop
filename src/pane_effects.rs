@@ -1,3 +1,6 @@
+use crate::platform::fs::{
+    DirBuilderExt, MetadataExt, O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, OpenOptionsExt,
+};
 use crate::{
     ActiveThreadResponse, AgentSessionId, DeliveryAttemptId, DeliveryState, PaneBindingId,
     StateNamespace, StateStore,
@@ -10,10 +13,6 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     marker::PhantomData,
-    os::{
-        fd::{AsRawFd, FromRawFd, RawFd},
-        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    },
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -148,7 +147,7 @@ impl std::fmt::Display for AcquireError {
             Self::Contended => write!(
                 f,
                 "pane effects: {}",
-                io::Error::from_raw_os_error(libc::EWOULDBLOCK)
+                crate::platform::os_error(libc::EWOULDBLOCK)
             ),
             Self::Fault(error) => error.fmt(f),
         }
@@ -190,7 +189,9 @@ pub struct PaneInput<'lock> {
     _lock: PhantomData<&'lock PaneEffects>,
     pane: &'lock PaneId,
     kind: InputKind<'lock>,
+    #[cfg_attr(windows, allow(dead_code))] // Only the Unix Herdr app adapter reads this.
     owner: Option<&'lock InputOwner>,
+    #[cfg_attr(windows, allow(dead_code))] // Only the Unix Herdr app adapter reads this.
     doctor_destination: Option<&'lock crate::hc_assistance::Destination>,
 }
 
@@ -236,7 +237,7 @@ enum MarkerOwnership {
 
 fn checked(file: File, directory: bool, pane: &str) -> io::Result<File> {
     let metadata = file.metadata()?;
-    if metadata.uid() != unsafe { libc::geteuid() }
+    if metadata.uid() != crate::platform::effective_uid()
         || metadata.mode() & 0o077 != 0
         || if directory {
             !metadata.is_dir()
@@ -250,18 +251,12 @@ fn checked(file: File, directory: bool, pane: &str) -> io::Result<File> {
 }
 
 fn raw_open_at(directory: &File, name: &CString, flags: i32) -> io::Result<File> {
-    let fd = unsafe {
-        libc::openat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
-            0o600,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+    crate::platform::dir::open_at(
+        directory,
+        name,
+        flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+        0o600,
+    )
 }
 
 fn open_at(directory: &File, name: &CString, flags: i32, pane: &str) -> io::Result<File> {
@@ -269,17 +264,12 @@ fn open_at(directory: &File, name: &CString, flags: i32, pane: &str) -> io::Resu
 }
 
 fn raw_open_directory(state: &File) -> io::Result<File> {
-    let fd = unsafe {
-        libc::openat(
-            state.as_raw_fd(),
-            c"pane-effects".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+    crate::platform::dir::open_at(
+        state,
+        c"pane-effects",
+        libc::O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC,
+        0,
+    )
 }
 
 impl PaneEffects {
@@ -321,17 +311,23 @@ impl PaneEffects {
         let state = checked(
             OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .custom_flags(
+                    crate::platform::fs::O_DIRECTORY
+                        | crate::platform::fs::O_NOFOLLOW
+                        | crate::platform::fs::O_CLOEXEC,
+                )
                 .open(state)?,
             true,
             pane,
         )?;
-        let created = unsafe { libc::mkdirat(state.as_raw_fd(), c"pane-effects".as_ptr(), 0o700) };
-        if created != 0 && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists {
-            return Err(io::Error::last_os_error().into());
+        match crate::platform::dir::mkdir_at(&state, c"pane-effects", 0o700) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(error.into());
+            }
+            _ => {}
         }
         let directory = match open_directory(&state) {
-            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 OpenRetry::Directory.record(&state, pane);
                 open_directory(&state)?
             }
@@ -345,14 +341,17 @@ impl PaneEffects {
         let lock_name = CString::new(format!("{key}.lock")).map_err(io::Error::from)?;
         let flags = libc::O_RDWR | libc::O_CREAT;
         let lock = match open_lock(&directory, &lock_name, flags) {
-            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 OpenRetry::Lock.record(&state, pane);
                 open_lock(&directory, &lock_name, flags)?
             }
             result => result?,
         };
         let lock = checked(lock, false, pane)?;
-        acquire_flock(lock.as_raw_fd(), timeout)?;
+        #[cfg(unix)]
+        acquire_flock(std::os::fd::AsRawFd::as_raw_fd(&lock), timeout)?;
+        #[cfg(windows)]
+        acquire_lock(&lock, timeout)?;
         Ok(Self {
             _lock: lock,
             directory,
@@ -381,23 +380,11 @@ impl PaneEffects {
             )?;
             file.write_all(bytes)?;
             file.sync_all()?;
-            if unsafe {
-                libc::renameat(
-                    self.directory.as_raw_fd(),
-                    temporary.as_ptr(),
-                    self.directory.as_raw_fd(),
-                    self.marker.as_ptr(),
-                )
-            } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            self.directory.sync_all()
+            crate::platform::dir::rename_at(&self.directory, &temporary, &self.marker)?;
+            crate::platform::dir::sync(&self.directory)
         })();
         if result.is_err() {
-            unsafe {
-                libc::unlinkat(self.directory.as_raw_fd(), temporary.as_ptr(), 0);
-            }
+            let _ = crate::platform::dir::unlink_at(&self.directory, &temporary);
         }
         result
     }
@@ -424,10 +411,8 @@ impl PaneEffects {
 
     fn restore_marker(&self, previous: Option<&[u8]>) -> io::Result<()> {
         let Some(bytes) = previous else {
-            if unsafe { libc::unlinkat(self.directory.as_raw_fd(), self.marker.as_ptr(), 0) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            return self.directory.sync_all();
+            crate::platform::dir::unlink_at(&self.directory, &self.marker)?;
+            return crate::platform::dir::sync(&self.directory);
         };
         self.write_marker(bytes)
     }
@@ -736,7 +721,26 @@ thread_local! {
     static FLOCK_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn acquire_flock(fd: RawFd, timeout: Duration) -> Result<(), AcquireError> {
+/// Takes `lock` within `timeout`. Only contention is retried.
+#[cfg(windows)]
+fn acquire_lock(lock: &File, timeout: Duration) -> Result<(), AcquireError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        #[cfg(test)]
+        FLOCK_ATTEMPTS.set(FLOCK_ATTEMPTS.get() + 1);
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(AcquireError::Contended),
+            Err(std::fs::TryLockError::Error(error)) => return Err(AcquireError::Fault(error)),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn acquire_flock(fd: std::os::fd::RawFd, timeout: Duration) -> Result<(), AcquireError> {
     let deadline = Instant::now() + timeout;
     loop {
         #[cfg(test)]
@@ -763,19 +767,27 @@ mod tests {
     use std::{
         fs,
         io::BufRead,
-        os::unix::fs::PermissionsExt,
         process::{Child, Command, Stdio},
     };
 
+    /// The file's raw descriptor or handle, which names one open file.
+    fn raw(file: &fs::File) -> i64 {
+        #[cfg(unix)]
+        return std::os::fd::AsRawFd::as_raw_fd(file).into();
+        #[cfg(windows)]
+        return std::os::windows::io::AsRawHandle::as_raw_handle(file) as i64;
+    }
+
     #[test]
+    #[cfg(unix)] // flock(2) itself
     fn unexpected_flock_errno_is_a_fault_even_at_the_deadline() {
         let error = acquire_flock(-1, Duration::ZERO).unwrap_err();
         assert_eq!(
             error.to_string(),
-            io::Error::from_raw_os_error(libc::EBADF).to_string()
+            crate::platform::os_error(libc::EBADF).to_string()
         );
         assert!(
-            matches!(error, AcquireError::Fault(ref error) if error.raw_os_error() == Some(libc::EBADF)),
+            matches!(error, AcquireError::Fault(ref error) if crate::platform::errno(error) == Some(libc::EBADF)),
             "{error:?}"
         );
     }
@@ -789,7 +801,7 @@ mod tests {
                 NEXT_MARKER.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir(&path).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::platform::fs::set_mode(&path, 0o700).unwrap();
             Self(path)
         }
     }
@@ -855,17 +867,20 @@ mod tests {
 
     #[test]
     fn retry_diagnostics_refuse_unsafe_files_without_changing_acquisition() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         for unsafe_file in ["symlink", "hardlink", "public", "directory"] {
             let state = State::new();
             let log = state.0.join("pane-effects-retries.log");
             let outside = state.0.join("untouched");
             fs::write(&outside, "untouched").unwrap();
             match unsafe_file {
-                "symlink" => std::os::unix::fs::symlink(&outside, &log).unwrap(),
+                "symlink" => crate::platform::fs::symlink(&outside, &log).unwrap(),
                 "hardlink" => fs::hard_link(&outside, &log).unwrap(),
                 "public" => {
                     fs::write(&log, "untouched").unwrap();
-                    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+                    crate::platform::fs::set_mode(&log, 0o644).unwrap();
                 }
                 "directory" => fs::create_dir(&log).unwrap(),
                 _ => unreachable!(),
@@ -879,7 +894,7 @@ mod tests {
                 |state| {
                     calls += 1;
                     if calls == 1 {
-                        Err(io::Error::from_raw_os_error(libc::ENOENT))
+                        Err(crate::platform::os_error(libc::ENOENT))
                     } else {
                         raw_open_directory(state)
                     }
@@ -960,10 +975,10 @@ mod tests {
             |state| {
                 calls += 1;
                 if calls == 1 {
-                    first_fd = Some(state.as_raw_fd());
-                    Err(io::Error::from_raw_os_error(libc::ENOENT))
+                    first_fd = Some(raw(state));
+                    Err(crate::platform::os_error(libc::ENOENT))
                 } else {
-                    assert_eq!(Some(state.as_raw_fd()), first_fd);
+                    assert_eq!(Some(raw(state)), first_fd);
                     raw_open_directory(state)
                 }
             },
@@ -996,7 +1011,7 @@ mod tests {
                 Duration::ZERO,
                 |_| {
                     directory_calls += 1;
-                    Err(io::Error::from_raw_os_error(errno))
+                    Err(crate::platform::os_error(errno))
                 },
                 |directory, name, flags| {
                     lock_calls += 1;
@@ -1007,17 +1022,21 @@ mod tests {
             assert_eq!(lock_calls, 0);
             assert!(matches!(
                 result,
-                Err(AcquireError::Fault(error)) if error.raw_os_error() == Some(errno)
+                Err(AcquireError::Fault(error)) if crate::platform::errno(&error) == Some(errno)
             ));
         }
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn retried_directory_open_still_validates_privacy_before_lock_open() {
         let state = State::new();
         let directory = state.0.join("pane-effects");
         fs::create_dir(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
+        crate::platform::fs::set_mode(&directory, 0o777).unwrap();
         let mut directory_calls = 0;
         let mut lock_calls = 0;
         let result = PaneEffects::acquire_for_with_opens(
@@ -1028,7 +1047,7 @@ mod tests {
             |state| {
                 directory_calls += 1;
                 if directory_calls == 1 {
-                    Err(io::Error::from_raw_os_error(libc::ENOENT))
+                    Err(crate::platform::os_error(libc::ENOENT))
                 } else {
                     raw_open_directory(state)
                 }
@@ -1048,6 +1067,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn unsafe_lock_error_names_the_agent_and_keeps_the_actual_pane_lock_key() {
         let state = State::new();
         let gate = PaneEffects::acquire(&state.0, "socket", "w1:p3").unwrap();
@@ -1090,13 +1113,13 @@ mod tests {
                 let metadata = directory.metadata().unwrap();
                 assert!(metadata.is_dir());
                 assert!(metadata.nlink() > 0);
-                assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
+                assert_eq!(metadata.uid(), crate::platform::effective_uid());
                 assert_eq!(metadata.mode() & 0o777, 0o700);
-                let arguments = (directory.as_raw_fd(), name.clone(), flags);
+                let arguments = (raw(directory), name.clone(), flags);
                 if calls == 1 {
                     assert_eq!(flags, libc::O_RDWR | libc::O_CREAT);
                     first_open = Some(arguments);
-                    Err(io::Error::from_raw_os_error(libc::ENOENT))
+                    Err(crate::platform::os_error(libc::ENOENT))
                 } else {
                     assert_eq!(Some(arguments), first_open);
                     raw_open_at(directory, name, flags)
@@ -1132,25 +1155,27 @@ mod tests {
                 Duration::ZERO,
                 |_, _, _| {
                     calls += 1;
-                    Err(io::Error::from_raw_os_error(errno))
+                    Err(crate::platform::os_error(errno))
                 },
             );
             assert_eq!(calls, expected_calls);
             assert!(matches!(
                 result,
-                Err(AcquireError::Fault(error)) if error.raw_os_error() == Some(errno)
+                Err(AcquireError::Fault(error)) if crate::platform::errno(&error) == Some(errno)
             ));
         }
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn unsafe_lock_is_refused_without_retrying_validation() {
         for transient_enoent in [false, true] {
             let state = State::new();
             let gate = PaneEffects::acquire(&state.0, "socket", "pane").unwrap();
-            gate._lock
-                .set_permissions(fs::Permissions::from_mode(0o666))
-                .unwrap();
+            crate::platform::fs::set_file_mode(&gate._lock, 0o666).unwrap();
             drop(gate);
             let mut calls = 0;
             let result = PaneEffects::acquire_for_with_lock_open(
@@ -1161,7 +1186,7 @@ mod tests {
                 |directory, name, flags| {
                     calls += 1;
                     if transient_enoent && calls == 1 {
-                        Err(io::Error::from_raw_os_error(libc::ENOENT))
+                        Err(crate::platform::os_error(libc::ENOENT))
                     } else {
                         raw_open_at(directory, name, flags)
                     }
@@ -1178,7 +1203,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .path();
-            fs::set_permissions(lock, fs::Permissions::from_mode(0o600)).unwrap();
+            crate::platform::fs::set_mode(&lock, 0o600).unwrap();
             let _gate = PaneEffects::acquire(&state.0, "socket", "pane").unwrap();
             assert!(matches!(
                 PaneEffects::acquire_for(&state.0, "socket", "pane", Duration::ZERO),
@@ -1188,11 +1213,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn unsafe_parent_is_refused_before_lock_open() {
         let state = State::new();
         let directory = state.0.join("pane-effects");
         fs::create_dir(&directory).unwrap();
-        fs::set_permissions(directory, fs::Permissions::from_mode(0o777)).unwrap();
+        crate::platform::fs::set_mode(&directory, 0o777).unwrap();
         let mut calls = 0;
         let result = PaneEffects::acquire_for_with_lock_open(
             &state.0,
@@ -1212,6 +1241,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn only_flock_contention_is_retryable() {
         let state = State::new();
         let gate = PaneEffects::acquire(&state.0, "socket", "pane").unwrap();
@@ -1220,17 +1253,13 @@ mod tests {
             Err(AcquireError::Contended)
         ));
         drop(gate);
-        fs::set_permissions(
-            state.0.join("pane-effects"),
-            fs::Permissions::from_mode(0o777),
-        )
-        .unwrap();
+        crate::platform::fs::set_mode(&state.0.join("pane-effects"), 0o777).unwrap();
         assert!(matches!(
             PaneEffects::acquire_for(&state.0, "socket", "pane", Duration::ZERO),
             Err(AcquireError::Fault(error)) if error.to_string().contains("not private to you")
         ));
         assert!(matches!(
-            AcquireError::from(io::Error::from_raw_os_error(libc::EWOULDBLOCK)),
+            AcquireError::from(crate::platform::os_error(libc::EWOULDBLOCK)),
             AcquireError::Fault(_)
         ));
     }
@@ -1270,8 +1299,10 @@ mod tests {
             inode,
             "lock inode changed"
         );
+        #[cfg(unix)]
         assert_ne!(
-            unsafe { libc::fcntl(gate._lock.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+            unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&gate._lock), libc::F_GETFD) }
+                & libc::FD_CLOEXEC,
             0
         );
     }
@@ -1350,6 +1381,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn unsafe_ownership_files_are_refused() {
         let state = State::new();
         let gate = PaneEffects::acquire(&state.0, "socket", "pane").unwrap();
@@ -1358,10 +1393,10 @@ mod tests {
             .join("pane-effects")
             .join(gate.marker.to_str().unwrap().replace(".json", ".lock"));
         drop(gate);
-        fs::set_permissions(&lock, fs::Permissions::from_mode(0o666)).unwrap();
+        crate::platform::fs::set_mode(&lock, 0o666).unwrap();
         assert!(PaneEffects::acquire(&state.0, "socket", "pane").is_err());
         fs::remove_file(&lock).unwrap();
-        std::os::unix::fs::symlink(state.0.join("outside"), &lock).unwrap();
+        crate::platform::fs::symlink(state.0.join("outside"), &lock).unwrap();
         assert!(PaneEffects::acquire(&state.0, "socket", "pane").is_err());
         assert!(!state.0.join("outside").exists());
     }
@@ -1703,6 +1738,11 @@ mod tests {
             r#"Command::new(env::var_os("HERDR_BIN_PATH").unwrap_or_else(||"herdr"))"#,
         ),
         ("dashboard/server_files.rs", "Command::new(executable)"),
+        // The Windows handoff test starts its own test binary as the successor.
+        (
+            "dashboard/server_files.rs",
+            "Command::new(std::env::current_exe().unwrap())",
+        ),
         ("dashboard/tailscale.rs", "Command::new(self.0)"),
         ("dashboard/tailscale.rs", "Command::new(&executable)"),
         // A test's pid of a program that has exited.
@@ -1716,7 +1756,7 @@ mod tests {
         ("dashboard.rs", "process::{Command, ExitCode, Stdio},"),
         (
             "dashboard/live_peek.rs",
-            "process::{Child, ChildStdin, ChildStdout, Command, Stdio},",
+            "process::{Child, ChildStdin, Command, Stdio},",
         ),
         (
             "dashboard/observer_guard.rs",
@@ -1782,7 +1822,8 @@ mod tests {
         let mut named = DASHBOARD_COMMAND_NAMES.to_vec();
         let mut raw = Vec::new();
         for file in &files {
-            let name = file.strip_prefix(src).unwrap().to_str().unwrap();
+            let name = crate::mux::herdr::boundary::relative(file, src);
+            let name = name.as_str();
             let source = fs::read_to_string(file).unwrap();
             for line in command_names(&source) {
                 match named.iter().position(|&entry| entry == (name, line)) {

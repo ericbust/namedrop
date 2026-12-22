@@ -745,7 +745,7 @@ fn homes(words: &mut Words, root: &Path) {
         // sleep, named as the server Codex keeps under its home, so the
         // process table shows a running shared app-server.
         let mut running = server.then(|| {
-            use std::os::unix::process::CommandExt;
+            use namedrop::platform::process::CommandExt;
             let program = f
                 .home
                 .join(".codex/packages/app-server-daemon/releases/0.162.1/bin/codex");
@@ -1571,6 +1571,7 @@ fn captured(words: &mut Words, root: &Path, script: &str, args: &[&str]) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn rex_words_sweep() {
     let root =
         update_profile::root(std::env::temp_dir().join(format!("nd-words-{}", std::process::id())));
@@ -1842,10 +1843,7 @@ fn hc_parse_errors_use_environment_endpoint_help() {
         assert_eq!(inherited.status.code(), explicit.status.code());
         let explicit_text = String::from_utf8(explicit.stdout).unwrap();
         let expected = if arg == "--unknown-option" {
-            explicit_text.replace(
-                "Usage: namedrop --endpoint <ENDPOINT> <COMMAND>",
-                "Usage: namedrop [OPTIONS] <COMMAND>",
-            )
+            explicit_text.replace(" --endpoint <ENDPOINT> <COMMAND>", " [OPTIONS] <COMMAND>")
         } else {
             explicit_text
         };

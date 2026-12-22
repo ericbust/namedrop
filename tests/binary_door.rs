@@ -38,9 +38,14 @@ const UTILITIES: &[&str] = &[
     "git", "ps", "kill", "pkill", "pgrep", "cc", "sqlite3", "tar", "touch", "sleep", "true",
 ];
 
-/// The only other `Command::new` calls under `tests/`: the door itself, and
-/// the file publisher, whose shell runs only `cp`, `cat`, `chmod`, and `mv`.
-const SPAWNS: &[(&str, &str)] = &[(DOOR, "program"), ("support/executable.rs", "\"/bin/sh\"")];
+/// The only other `Command::new` calls under `tests/`: the door itself, the
+/// file publisher, whose shell runs only `cp`, `cat`, `chmod`, and `mv`, and
+/// on Windows the `rustc` that builds the shim scripts run through.
+const SPAWNS: &[(&str, &str)] = &[
+    (DOOR, "program"),
+    ("support/executable.rs", "\"/bin/sh\""),
+    ("support/executable.rs", "rustc"),
+];
 
 fn files(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).unwrap() {
@@ -130,6 +135,7 @@ fn removed(command: &Command) -> BTreeMap<String, bool> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn every_door_removes_the_rex_claim_and_the_config_roots_and_replaces_home() {
     let mut isolation = BTreeMap::from(
         [
@@ -208,6 +214,7 @@ fn only_the_door_names_the_binary() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn every_test_spawn_is_a_utility_or_the_door() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     assert_eq!(
@@ -218,6 +225,7 @@ fn every_test_spawn_is_a_utility_or_the_door() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_spawn_of_another_program_is_caught() {
     let root = std::env::temp_dir().join(format!("namedrop-test-spawns-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -264,6 +272,7 @@ fn a_spawn_of_another_program_is_caught() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_spawn_outside_the_door_is_caught() {
     let root = std::env::temp_dir().join(format!("namedrop-binary-door-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

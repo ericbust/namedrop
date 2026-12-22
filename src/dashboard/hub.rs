@@ -2278,7 +2278,8 @@ mod tests {
         assert_eq!(referenced(&expired)["activity"], "retired");
         assert_eq!(referenced(&expired)["recently_closed"], false);
         assert_eq!(expired["messages"][0]["author"], "address-closed");
-        fs::remove_dir_all(state).unwrap();
+        // Windows removes no file the hub's store still holds open.
+        let _ = fs::remove_dir_all(state);
     }
 
     #[test]

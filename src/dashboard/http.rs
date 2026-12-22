@@ -17,10 +17,6 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpListener, TcpStream},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::MetadataExt,
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -545,11 +541,9 @@ impl Assets {
                 let root = open_directory(path_root).ok()?;
                 let file = open_asset(&root, path)?;
                 let metadata = file.metadata().ok()?;
-                let is_index = open_asset(&root, "/index.html")
-                    .and_then(|index| index.metadata().ok())
-                    .is_some_and(|index| {
-                        (index.dev(), index.ino()) == (metadata.dev(), metadata.ino())
-                    });
+                let is_index = open_asset(&root, "/index.html").is_some_and(|index| {
+                    crate::platform::fs::same_file(&index, &file).unwrap_or(false)
+                });
                 Some(ResolvedAsset {
                     body: AssetBody::File(file),
                     length: metadata.len(),
@@ -574,19 +568,14 @@ fn open_asset(root: &File, path: &str) -> Option<File> {
     for (index, part) in parts.iter().enumerate() {
         let name = CString::new(*part).ok()?;
         let flags = libc::O_RDONLY
-            | libc::O_CLOEXEC
-            | libc::O_NOFOLLOW
+            | crate::platform::fs::O_CLOEXEC
+            | crate::platform::fs::O_NOFOLLOW
             | if index + 1 == parts.len() {
-                libc::O_NONBLOCK
+                crate::platform::fs::O_NONBLOCK
             } else {
-                libc::O_DIRECTORY
+                crate::platform::fs::O_DIRECTORY
             };
-        let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return None;
-        }
-        // openat returned a new owned descriptor.
-        file = unsafe { File::from_raw_fd(fd) };
+        file = crate::platform::dir::open_at(&file, &name, flags, 0).ok()?;
     }
     file.metadata().ok()?.is_file().then_some(file)
 }

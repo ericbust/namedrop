@@ -1,8 +1,8 @@
+use crate::platform::fs::OpenOptionsExt;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -71,19 +71,14 @@ pub(crate) fn utc_now() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let seconds = now.as_secs() as libc::time_t;
-    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::gmtime_r(&seconds, &mut parts);
-    }
+    let seconds = now.as_secs();
+    let (year, month, day) = crate::transcript_usage::civil_date(seconds / 86_400);
+    let time = seconds % 86_400;
     format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
-        parts.tm_year + 1900,
-        parts.tm_mon + 1,
-        parts.tm_mday,
-        parts.tm_hour,
-        parts.tm_min,
-        parts.tm_sec,
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:09}Z",
+        time / 3600,
+        time / 60 % 60,
+        time % 60,
         now.subsec_nanos()
     )
 }
@@ -119,9 +114,7 @@ pub(crate) fn atomic_json(path: &Path, value: &serde_json::Value) -> Result<(), 
         .map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         fs::rename(&temp, path).map_err(|e| e.to_string())?;
-        fs::File::open(parent)
-            .and_then(|f| f.sync_all())
-            .map_err(|e| e.to_string())
+        crate::platform::fs::sync_directory(parent).map_err(|e| e.to_string())
     })();
     let _ = fs::remove_file(&temp);
     result
@@ -135,7 +128,7 @@ pub(crate) fn exclusive(state: &Path, wait: Duration, operation: &str) -> Result
         .read(true)
         .write(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(&path)
         .map_err(|e| e.to_string())?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {

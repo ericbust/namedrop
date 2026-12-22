@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
+use namedrop::platform::process::CommandExt;
 use std::{
     fs,
-    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},

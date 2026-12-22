@@ -2,11 +2,15 @@
 
 > **Herdr app support is beta and under active development.** Use herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. Earlier cores copy the starter's environment into new terminals, which can attach an agent to the wrong pane. This integration supports local machines only.
 
+## Install Namedrop on Windows
+
+Follow the [Windows Desktop registration instructions](windows.md#register-with-herdr-desktop). The Windows tests use Desktop 0.1.21 and herdr-core 0.1.23.
+
 ## Install Namedrop
 
 You need:
 
-- macOS on Apple silicon. Herdr app support has not been tested on other platforms.
+- macOS on Apple silicon for the steps below.
 - herdr-core 0.1.23 or newer and Herdr app 0.1.20 or newer. To update an older core, run `hc update`.
 - Python 3.9 or newer. On macOS, `xcode-select --install` installs Python 3 with the Command Line Tools.
 - Claude Code, Codex, or both.

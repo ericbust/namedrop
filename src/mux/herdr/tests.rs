@@ -666,6 +666,7 @@ fn cwd_discovery_skips_spaces_that_cannot_own_a_linked_checkout() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn reads_run_one_command_each() {
     let mux = herdr(|args| match args {
         ["pane", "read", ..] => Ok("screen text".into()),
@@ -850,12 +851,14 @@ fn each_effect_runs_today_s_command() {
                 .to_owned(),
             "notification show Namedrop --body Sent to @b --position bottom-right".to_owned(),
             format!(
-                "plugin pane open --plugin namedrop --entrypoint agent-status --placement popup \
-                 --width 84 --height 24 {popup_env}"
+                "plugin pane open --plugin namedrop --entrypoint {} --placement popup \
+                 --width 84 --height 24 {popup_env}",
+                crate::platform::herdr_entry!("agent-status")
             ),
             format!(
-                "plugin pane open --plugin namedrop --entrypoint tour --placement popup \
-                 --width 72 --height 24 {popup_env}"
+                "plugin pane open --plugin namedrop --entrypoint {} --placement popup \
+                 --width 72 --height 24 {popup_env}",
+                crate::tour::ENTRYPOINT
             ),
             "server reload-config".to_owned(),
         ]
@@ -898,10 +901,13 @@ fn a_popup_returns_herdr_s_reply_and_an_unreadable_one_is_a_protocol_error() {
 /// the connection that opens it.
 #[test]
 fn a_popup_names_the_socket_its_spec_carries_whatever_the_connection() {
-    let argv = "plugin pane open --plugin namedrop --entrypoint tour --placement popup --width 72 \
-                --height 24 --env NAMEDROP_TARGET_WORKSPACE=w1 --env NAMEDROP_TARGET_PANE=p1 \
-                --env NAMEDROP_TARGET_TERMINAL=t1 --env NAMEDROP_TARGET_SESSION=s1 \
-                --env HERDR_PLUGIN_STATE_DIR=/state --env HERDR_SOCKET_PATH=/tmp/herdr.sock --focus";
+    let argv = format!(
+        "plugin pane open --plugin namedrop --entrypoint {} --placement popup --width 72 \
+         --height 24 --env NAMEDROP_TARGET_WORKSPACE=w1 --env NAMEDROP_TARGET_PANE=p1 \
+         --env NAMEDROP_TARGET_TERMINAL=t1 --env NAMEDROP_TARGET_SESSION=s1 \
+         --env HERDR_PLUGIN_STATE_DIR=/state --env HERDR_SOCKET_PATH=/tmp/herdr.sock --focus",
+        crate::tour::ENTRYPOINT
+    );
     for socket in ["socket-a", ""] {
         let mux = HerdrMux::new(
             Scripted {
@@ -912,7 +918,7 @@ fn a_popup_names_the_socket_its_spec_carries_whatever_the_connection() {
         );
         assert_eq!(mux.endpoint().key, socket);
         mux.apply(&tour_popup()).unwrap();
-        assert_eq!(calls(&mux), [argv]);
+        assert_eq!(calls(&mux), [argv.as_str()]);
     }
 }
 
@@ -1188,7 +1194,7 @@ fn live_pane_list() -> HerdrMux<Scripted> {
 
 #[test]
 fn an_inherited_pane_whose_shell_is_an_ancestor_is_accepted() {
-    let parent = u64::from(std::os::unix::process::parent_id());
+    let parent = u64::from(crate::platform::process::parent_id());
     assert_eq!(
         crate::verify_inherited_pane(
             &shell(Some(parent)),
@@ -1229,7 +1235,7 @@ fn an_inherited_pane_herdr_cannot_describe_is_refused_with_herdr_s_own_reason() 
 
 #[test]
 fn an_inherited_pane_herdr_names_no_foreground_group_for_is_refused() {
-    let parent = u64::from(std::os::unix::process::parent_id());
+    let parent = u64::from(crate::platform::process::parent_id());
     let error = crate::verify_inherited_pane(
         &shell_without_group(parent),
         crate::locator::Name::Herdr,

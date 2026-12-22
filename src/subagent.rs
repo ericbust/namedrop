@@ -1,6 +1,7 @@
 //! Host subagent events and independent file facts consumed by Channels.
 use crate::{AgentRuntime, AgentSessionId};
 mod maintenance;
+use crate::platform::fs::OpenOptionsExt;
 use maintenance::{CHECKPOINT_CAP, LifecycleCheckpoint};
 pub use maintenance::{FINISHED_GRACE_MS, PARENT_GRACE_MS, ParentPresence, RETENTION_MS, maintain};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, BufReader, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 
@@ -103,7 +103,7 @@ impl HostFiles for DiskFiles {
         }
         let file = std::fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
             .open(path)
             .ok()?;
         let mut limited = BufReader::new(file).take(cap as u64 + 1);
@@ -471,7 +471,7 @@ fn unique_suffix() -> String {
 }
 
 fn create_directory(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
+    use crate::platform::fs::DirBuilderExt;
     if let Some(parent) = path.parent() {
         if !parent.is_dir() {
             create_directory(parent)?;
@@ -518,7 +518,7 @@ fn publish_bytes_observed(
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(crate::platform::fs::O_NOFOLLOW)
             .open(&temporary)?;
         file.write_all(bytes)?;
         observe(PublicationStage::BeforeLink);
@@ -555,7 +555,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path, cap: u64) -> Option<T>
     }
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(path)
         .ok()?;
     let mut bytes = Vec::new();

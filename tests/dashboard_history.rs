@@ -338,12 +338,20 @@ impl Fixture {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn empty_workspace_returns_empty_page() {
     let f = Fixture::new(0, "body");
     assert_eq!(f.get(""), (200, Value::Array(vec![])));
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn unknown_and_foreign_cursors_return_404() {
     let f = Fixture::new(1, "body");
     assert_eq!(f.get("?before=missing").0, 404);
@@ -353,6 +361,10 @@ fn unknown_and_foreign_cursors_return_404() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn limits_default_and_clamp() {
     let f = Fixture::new(120, "body");
     assert_eq!(f.get("?limit=0").1.as_array().unwrap().len(), 1);
@@ -361,6 +373,10 @@ fn limits_default_and_clamp() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn malformed_and_duplicate_query_values_return_400() {
     let f = Fixture::new(1, "body");
     for query in [
@@ -376,6 +392,10 @@ fn malformed_and_duplicate_query_values_return_400() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn session_cookie_is_required_even_with_nonce() {
     let f = Fixture::new(1, "body");
     assert_eq!(f.server.get(&path(&f.key, ""), false).0, 401);
@@ -383,6 +403,10 @@ fn session_cookie_is_required_even_with_nonce() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn long_body_and_thread_fields_match_live_frame() {
     let f = Fixture::new(120, &"x".repeat(2101));
     let (_, rows) = f.get("?limit=1");
@@ -397,6 +421,10 @@ fn long_body_and_thread_fields_match_live_frame() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn planted_api_key_is_redacted() {
     let key = format!("sk-{}", "a".repeat(30));
     let f = Fixture::new(1, &format!("secret {key} tail"));
@@ -413,6 +441,10 @@ fn planted_api_key_is_redacted() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn history_reports_real_delivery_stages() {
     for stage in ["delivered", "working", "replied", "completed", "held"] {
         let f = Fixture::new(1, "request");
@@ -716,6 +748,7 @@ fn targeted_context_is_thread_and_namespace_scoped_and_uses_the_safe_projection(
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn direct_message_http_routes_keep_private_history_out_of_channel_reads() {
     let directory = TestDirectory::new();
     let state = directory.path().join("state");

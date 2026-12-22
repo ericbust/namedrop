@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::net::UnixStream;
 use std::{
     sync::Arc,
     thread::{self, JoinHandle},

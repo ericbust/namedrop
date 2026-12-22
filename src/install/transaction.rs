@@ -14,7 +14,7 @@ enum Contents {
 
 impl Contents {
     fn read(path: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::platform::fs::PermissionsExt;
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::Missing),
@@ -62,10 +62,8 @@ impl Contents {
             return Ok(());
         }
         if let Self::File(bytes, mode) = self {
-            use std::{
-                io::Write,
-                os::unix::fs::{OpenOptionsExt, PermissionsExt},
-            };
+            use crate::platform::fs::OpenOptionsExt;
+            use std::io::Write;
             fs::create_dir_all(path.parent().unwrap())?;
             let staged = super::staging_path(path).map_err(io::Error::other)?;
             let mut file = fs::OpenOptions::new()
@@ -75,13 +73,13 @@ impl Contents {
                 .open(&staged)?;
             let result = (|| {
                 file.write_all(bytes)?;
-                file.set_permissions(fs::Permissions::from_mode(*mode))?;
+                crate::platform::fs::set_file_mode(&file, *mode)?;
                 file.sync_all()?;
                 if matches!(current, Self::Directory(_)) {
                     remove(path)?;
                 }
                 fs::rename(&staged, path)?;
-                fs::File::open(path.parent().unwrap())?.sync_all()
+                crate::platform::fs::sync_directory(path.parent().unwrap())
             })();
             if result.is_err() {
                 let _ = fs::remove_file(&staged);
@@ -91,7 +89,7 @@ impl Contents {
         remove(path)?;
         match self {
             Self::Missing => Ok(()),
-            Self::Link(target) => std::os::unix::fs::symlink(target, path),
+            Self::Link(target) => crate::platform::fs::symlink(target, path),
             Self::Directory(_) | Self::File(_, _) => unreachable!(),
         }
     }
@@ -229,6 +227,8 @@ pub(crate) fn first<T>(
             .map(|(_, path)| path),
     );
     targets.extend(command::shell_startup_files(home));
+    #[cfg(windows)]
+    targets.push(home.join(".local/bin/namedrop.cmd"));
     targets.extend([
         home.join(".local/bin/namedrop"),
         config.codex(home).join("config.toml"),
@@ -296,6 +296,7 @@ mod tests {
         root
     }
 
+    #[cfg(unix)]
     #[test]
     fn restoring_regular_files_replaces_the_inode_and_preserves_mode() {
         use std::{io::Read, os::unix::fs::PermissionsExt};
@@ -349,6 +350,7 @@ mod tests {
         if std::env::var_os("NAMEDROP_TEST_SECONDARY_REPAIR").is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .env_clear()
+                .env("TMP",std::env::temp_dir())
                 .env("NAMEDROP_TEST_SECONDARY_REPAIR", "1")
                 .env("NAMEDROP_REPAIR_TRANSACTION", "1")
                 .args(["--exact", "install::transaction::tests::secondary_repair_restores_existing_registration_and_files", "--nocapture"])
@@ -577,6 +579,9 @@ mod tests {
 
     #[test]
     fn restores_settings_referent_and_its_journal() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let home = root();
         let settings = home.join("account-settings.json");
         let link = home.join(".claude/settings.json");
@@ -584,7 +589,7 @@ mod tests {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         fs::create_dir_all(journal.parent().unwrap()).unwrap();
         fs::write(&settings, "original settings").unwrap();
-        std::os::unix::fs::symlink(&settings, &link).unwrap();
+        crate::platform::fs::symlink(&settings, &link).unwrap();
         let result: Result<(), String> = first(
             &home,
             &home.join("state"),

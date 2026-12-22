@@ -354,16 +354,11 @@ fn forwarded(directory: &TestDirectory, host: AgentRuntime, output: &Value) -> S
     let executable = directory.root.join("hook-result");
     let package =
         install_integration_package(&directory.home, host, &executable, &directory.state).unwrap();
-    executable::write_executable(
-        &executable,
-        format!(
-            "#!/bin/sh\nprintf '%s' '{}'\n",
-            output.to_string().replace('\'', "'\"'\"'")
-        ),
-    );
-    let result = crate::binary::command(package.join("scripts/user-prompt-submit"))
-        .output()
-        .unwrap();
+    executable::write_stdout_executable(&executable, &output.to_string());
+    let result =
+        crate::binary::hook_command(crate::binary::hook_script(&package, "user-prompt-submit"))
+            .output()
+            .unwrap();
     assert!(result.status.success(), "{host:?}: {result:?}");
     String::from_utf8(result.stdout).unwrap()
 }
@@ -968,16 +963,13 @@ fn an_incoming_task_reaches_both_hosts_with_the_roster_and_only_claude_with_the_
                 host == AgentRuntime::ClaudeCode,
             ),
         ] {
-            executable::write_executable(
-                &executable,
-                format!(
-                    "#!/bin/sh\nprintf '%s' '{}'\n",
-                    output.replace('\'', "'\"'\"'")
-                ),
-            );
-            let result = crate::binary::command(installed.join("scripts/user-prompt-submit"))
-                .output()
-                .unwrap();
+            executable::write_stdout_executable(&executable, &output);
+            let result = crate::binary::hook_command(crate::binary::hook_script(
+                &installed,
+                "user-prompt-submit",
+            ))
+            .output()
+            .unwrap();
             assert!(result.status.success(), "{package}: {result:?}");
             assert_eq!(
                 String::from_utf8(result.stdout).unwrap(),
@@ -1464,16 +1456,11 @@ fn a_leading_mention_that_misses_keeps_its_guidance_and_gains_the_roster() {
         let package =
             install_integration_package(&installation.home, host, &executable, &installation.state)
                 .unwrap();
-        executable::write_executable(
-            &executable,
-            format!(
-                "#!/bin/sh\nprintf '%s' '{}'\n",
-                serialized.replace('\'', "'\"'\"'")
-            ),
-        );
-        let result = crate::binary::command(package.join("scripts/user-prompt-submit"))
-            .output()
-            .unwrap();
+        executable::write_stdout_executable(&executable, &serialized);
+        let result =
+            crate::binary::hook_command(crate::binary::hook_script(&package, "user-prompt-submit"))
+                .output()
+                .unwrap();
         assert_eq!(
             String::from_utf8(result.stdout).unwrap(),
             serialized,
@@ -1792,16 +1779,13 @@ fn both_installed_wrappers_forward_a_roster_and_only_claude_forwards_the_attesta
             (&attestation, forwards_attestation),
             (&unknown, false),
         ] {
-            executable::write_executable(
-                &executable,
-                format!(
-                    "#!/bin/sh\nprintf '%s' '{}'\n",
-                    output.replace('\'', "'\"'\"'")
-                ),
-            );
-            let result = crate::binary::command(package.join("scripts/user-prompt-submit"))
-                .output()
-                .unwrap();
+            executable::write_stdout_executable(&executable, output);
+            let result = crate::binary::hook_command(crate::binary::hook_script(
+                &package,
+                "user-prompt-submit",
+            ))
+            .output()
+            .unwrap();
             assert!(result.status.success(), "{runtime:?}: {result:?}");
             assert_eq!(
                 String::from_utf8(result.stdout).unwrap(),
@@ -1816,16 +1800,11 @@ fn both_installed_wrappers_forward_a_roster_and_only_claude_forwards_the_attesta
         // The session-start wrapper forwards the policy and nothing else: not a
         // roster, whose event differs, and not an unknown context.
         for (output, forward) in [(&policy, true), (&roster, false), (&unknown, false)] {
-            executable::write_executable(
-                &executable,
-                format!(
-                    "#!/bin/sh\nprintf '%s' '{}'\n",
-                    output.replace('\'', "'\"'\"'")
-                ),
-            );
-            let result = crate::binary::command(package.join("scripts/session-start"))
-                .output()
-                .unwrap();
+            executable::write_stdout_executable(&executable, output);
+            let result =
+                crate::binary::hook_command(crate::binary::hook_script(&package, "session-start"))
+                    .output()
+                    .unwrap();
             assert!(result.status.success(), "{runtime:?}: {result:?}");
             assert_eq!(
                 String::from_utf8(result.stdout).unwrap(),
@@ -1868,6 +1847,7 @@ fn app_server_notice(directory: &TestDirectory) -> String {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn only_the_codex_session_start_wrapper_forwards_the_shared_app_server_notice_exactly() {
     let directory = TestDirectory::new();
     let notice = app_server_notice(&directory);
@@ -1885,23 +1865,28 @@ fn only_the_codex_session_start_wrapper_forwards_the_shared_app_server_notice_ex
         (AgentRuntime::ClaudeCode, notice.clone(), false),
         {
             let mut composed: Value = serde_json::from_str(&notice).unwrap();
-            composed["systemMessage"] = format!("{}\nNamedrop 9.0.0 is available (you have {}). Update: herdr plugin action invoke update --plugin namedrop", composed["systemMessage"].as_str().unwrap(), env!("CARGO_PKG_VERSION")).into();
+            composed["systemMessage"] = format!(
+                "{}\nNamedrop 9.0.0 is available (you have {}). Update: {}",
+                composed["systemMessage"].as_str().unwrap(),
+                env!("CARGO_PKG_VERSION"),
+                if cfg!(windows) {
+                    "herdr plugin action invoke update-windows --plugin namedrop"
+                } else {
+                    "herdr plugin action invoke update --plugin namedrop"
+                }
+            )
+            .into();
             (AgentRuntime::Codex, composed.to_string(), true)
         },
     ] {
         let package =
             install_integration_package(&directory.home, runtime, &executable, &directory.state)
                 .unwrap();
-        executable::write_executable(
-            &executable,
-            format!(
-                "#!/bin/sh\nprintf '%s' '{}'\n",
-                output.replace('\'', "'\"'\"'")
-            ),
-        );
-        let result = crate::binary::command(package.join("scripts/session-start"))
-            .output()
-            .unwrap();
+        executable::write_stdout_executable(&executable, &output);
+        let result =
+            crate::binary::hook_command(crate::binary::hook_script(&package, "session-start"))
+                .output()
+                .unwrap();
         assert!(result.status.success(), "{runtime:?}: {result:?}");
         assert_eq!(
             String::from_utf8(result.stdout).unwrap(),
@@ -1922,17 +1907,44 @@ fn the_claude_session_start_wrapper_keeps_the_installed_hook_command() {
         &directory.state,
     )
     .unwrap();
-    let wrapper = fs::read_to_string(package.join("scripts/session-start")).unwrap();
+    let wrapper =
+        fs::read_to_string(crate::binary::hook_script(&package, "session-start")).unwrap();
+    #[cfg(unix)]
     assert!(wrapper.starts_with(&format!(
         "#!/bin/sh\noutput=$(NAMEDROP_HOOK_RUNTIME=claude-code '{}' hook session-start --state-directory '{}' 2>/dev/null) || exit 0\n",
         executable.display(), directory.state.display()
     )));
+    #[cfg(windows)]
+    {
+        assert!(
+            wrapper.contains("hook session-start --state-directory"),
+            "{wrapper}"
+        );
+        assert!(
+            wrapper.contains(&executable.display().to_string()),
+            "{wrapper}"
+        );
+        assert!(
+            wrapper.contains(&directory.state.display().to_string()),
+            "{wrapper}"
+        );
+        assert!(
+            wrapper.contains("$psi.EnvironmentVariables['NAMEDROP_HOOK_RUNTIME'] = 'claude-code'"),
+            "{wrapper}"
+        );
+    }
 }
 
 #[test]
 fn the_app_server_notice_stays_silent_outside_a_server_and_for_other_input() {
+    let startup = r#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}"#;
+    assert_eq!(
+        execute_codex_app_server_hook(startup, namedrop::mux::MuxKind::Herdr),
+        namedrop::test_expected_server_notice()
+    );
     for input in [
-        r#"{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}"#,
+        r#"{"hook_event_name":"SessionStart","source":"clear","session_id":"s1"}"#,
+        r#"{"hook_event_name":"SessionStart","source":"compact","session_id":"s1"}"#,
         r#"{"hook_event_name":"UserPromptSubmit","prompt":"hello","session_id":"s1"}"#,
         "garbage",
     ] {

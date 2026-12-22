@@ -908,6 +908,10 @@ fn an_empty_origin_description_is_rejected() {
 /// containment actually blocks a tool call is live evidence recorded in
 /// `.unlazy/agent-status/reports/model.md`, not something a fake can show.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Unix shell model fixture. Windows runs a native executable in the AppContainer tests"
+)]
 fn codex_runs_contained_by_a_child_only_sandbox() {
     respond(
         "codexrun",
@@ -1090,6 +1094,7 @@ fn the_claude_worker_disables_extended_thinking() {
 /// in a subprocess with them set, which also avoids mutating process-global
 /// environment while the rest of the suite runs in parallel threads.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_seeded_parent_environment_is_stripped_and_overridden() {
     const MARKER: &str = "NAMEDROP_TEST_SEEDED_PARENT";
     const SEEDED_THINKING: &str = "99999";
@@ -1278,6 +1283,10 @@ fn suggests_a_persona_from_the_name_and_the_draft() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Unix shell model fixture. Windows runs a native executable in the AppContainer tests"
+)]
 fn suggests_a_persona_on_codex_under_the_same_containment() {
     respond(
         "persona_codex",

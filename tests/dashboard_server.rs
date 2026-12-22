@@ -13,12 +13,14 @@ use namedrop::{
     ActorKind, AgentSessionId, DeliveryId, MessageDraft, MessageId, MessageRecipientDraft,
     MutationAttribution, PaneAddressId, PaneBindingId, StateNamespace, StateStore, ThreadId,
 };
+#[cfg(unix)]
+use std::process::Command;
 use std::{
     fs,
     io::{Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -43,7 +45,7 @@ impl Server {
         idle_ms: Option<u64>,
         after_publish: impl FnOnce(&mut Child),
     ) -> Self {
-        use std::os::unix::fs::OpenOptionsExt;
+        use namedrop::platform::fs::OpenOptionsExt;
         fs::create_dir_all(state.join("dashboard")).unwrap();
         let credentials = ["token", "session"].map(|name| {
             let path = state.join("dashboard").join(name);
@@ -55,10 +57,7 @@ impl Server {
             {
                 Ok(mut file) => {
                     let mut bytes = [0; 32];
-                    fs::File::open("/dev/urandom")
-                        .unwrap()
-                        .read_exact(&mut bytes)
-                        .unwrap();
+                    namedrop::platform::fill_random(&mut bytes).unwrap();
                     let secret = namedrop::lower_hex(&bytes);
                     file.write_all(secret.as_bytes()).unwrap();
                     secret
@@ -308,10 +307,9 @@ fn state(directory: &TestDirectory) -> PathBuf {
 }
 
 fn mint_entry(state: &Path) -> String {
-    use std::os::unix::fs::PermissionsExt;
     let entries = state.join("dashboard/entry");
     fs::create_dir_all(&entries).unwrap();
-    fs::set_permissions(&entries, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&entries, 0o700).unwrap();
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let nonce = format!(
         "{:016x}{:016x}",
@@ -554,6 +552,7 @@ fn the_server_releases_the_update_gate_and_restarts_for_an_update() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn the_server_stops_once_its_last_tab_closes() {
     let directory = TestDirectory::new();
     let ns = seed(&state(&directory), "w1", &["a"]);
@@ -607,6 +606,39 @@ fn port_of(data: &serde_json::Value) -> u16 {
     authority.split('/').next().unwrap().parse().unwrap()
 }
 
+/// Windows reads no other process's command line, so there the server is
+/// the one `server.json` names.
+#[cfg(windows)]
+fn recorded_server(state: &Path) -> Option<u32> {
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.join("dashboard/server.json")).ok()?).ok()?;
+    let pid = u32::try_from(record["pid"].as_u64()?).ok()?;
+    (namedrop::platform::liveness(pid) != namedrop::platform::Liveness::Gone).then_some(pid)
+}
+
+#[cfg(windows)]
+fn live_servers(state: &Path) -> usize {
+    usize::from(recorded_server(state).is_some())
+}
+
+/// Stops the servers for `state`, as `pkill` with `signal` does.
+#[cfg(unix)]
+fn signal_servers(state: &Path, signal: Option<&str>) {
+    let _ = Command::new("pkill")
+        .args(signal)
+        .args(["-f", &format!("{} dashboard-server", state.display())])
+        .status();
+}
+
+/// Windows has no signals, so the recorded server ends at once.
+#[cfg(windows)]
+fn signal_servers(state: &Path, _signal: Option<&str>) {
+    if let Some(pid) = recorded_server(state) {
+        namedrop::platform::kill(pid);
+    }
+}
+
+#[cfg(unix)]
 fn live_servers(state: &Path) -> usize {
     let output = Command::new("pgrep")
         .args(["-f", &format!("{} dashboard-server", state.display())])
@@ -620,9 +652,7 @@ struct StopOnDrop(PathBuf);
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        let _ = Command::new("pkill")
-            .args(["-f", &format!("{} dashboard-server", self.0.display())])
-            .status();
+        signal_servers(&self.0, None);
         eventually(Duration::from_secs(5), || {
             (live_servers(&self.0) == 0).then_some(())
         });
@@ -630,6 +660,7 @@ impl Drop for StopOnDrop {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn every_workspace_shares_one_server_with_its_own_page() {
     let directory = TestDirectory::new();
     let state = state(&directory);
@@ -664,6 +695,7 @@ fn every_workspace_shares_one_server_with_its_own_page() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn an_entry_link_works_once_and_carries_no_lasting_secret() {
     let directory = TestDirectory::new();
     let state = state(&directory);
@@ -995,6 +1027,7 @@ fn record_tailscale(state: &Path, phase: &str, backend_port: u16) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn a_server_with_tailscale_access_outlives_the_idle_limit_and_a_local_one_stops() {
     let directory = TestDirectory::new();
     let tailnet_state = directory.path().join("tailnet/state");
@@ -1050,13 +1083,7 @@ fn channels(root: &Path, extra: &[&str]) -> std::process::Output {
 }
 
 fn stop_servers(state: &Path, signal: &str) {
-    let _ = Command::new("pkill")
-        .args([
-            signal,
-            "-f",
-            &format!("{} dashboard-server", state.display()),
-        ])
-        .status();
+    signal_servers(state, Some(signal));
     assert!(
         eventually(Duration::from_secs(5), || (live_servers(state) == 0)
             .then_some(()))
@@ -1066,7 +1093,7 @@ fn stop_servers(state: &Path, signal: &str) {
 
 #[test]
 fn the_idle_setting_is_saved_reported_and_kept_across_a_server_restart() {
-    use std::os::unix::fs::PermissionsExt;
+    use namedrop::platform::fs::PermissionsExt;
     let directory = TestDirectory::new();
     let state = state(&directory);
     let _stop = StopOnDrop(state.clone());
@@ -1147,6 +1174,7 @@ fn herdr_startup(root: &Path) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn herdr_startup_starts_the_server_again_only_while_tailscale_access_is_on() {
     let directory = TestDirectory::new();
     let state = state(&directory);
@@ -1198,6 +1226,7 @@ fn herdr_startup_starts_the_server_again_only_while_tailscale_access_is_on() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn herdr_startup_leaves_the_server_to_a_tailscale_operation_in_progress() {
     let directory = TestDirectory::new();
     let state = state(&directory);
@@ -1246,6 +1275,7 @@ fn herdr_startup_leaves_the_server_to_a_tailscale_operation_in_progress() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn herdr_startup_waits_a_minute_before_it_retries_a_port_another_program_holds() {
     let directory = TestDirectory::new();
     let state = state(&directory);
@@ -1319,6 +1349,7 @@ fn herdr_startup_waits_a_minute_before_it_retries_a_port_another_program_holds()
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "counts its servers with pgrep")]
 fn racing_opens_converge_on_one_server() {
     let directory = TestDirectory::new();
     let state = state(&directory);

@@ -294,7 +294,7 @@ When A's agent answers a reply from `@codex@devbox`, its answer goes back to `@c
 
 ## Set up the machine that receives
 
-Do these steps on B, the machine whose agent A mentions. B runs Linux or macOS. Windows is out of scope.
+Do these steps on B, the machine whose agent A mentions. B runs Linux or macOS. Windows support is in development, as [Namedrop on Windows](windows.md) describes.
 
 1. If B is a Linux machine that you reach with ssh and that has no Rex yet, set up its Rex server from A:
 

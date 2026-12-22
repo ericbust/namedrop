@@ -788,10 +788,10 @@ pub(super) fn effect_commands(effect: &Effect) -> Vec<Vec<String>> {
 fn popup_args(popup: &PopupSpec) -> Vec<String> {
     let screen = popup.screen;
     let (entrypoint, width, height) = match screen {
-        PopupScreen::Name => ("naming", "72", "20"),
-        PopupScreen::Manage => ("management", "72", "24"),
-        PopupScreen::Doctor => ("doctor", "72", "24"),
-        PopupScreen::Status => ("agent-status", "84", "24"),
+        PopupScreen::Name => (crate::platform::herdr_entry!("naming"), "72", "20"),
+        PopupScreen::Manage => (crate::platform::herdr_entry!("management"), "72", "24"),
+        PopupScreen::Doctor => (crate::platform::herdr_entry!("doctor"), "72", "24"),
+        PopupScreen::Status => (crate::platform::herdr_entry!("agent-status"), "84", "24"),
         PopupScreen::Tour => (
             crate::tour::ENTRYPOINT,
             crate::tour::POPUP_WIDTH,

@@ -12,11 +12,11 @@
 //! block's record keeps that prompt's text, so delivery can tell it from a
 //! draft the person typed.
 
+use crate::platform::fs::OpenOptionsExt;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -70,7 +70,7 @@ fn write(path: &Path, text: &str) {
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(&next)
         .and_then(|mut file| file.write_all(text.as_bytes()));
     if written.is_ok() {
@@ -86,7 +86,7 @@ fn edge_times(state: &Path, socket: &str, session: &str, edge: TurnEdge) -> Opti
     let mut text = String::new();
     fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(edge_path(state, socket, session, edge))
         .ok()?
         .take(64)
@@ -180,7 +180,7 @@ fn restored_at(state: &Path, socket: &str, session: &str) -> Option<(u64, String
     let mut text = String::new();
     fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(record_path(state, socket, session, RESTORED))
         .ok()?
         .take(RESTORED_MAX_BYTES as u64 + 32)

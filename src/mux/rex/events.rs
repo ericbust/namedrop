@@ -1,24 +1,22 @@
 //! The Rex bridge's stream: one control connection attached to every session
 //! of a server, whose events decode into the lifecycle events the status
 //! worker handles, and the coalescing that bounds what the bridge queues.
-
 use super::{
     binding::Bindings,
     control::Control,
     control::{Connection, Fault, Limits},
     local,
 };
+use crate::platform::net::LocalStream;
 use crate::{
     SpaceId,
     mux::{Budget, MuxEvent, PaneId, PaneSlot},
 };
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::{
     io,
-    os::{
-        fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
-        unix::net::UnixStream,
-    },
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -26,12 +24,14 @@ use std::{
 
 /// A stop request that a signal handler can make: a flag, and a pipe whose
 /// byte wakes a stream waiting in `poll(2)`.
+#[cfg(unix)]
 pub(crate) struct Wake {
     set: AtomicBool,
     read: OwnedFd,
     write: OwnedFd,
 }
 
+#[cfg(unix)]
 impl Wake {
     pub(crate) fn new() -> io::Result<Self> {
         let mut fds = [0; 2];
@@ -92,6 +92,60 @@ impl Wake {
 
     pub(super) fn fd(&self) -> BorrowedFd<'_> {
         self.read.as_fd()
+    }
+}
+
+/// A stop request: a flag, and a manual-reset event that wakes a sleeper or
+/// cancels pending pipe I/O. Safe to call from a console control handler
+/// without locking.
+#[cfg(windows)]
+pub(crate) struct Wake {
+    set: AtomicBool,
+    event: crate::platform::net::WakeEvent,
+}
+
+#[cfg(windows)]
+impl Wake {
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self {
+            set: AtomicBool::new(false),
+            event: crate::platform::net::WakeEvent::new()?,
+        })
+    }
+
+    pub(crate) fn wake(&self) {
+        self.set.store(true, Ordering::SeqCst);
+        self.event.signal();
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.set.load(Ordering::SeqCst)
+    }
+
+    /// Waits `within`, or less once a stop is requested, and says whether
+    /// one was.
+    pub(crate) fn sleep(&self, within: Duration) -> bool {
+        if !self.is_set() {
+            let _ = self.event.wait(within);
+        }
+        self.is_set()
+    }
+
+    pub(super) fn event(&self) -> &crate::platform::net::WakeEvent {
+        &self.event
+    }
+}
+
+impl Wake {
+    fn interruptible<T>(&self, operation: impl FnOnce() -> T) -> T {
+        #[cfg(unix)]
+        {
+            operation()
+        }
+        #[cfg(windows)]
+        {
+            crate::platform::net::with_cancel_event(&self.set, Some(self.event()), operation)
+        }
     }
 }
 
@@ -157,65 +211,69 @@ impl<'a> RexEvents<'a> {
         wake: &'a Wake,
         liveness: Liveness,
     ) -> Result<Self, String> {
-        let stream = UnixStream::connect(socket)
+        let stream = LocalStream::connect(socket)
             .map_err(|error| format!("could not reach Rex at {}: {error}", socket.display()))?;
         Self::over(stream, socket, state, wake, liveness)
     }
 
     /// `open` over a stream already connected to `socket`.
     fn over(
-        stream: UnixStream,
+        stream: LocalStream,
         socket: &Path,
         state: &Path,
         wake: &'a Wake,
         liveness: Liveness,
     ) -> Result<Self, String> {
-        let (mut connection, peer) = local::open(
-            stream,
-            Limits {
-                budget: Box::new(|| Ok(Budget::ADAPTER_DEFAULT)),
-                cancelled: &wake.set,
-            },
-        )
-        .map_err(said)?;
-        let server = local::prove_local(socket, &mut connection, peer).map_err(said)?;
-        connection
-            .request("session.attach_all", Some(json!({"event_scope": "all"})))
+        wake.interruptible(|| {
+            let (mut connection, peer) = local::open(
+                stream,
+                Limits {
+                    budget: Box::new(|| Ok(Budget::ADAPTER_DEFAULT)),
+                    cancelled: &wake.set,
+                },
+            )
             .map_err(said)?;
-        // A server that will not take the relay still has its lifecycle
-        // events bridged, and the relay's callers find no client to call.
-        let _ = connection
-            .request("client.set_label", Some(json!({"label": "namedrop"})))
-            .and_then(|_| {
-                connection.request(
-                    "client.keymap",
-                    Some(json!({
-                        "actions": [{"name": RELAY_ACTION, "kind": "client",
-                            "title": "Namedrop relay", "args": relay_schema()}],
-                        "server_actions": "none",
-                    })),
-                )
-            });
-        Ok(Self {
-            heard: (connection.frames(), Instant::now()),
-            connection,
-            wake,
-            bindings: Bindings::new(state),
-            host_id: server.host_id,
-            liveness,
-            pinged: None,
+            let server = local::prove_local(socket, &mut connection, peer).map_err(said)?;
+            connection
+                .request("session.attach_all", Some(json!({"event_scope": "all"})))
+                .map_err(said)?;
+            // A server that will not take the relay still has its lifecycle
+            // events bridged, and the relay's callers find no client to call.
+            let _ = connection
+                .request("client.set_label", Some(json!({"label": "namedrop"})))
+                .and_then(|_| {
+                    connection.request(
+                        "client.keymap",
+                        Some(json!({
+                            "actions": [{"name": RELAY_ACTION, "kind": "client",
+                                "title": "Namedrop relay", "args": relay_schema()}],
+                            "server_actions": "none",
+                        })),
+                    )
+                });
+            Ok(Self {
+                heard: (connection.frames(), Instant::now()),
+                connection,
+                wake,
+                bindings: Bindings::new(state),
+                host_id: server.host_id,
+                liveness,
+                pinged: None,
+            })
         })
     }
 
     /// Answers the relay call `call_id` with `result`.
     pub(crate) fn reply(&mut self, call_id: &str, result: Value) -> Result<(), String> {
-        self.connection
-            .request(
-                "client.reply",
-                Some(json!({"call_id": call_id, "result": result})),
-            )
-            .map(drop)
-            .map_err(said)
+        self.wake.interruptible(|| {
+            self.connection
+                .request(
+                    "client.reply",
+                    Some(json!({"call_id": call_id, "result": result})),
+                )
+                .map(drop)
+                .map_err(said)
+        })
     }
 
     /// The server's `host_id`, as its status reported it.
@@ -239,7 +297,8 @@ impl<'a> RexEvents<'a> {
                 None => {
                     let quiet_until = self.heard.1 + self.liveness.quiet;
                     if now >= quiet_until {
-                        if let Err(fault) = self.connection.ping() {
+                        let pinged = self.wake.interruptible(|| self.connection.ping());
+                        if let Err(fault) = pinged {
                             return Next::Ended(said(fault));
                         }
                         self.pinged = Some(now);
@@ -256,7 +315,13 @@ impl<'a> RexEvents<'a> {
                 Some(at) => at + self.liveness.answer,
             };
             let deadline = until.map_or(alive_until, |until| until.min(alive_until));
-            match self.connection.wait_event(Some(deadline), self.wake.fd()) {
+            #[cfg(unix)]
+            let result = self.connection.wait_event(Some(deadline), self.wake.fd());
+            #[cfg(windows)]
+            let result = self
+                .connection
+                .wait_event(Some(deadline), self.wake.event());
+            match result {
                 Ok(Some(event)) => {
                     if let Some(perform) = perform(&event.payload) {
                         return Next::Perform(perform);
@@ -311,6 +376,89 @@ impl<'a> RexEvents<'a> {
             _ => None,
         }
     }
+}
+
+#[cfg(test)]
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a disposable Rex server on NAMEDROP_REX_LIVE"]
+fn windows_live_rex_events() {
+    let path = std::path::PathBuf::from(std::env::var_os("NAMEDROP_REX_LIVE").unwrap());
+    assert!(crate::platform::net::local_pipe(&path));
+    let state = std::env::temp_dir().join(format!("nd-rex-events-{}", std::process::id()));
+    std::fs::create_dir(&state).unwrap();
+    let wake = Wake::new().unwrap();
+    let mut events = RexEvents::open(&path, &state, &wake, Liveness::REX).unwrap();
+    assert!(events.host_id().is_some());
+    assert_eq!(events.next(Duration::from_millis(40)), Next::Quiet);
+    let rex = |args: &[&str]| {
+        let output = std::process::Command::new("rex")
+            .args(["--autostart=false", "-S"])
+            .arg(&path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let id = rex(&[
+        "session",
+        "new",
+        "--shell=none",
+        "--",
+        "cmd.exe",
+        "/d",
+        "/q",
+    ]);
+    assert!(id.starts_with("session:"), "{id}");
+    let api = |method: &str, args: Value| -> Value {
+        serde_json::from_str(&rex(&["api", "call", method, &args.to_string()])).unwrap()
+    };
+    let view = api("session.view", json!({"session_id": id}));
+    let block = view["windows"][0]["focused_block_id"].as_str().unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    let (pid, incarnation) = loop {
+        let process = api(
+            "com.superlogical.terminal.process",
+            json!({"session_id": id, "block_id": block, "args": {}}),
+        );
+        if let Some(pid) = process["foreground"]["pid"].as_u64() {
+            let pid = u32::try_from(pid).unwrap();
+            let image = crate::platform::process_executable(pid).unwrap();
+            assert!(image.ends_with("cmd.exe"), "{image:?}");
+            let token = crate::test_process_incarnation(pid).expect("live Rex foreground");
+            assert_eq!(crate::test_process_incarnation(pid).as_ref(), Some(&token));
+            break (pid, token);
+        }
+        assert!(Instant::now() < until, "no foreground in {process}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    rex(&["session", "kill", &id]);
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        match events.next(end.saturating_duration_since(Instant::now())) {
+            Next::Event(MuxEvent::SpaceClosed(space)) if space == SpaceId::new(&id) => break,
+            Next::Event(_) if Instant::now() < end => continue,
+            other => panic!("expected session close for {id}, got {other:?}"),
+        }
+    }
+    while crate::test_process_incarnation(pid).as_ref() == Some(&incarnation) {
+        assert!(
+            Instant::now() < end,
+            "closed pane still reports its process"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wake.wake();
+    assert!(matches!(
+        events.next(Duration::from_secs(1)),
+        Next::Ended(_)
+    ));
+    std::fs::remove_dir_all(state).unwrap();
 }
 
 /// The relay action's arguments, which Rex checks before it hands a call on.
@@ -480,10 +628,219 @@ impl Pending {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::mux::rex::control::windows_tests::{Server, scripted_pipe};
+    use std::{
+        fs,
+        io::Read,
+        path::PathBuf,
+        sync::atomic::AtomicU64,
+        thread::{self, JoinHandle},
+    };
+
+    static NEXT_STATE: AtomicU64 = AtomicU64::new(0);
+
+    struct TempState(PathBuf);
+
+    impl TempState {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "namedrop-win-rex-events-{}-{}",
+                std::process::id(),
+                NEXT_STATE.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempState {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn serve_local<T: Send + 'static>(
+        host_id: &'static str,
+        script: impl FnOnce(&mut Server) -> T + Send + 'static,
+    ) -> (PathBuf, LocalStream, JoinHandle<T>) {
+        scripted_pipe(4096, move |server, pipe_path| {
+            server.welcome();
+            let status = server.message();
+            assert_eq!(status["method"], "server.status");
+            server.send(json!({
+                "type": "response",
+                "id": status["id"],
+                "seq": 0,
+                "payload": {
+                    "pid": std::process::id(),
+                    "host_id": host_id,
+                    "listeners": [{
+                        "primary": true,
+                        "transport": "named_pipe",
+                        "addresses": [pipe_path.to_str().unwrap()],
+                    }],
+                },
+            }));
+            for method in ["session.attach_all", "client.set_label", "client.keymap"] {
+                let req = server.message();
+                assert_eq!(req["method"], method);
+                let payload = if method == "session.attach_all" {
+                    json!({"sessions": []})
+                } else {
+                    json!({})
+                };
+                server.send(json!({
+                    "type": "response",
+                    "id": req["id"],
+                    "seq": 0,
+                    "payload": payload,
+                }));
+            }
+            script(server)
+        })
+    }
+
+    #[test]
+    fn windows_rex_events_streams_lifecycle_and_wakes_immediately_on_cancel() {
+        let state = TempState::new();
+        let wake = Wake::new().unwrap();
+        let (pipe_path, client, server) = serve_local("win-host", |server| {
+            server.send(json!({
+                "type": "event",
+                "seq": 1,
+                "payload": {
+                    "type": "session_destroyed",
+                    "payload": {"session_id": "session:win-1"},
+                },
+            }));
+            server.close_code()
+        });
+        let mut events = RexEvents::over(client, &pipe_path, &state.0, &wake, Liveness::REX)
+            .expect("verified local pipe should attach");
+        assert_eq!(events.host_id(), Some("win-host"));
+        assert_eq!(
+            events.next(Duration::from_secs(2)),
+            Next::Event(MuxEvent::SpaceClosed(SpaceId::new("session:win-1")))
+        );
+
+        let woken = thread::scope(|scope| {
+            let waker = scope.spawn(|| {
+                thread::sleep(Duration::from_millis(80));
+                let at = Instant::now();
+                wake.wake();
+                at
+            });
+            assert_eq!(
+                events.next(Duration::from_secs(10)),
+                Next::Ended("stopped".to_owned())
+            );
+            Instant::now().saturating_duration_since(waker.join().unwrap())
+        });
+        assert!(woken < Duration::from_millis(250), "{woken:?}");
+        assert!(wake.is_set());
+        drop(events);
+        assert_eq!(server.join().unwrap(), Some(1000));
+
+        // Verify Wake::sleep timeout and immediate wake.
+        let sleeper = Wake::new().unwrap();
+        let started = Instant::now();
+        assert!(!sleeper.sleep(Duration::from_millis(60)));
+        assert!(started.elapsed() >= Duration::from_millis(45));
+        let slept = thread::scope(|scope| {
+            let waker = scope.spawn(|| {
+                thread::sleep(Duration::from_millis(60));
+                let at = Instant::now();
+                sleeper.wake();
+                at
+            });
+            assert!(sleeper.sleep(Duration::from_secs(5)));
+            Instant::now().saturating_duration_since(waker.join().unwrap())
+        });
+        assert!(slept < Duration::from_millis(200), "{slept:?}");
+    }
+
+    #[test]
+    fn windows_rex_events_reply_cancels_when_server_stalls_reading() {
+        let state = TempState::new();
+        let wake = Wake::new().unwrap();
+        let (pipe_path, client, server) = serve_local("win-host", |server| {
+            // Stall reading until the client cancels and drops the pipe.
+            thread::sleep(Duration::from_millis(500));
+            let mut rest = Vec::new();
+            let _ = server.stream.read_to_end(&mut rest);
+            rest.len()
+        });
+        let mut events = RexEvents::over(client, &pipe_path, &state.0, &wake, Liveness::REX)
+            .expect("verified local pipe should attach");
+        let payload = json!({"blob": "x".repeat(512 * 1024)});
+        let late = thread::scope(|scope| {
+            let waker = scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                let at = Instant::now();
+                wake.wake();
+                at
+            });
+            assert_eq!(events.reply("call-1", payload), Err("stopped".to_owned()));
+            Instant::now().saturating_duration_since(waker.join().unwrap())
+        });
+        assert!(late < Duration::from_millis(250), "{late:?}");
+        drop(events);
+        let received = server.join().unwrap();
+        assert!(
+            received < 512 * 1024,
+            "cancelled reply must not finish: {received}"
+        );
+    }
+
+    #[test]
+    fn windows_rex_events_liveness_ping_keeps_alive_on_pong_and_ends_on_silence() {
+        let liveness = Liveness {
+            quiet: Duration::from_millis(80),
+            answer: Duration::from_millis(120),
+        };
+        for answers in [false, true] {
+            let state = TempState::new();
+            let wake = Wake::new().unwrap();
+            let (pipe_path, client, server) = serve_local("win-host", move |server| {
+                let (opcode, payload) = server.next_client_frame().unwrap();
+                assert_eq!(opcode, 0x9, "expected ping");
+                if answers {
+                    server.send_frame(0xA, &payload);
+                }
+                let after = server.next_client_frame().map(|(opcode, _)| opcode);
+                if answers {
+                    // Keep the pipe open until the client's quiet wait finishes.
+                    let _ = server.next_client_frame();
+                }
+                after
+            });
+            let mut events = RexEvents::over(client, &pipe_path, &state.0, &wake, liveness)
+                .expect("verified local pipe should attach");
+            let next = events.next(Duration::from_millis(360));
+            drop(events);
+            let after = server.join().unwrap();
+            if answers {
+                assert_eq!(next, Next::Quiet);
+                assert_eq!(after, Some(0x9), "silent again, so it pings again");
+            } else {
+                assert_eq!(
+                    next,
+                    Next::Ended("the server sent nothing for 0.12 s after a ping".to_owned())
+                );
+            }
+        }
+    }
+}
 
 /// A scripted server for tests outside this module.
 #[cfg(test)]
+#[cfg(unix)]
 pub(crate) mod tests_support {
     use super::{Liveness, RexEvents, Wake};
     use crate::mux::rex::control::tests::Server;

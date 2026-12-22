@@ -219,7 +219,12 @@ fn confirm(home: &Path, state: &Path, old: &Path) -> Value {
                 .unix_socket()
                 .ok_or("Rex registration names no Unix socket")?;
             let down = match crate::mux::rex::peer_within(socket, Duration::from_millis(20)) {
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => {
+                Err(e)
+                    if matches!(
+                        crate::platform::errno(&e),
+                        Some(libc::ENOENT | libc::ECONNREFUSED)
+                    ) =>
+                {
                     true
                 }
                 Err(e) => return Err(e.to_string()),
@@ -292,7 +297,9 @@ pub(crate) fn predecessor_warnings(home: &Path, state: &Path) -> Vec<String> {
     }).collect()
 }
 
+// Each test stands up a Rex server on a Unix socket.
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::{

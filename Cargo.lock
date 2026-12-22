@@ -352,6 +352,7 @@ dependencies = [
  "sha2",
  "toml_edit",
  "unicode-width",
+ "windows-sys",
 ]
 
 [[package]]

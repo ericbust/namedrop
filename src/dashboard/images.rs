@@ -4,11 +4,11 @@
 //! the file's absolute path, so an agent opens it with its ordinary file
 //! tools. The file is named by the SHA-256 of its bytes and its real type.
 
+use crate::platform::fs::OpenOptionsExt;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime},
@@ -130,7 +130,7 @@ pub(crate) fn save(state: &Path, bytes: &[u8], now: SystemTime) -> Result<Name, 
     };
     let directory = directory(state);
     fs::create_dir_all(&directory).map_err(SaveError::Io)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).map_err(SaveError::Io)?;
+    crate::platform::fs::set_mode(&directory, 0o700).map_err(SaveError::Io)?;
     let target = directory.join(name.as_str());
     if let Ok(known) = OpenOptions::new().write(true).open(&target)
         && known
@@ -158,7 +158,41 @@ pub(crate) fn save(state: &Path, bytes: &[u8], now: SystemTime) -> Result<Name, 
             file.set_modified(now)?;
             file.sync_all()
         })
-        .and_then(|()| fs::rename(&temporary, &target));
+        .and_then(|()| {
+            #[cfg(windows)]
+            {
+                // Windows can deny replacement while another upload has the
+                // destination open. Only accept a concurrent winner after
+                // checking its contents through the same handle we refresh.
+                match fs::rename(&temporary, &target) {
+                    Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                        use std::io::Read;
+                        let Ok(mut winner) = OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .custom_flags(crate::platform::fs::O_NOFOLLOW)
+                            .open(&target)
+                        else {
+                            return Err(error);
+                        };
+                        let metadata = winner.metadata()?;
+                        if !metadata.is_file() || metadata.len() != bytes.len() as u64 {
+                            return Err(error);
+                        }
+                        let mut actual = vec![0; bytes.len()];
+                        winner.read_exact(&mut actual)?;
+                        if actual != bytes {
+                            return Err(error);
+                        }
+                        winner.set_modified(now)?;
+                        fs::remove_file(&temporary)
+                    }
+                    result => result,
+                }
+            }
+            #[cfg(unix)]
+            fs::rename(&temporary, &target)
+        });
     if let Err(error) = written {
         let _ = fs::remove_file(&temporary);
         return Err(SaveError::Io(error));
@@ -170,7 +204,7 @@ pub(crate) fn save(state: &Path, bytes: &[u8], now: SystemTime) -> Result<Name, 
 pub(crate) fn open(state: &Path, name: &Name) -> Option<(File, u64)> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(directory(state).join(name.as_str()))
         .ok()?;
     let metadata = file.metadata().ok()?;
@@ -245,6 +279,7 @@ fn image_of_line(line: &str, directory: &Path) -> Option<Name> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::fs::PermissionsExt;
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
@@ -279,6 +314,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn an_image_is_stored_private_under_its_digest_and_read_back() {
         let state = state("save");
         let now = SystemTime::now();
@@ -314,13 +353,16 @@ mod tests {
 
     #[test]
     fn a_symlink_under_an_image_name_is_not_served() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let state = state("symlink");
         let name = save(&state, PNG, SystemTime::now()).unwrap();
         let path = state.join("channel-images").join(name.as_str());
         let secret = state.join("secret");
         fs::write(&secret, "secret").unwrap();
         fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(&secret, &path).unwrap();
+        crate::platform::fs::symlink(&secret, &path).unwrap();
         assert!(open(&state, &name).is_none());
         fs::remove_dir_all(state).unwrap();
     }
@@ -334,7 +376,9 @@ mod tests {
         let recent = save(&state, b"GIF89a recent", now - 29 * day).unwrap();
         let other = state.join("channel-images").join("notes.txt");
         fs::write(&other, "kept").unwrap();
-        File::open(&other)
+        File::options()
+            .write(true)
+            .open(&other)
             .unwrap()
             .set_modified(now - 90 * day)
             .unwrap();
@@ -386,6 +430,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn image_lines_are_split_off_as_the_shared_cases_say() {
         #[derive(serde::Deserialize)]
         struct Cases {
@@ -417,6 +462,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn a_line_that_names_a_file_in_another_directory_stays_text() {
         let name = format!("{}.png", "a".repeat(64));
         let ours = Path::new("/home/me/state/channel-images");
@@ -443,6 +489,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn the_line_for_an_image_names_its_absolute_path_and_splits_back() {
         let state = Path::new("/home/someone/.local/state/namedrop");
         let name = Name::parse(&format!("{}.jpg", "0".repeat(64))).unwrap();

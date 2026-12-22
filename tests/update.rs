@@ -2,6 +2,7 @@
 mod binary;
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn update_preflight_skips_unrelated_repository_contents() {
     let output = crate::binary::command("python3")
         .arg(concat!(
@@ -19,6 +20,7 @@ fn update_preflight_skips_unrelated_repository_contents() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn guided_update_fake_host_lifecycle() {
     let output = crate::binary::command("python3")
         .env("NAMEDROP_TEST_BINARY", crate::binary::namedrop_path())

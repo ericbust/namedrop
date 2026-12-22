@@ -7,6 +7,7 @@
 //! the checkout, so replacing or reinstalling the package never shows the same
 //! presentation twice while a new id is shown exactly once.
 
+use crate::platform::fs::{DirBuilderExt, OpenOptionsExt};
 use crate::{
     DiscoveredPane, DiscoveredWorktree, LifecycleRuntime,
     mux::{MuxError, PopupScreen},
@@ -16,7 +17,6 @@ use std::{
     collections::HashSet,
     fs,
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -25,7 +25,7 @@ use std::{
 pub const CURRENT_ID: &str = "welcome-1";
 
 /// Manifest pane id and `--entrypoint` of the tour popup.
-pub const ENTRYPOINT: &str = "tour";
+pub const ENTRYPOINT: &str = crate::platform::herdr_entry!("tour");
 
 pub const POPUP_WIDTH: &str = "72";
 pub const POPUP_HEIGHT: &str = "24";

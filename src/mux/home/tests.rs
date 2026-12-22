@@ -1,6 +1,25 @@
 use super::*;
 use std::{collections::HashMap, sync::Mutex};
 
+#[cfg(windows)]
+#[test]
+fn rex_named_pipe_claim_accepts_only_local_addresses() {
+    for address in [r"\\.\pipe\nd test", "npipe:////./pipe/nd%20test"] {
+        let process = Scripted::default().var("REX_SERVER", address);
+        assert_eq!(
+            rex_socket(&process).unwrap(),
+            Path::new(r"\\.\pipe\nd test")
+        );
+    }
+    for address in [
+        "npipe:////host/pipe/test",
+        "npipe:////./pipe/child/name",
+        "npipe:///C:/file",
+    ] {
+        assert!(rex_socket(&Scripted::default().var("REX_SERVER", address)).is_none());
+    }
+}
+
 const REX: &str = "/tmp/rex/s.sock";
 const HERDR: &str = "/tmp/herdr/h.sock";
 const SERVER: u32 = 300;
@@ -101,7 +120,7 @@ impl Inherited for Scripted {
             .and_then(|replies| replies.pop_front());
         match reply.as_ref().or_else(|| self.peers.get(socket)) {
             Some(Ok(pid)) => Ok(*pid),
-            Some(Err(errno)) => Err(io::Error::from_raw_os_error(*errno)),
+            Some(Err(errno)) => Err(crate::platform::os_error(*errno)),
             None => panic!("{} was probed and has no answer", socket.display()),
         }
     }
@@ -124,7 +143,12 @@ impl Inherited for Scripted {
     }
 
     fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, HcIdentityFailure> {
-        assert_eq!((socket, terminal), (Path::new("/tmp/hc.sock"), "t7"));
+        let expected = if cfg!(windows) && socket.is_absolute() {
+            r"\\.\pipe\hc.sock"
+        } else {
+            "/tmp/hc.sock"
+        };
+        assert_eq!((socket, terminal), (Path::new(expected), "t7"));
         self.hc_claimed
             .clone()
             .expect("hc identity was not scripted")
@@ -752,12 +776,7 @@ mod this_process_boundary {
         found.sort();
         let mut breaches = Vec::new();
         for file in found {
-            let relative = file
-                .strip_prefix(root)
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_owned();
+            let relative = crate::mux::herdr::boundary::relative(&file, root);
             let code = code(&fs::read_to_string(&file).unwrap());
             let mut uses = uses(&code);
             match relative.as_str() {
@@ -1140,18 +1159,17 @@ fn hc_process(ancestors: &[u32]) -> Scripted {
 
 #[test]
 fn hc_socket_resolution_reads_the_inherited_environment_at_home() {
+    let (terminal, configured) = if cfg!(windows) {
+        (r"\\.\pipe\terminal.sock", r"\\.\pipe\configured.sock")
+    } else {
+        ("/tmp/terminal.sock", "/tmp/configured.sock")
+    };
     let process = Scripted::default()
-        .var("HC_TERMINAL_SOCKET", "/tmp/terminal.sock")
-        .var("HC_SOCKET", "/tmp/configured.sock");
-    assert_eq!(
-        hc_socket(&process).unwrap(),
-        Path::new("/tmp/terminal.sock")
-    );
+        .var("HC_TERMINAL_SOCKET", terminal)
+        .var("HC_SOCKET", configured);
+    assert_eq!(hc_socket(&process).unwrap(), Path::new(terminal));
     let process = process.var("HC_TERMINAL_SOCKET", "");
-    assert_eq!(
-        hc_socket(&process).unwrap(),
-        Path::new("/tmp/configured.sock")
-    );
+    assert_eq!(hc_socket(&process).unwrap(), Path::new(configured));
 }
 
 #[test]
@@ -1373,12 +1391,14 @@ fn hc_claim_must_run_this_process() {
     );
 }
 
+#[cfg(unix)]
 fn hc_wire_identity(address: &str) -> Result<HcClaimed, HcIdentityFailure> {
     hc_wire_reply(
         serde_json::json!({"result":{"address":address,"state":"live","labels":{"herdr.space":"sp-wire"},"cwd":"/tmp","created_ms":1,"pid":110,"rows":24}}),
     )
 }
 
+#[cfg(unix)]
 fn hc_wire_reply(terminal_reply: serde_json::Value) -> Result<HcClaimed, HcIdentityFailure> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixListener;
@@ -1417,6 +1437,7 @@ fn hc_wire_reply(terminal_reply: serde_json::Value) -> Result<HcClaimed, HcIdent
 }
 
 #[test]
+#[cfg(unix)]
 fn hc_identity_is_assembled_at_home_boundary_from_typed_wire() {
     let identity = hc_wire_identity("t7").unwrap();
     assert_eq!(
@@ -1432,6 +1453,7 @@ fn hc_identity_is_assembled_at_home_boundary_from_typed_wire() {
 }
 
 #[test]
+#[cfg(unix)]
 fn hc_identity_checks_the_address_returned_by_the_core() {
     for address in ["m/t7", "invalid"] {
         assert!(
@@ -1444,6 +1466,7 @@ fn hc_identity_checks_the_address_returned_by_the_core() {
 }
 
 #[test]
+#[cfg(unix)]
 fn hc_remote_identity_is_refused_before_connecting() {
     let error = hc_identity(
         Path::new("/nonexistent/hc.sock"),
@@ -1461,7 +1484,12 @@ fn hc_remote_identity_is_refused_before_connecting() {
 
 #[test]
 fn hc_action_resolves_an_explicit_terminal_outside_its_process() {
-    let mut process = Scripted::default().var("HC_SOCKET", "/tmp/hc.sock");
+    let socket = if cfg!(windows) {
+        r"\\.\pipe\hc.sock"
+    } else {
+        "/tmp/hc.sock"
+    };
+    let mut process = Scripted::default().var("HC_SOCKET", socket);
     process.hc_claimed = Some(Ok(HcClaimed {
         endpoint: Endpoint::parse("hc:core-id"),
         space: Some(SpaceId::new("sp1")),
@@ -1497,7 +1525,11 @@ fn hc_action_resolves_an_explicit_terminal_outside_its_process() {
     assert_eq!(
         hc_action_place(
             &Flags {
-                endpoint: Some("hc:/tmp/hc.sock"),
+                endpoint: Some(if cfg!(windows) {
+                    r"hc:\\.\pipe\hc.sock"
+                } else {
+                    "hc:/tmp/hc.sock"
+                }),
                 space: Some("sp1"),
                 ..Flags::default()
             },
@@ -1650,6 +1682,7 @@ fn hc_missing_inherited_socket_names_the_variable_and_path() {
 }
 
 #[test]
+#[cfg(unix)]
 fn hc_wire_disproof_and_doubt_remain_distinct_with_outer_names() {
     use serde_json::json;
     for (reply, disproved) in [

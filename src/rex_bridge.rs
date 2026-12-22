@@ -79,7 +79,7 @@ pub(crate) const INHERITED_WORKERS: &str = "NAMEDROP_REX_BRIDGE_WORKERS";
 /// that have not been reaped yet. A thread waits for each one. `exec` ends
 /// those threads but not the workers, so a re-exec hands their pids on.
 #[derive(Clone, Default)]
-pub(crate) struct Workers(Arc<Mutex<BTreeSet<libc::pid_t>>>);
+pub(crate) struct Workers(Arc<Mutex<BTreeSet<i32>>>);
 
 impl Workers {
     /// The workers the image this process replaced left running.
@@ -98,16 +98,11 @@ impl Workers {
 
     /// Waits for `pid`, a child of this process, in a thread. A pid already
     /// reaped is no child of this process, and its wait fails at once.
-    fn wait_for(&self, pid: libc::pid_t) {
+    fn wait_for(&self, pid: i32) {
         lock(&self.0).insert(pid);
         let live = Arc::clone(&self.0);
         std::thread::spawn(move || {
-            let mut status = 0;
-            // SAFETY: waits only for `pid` and writes its status to a live
-            // integer.
-            while unsafe { libc::waitpid(pid, &mut status, 0) } == -1
-                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
-            {}
+            crate::platform::reap(pid);
             lock(&live).remove(&pid);
         });
     }
@@ -116,7 +111,7 @@ impl Workers {
     pub(crate) fn live(&self) -> String {
         lock(&self.0)
             .iter()
-            .map(libc::pid_t::to_string)
+            .map(i32::to_string)
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -125,7 +120,7 @@ impl Workers {
 /// The pids `value` names as `INHERITED_WORKERS` spells them. Only a
 /// positive one names a process: `waitpid` reads 0 or a negative pid as a
 /// whole group, so it would reap a child that is not a worker.
-fn named(value: &str) -> Vec<libc::pid_t> {
+fn named(value: &str) -> Vec<i32> {
     value
         .split(',')
         .filter_map(|pid| pid.parse().ok())
@@ -180,7 +175,7 @@ struct Lock {
 impl Lock {
     /// The lock, or `None` while another bridge holds it.
     fn take(state: &Path, endpoint: &Endpoint) -> io::Result<Option<Self>> {
-        use std::os::unix::fs::OpenOptionsExt;
+        use crate::platform::fs::OpenOptionsExt;
         let directory = state.join("rex-bridge");
         fs::create_dir_all(&directory)?;
         let path = directory.join(format!("{}.lock", scope(endpoint)));
@@ -198,7 +193,14 @@ impl Lock {
     /// directory is deleted or replaced, another bridge could lock the new
     /// path, so this one stops.
     fn held(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
+        #[cfg(windows)]
+        return fs::File::open(&self.path)
+            .and_then(|current| crate::platform::fs::same_file(&current, &self.file))
+            .unwrap_or(false);
+
+        #[cfg(unix)]
+        use crate::platform::fs::MetadataExt;
+        #[cfg(unix)]
         match (fs::metadata(&self.path), self.file.metadata()) {
             (Ok(path), Ok(file)) => (path.dev(), path.ino()) == (file.dev(), file.ino()),
             _ => false,
@@ -286,7 +288,7 @@ impl Host for Processes<'_> {
     }
 
     fn reexec_if_replaced(&mut self) -> Result<(), String> {
-        use std::os::unix::process::CommandExt;
+        use crate::platform::process::CommandExt;
         if let Some(mut command) = crate::installed_runtime::replacement(self.state)? {
             return Err(command
                 .env(INHERITED_WORKERS, self.workers.live())

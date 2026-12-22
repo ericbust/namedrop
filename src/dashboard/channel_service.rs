@@ -1,13 +1,10 @@
+use crate::platform::fs::{MetadataExt, OpenOptionsExt};
 use crate::{
     Clock, StateNamespace, StateStore,
     mux::{Budget, MuxConnector},
 };
 use std::{
     fs::{File, OpenOptions},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -67,22 +64,34 @@ impl ChannelService {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .custom_flags(
+                crate::platform::fs::O_NOFOLLOW
+                    | crate::platform::fs::O_CLOEXEC
+                    | crate::platform::fs::O_NONBLOCK,
+            )
             .open(state.join("dashboard/channel-manager.lock"))
             .map_err(|e| e.to_string())?;
         let meta = ownership.metadata().map_err(|e| e.to_string())?;
-        if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        if !meta.is_file()
+            || meta.uid() != crate::platform::effective_uid()
+            || meta.mode() & 0o077 != 0
+        {
             return Err("unsafe channel manager ownership file".to_owned());
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while unsafe { libc::flock(ownership.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::EWOULDBLOCK)
-                || std::time::Instant::now() >= deadline
-            {
-                return Err(format!("channel manager ownership: {error}"));
+        loop {
+            match ownership.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "channel manager ownership: {}",
+                        std::io::Error::from(error)
+                    ));
+                }
             }
-            thread::sleep(Duration::from_millis(10));
         }
         recover(state, &*mux)?;
         let ownership = Arc::new(ownership);
@@ -747,7 +756,11 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        use std::{ffi::CString, io::Read, os::fd::FromRawFd};
+        use std::{
+            ffi::CString,
+            io::Read,
+            os::fd::{AsRawFd, FromRawFd},
+        };
         let watcher = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
         assert!(watcher >= 0);
         let mut watcher = unsafe { File::from_raw_fd(watcher) };
@@ -847,8 +860,27 @@ mod tests {
         };
         claim_from_process(true);
         let database = root.join("namedrop.sqlite3");
-        std::fs::rename(&database, root.join("saved.sqlite3")).unwrap();
-        std::fs::write(&database, b"invalid database").unwrap();
+        #[cfg(not(windows))]
+        {
+            std::fs::rename(&database, root.join("saved.sqlite3")).unwrap();
+            std::fs::write(&database, b"invalid database").unwrap();
+        }
+        #[cfg(windows)]
+        let saved_version: u32 = {
+            // Workers hold open SQLite handles on Windows, so renaming the
+            // database file fails with a sharing violation. Bumping
+            // user_version above SCHEMA_VERSION provokes a deterministic
+            // StateStore::open failure during shutdown recovery in place.
+            let connection = rusqlite::Connection::open(&database).unwrap();
+            connection.busy_timeout(Duration::from_secs(2)).unwrap();
+            let version: u32 = connection
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            connection
+                .pragma_update(None, "user_version", version + 1)
+                .unwrap();
+            version
+        };
         assert!(service.shutdown().is_err());
         assert!(service.ownership.is_none());
         let claim = OpenOptions::new()
@@ -856,12 +888,19 @@ mod tests {
             .write(true)
             .open(root.join("dashboard/channel-manager.lock"))
             .unwrap();
-        let result = unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        let error = std::io::Error::last_os_error();
-        assert_eq!(result, 0, "{error}");
+        claim.try_lock().unwrap();
         drop(claim);
         claim_from_process(false);
+        #[cfg(not(windows))]
         std::fs::rename(root.join("saved.sqlite3"), &database).unwrap();
+        #[cfg(windows)]
+        {
+            let connection = rusqlite::Connection::open(&database).unwrap();
+            connection.busy_timeout(Duration::from_secs(2)).unwrap();
+            connection
+                .pragma_update(None, "user_version", saved_version)
+                .unwrap();
+        }
         let mut successor = ChannelService::start(&root, herdr()).unwrap();
         assert!(successor.ownership.is_some());
         successor.shutdown().unwrap();
@@ -883,13 +922,11 @@ mod tests {
             .write(true)
             .open(Path::new(&root).join("dashboard/channel-manager.lock"))
             .unwrap();
-        let result = unsafe { libc::flock(claim.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        let error = std::io::Error::last_os_error();
+        let result = claim.try_lock();
         if held {
-            assert_eq!(result, -1);
-            assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK));
+            assert!(matches!(result, Err(std::fs::TryLockError::WouldBlock)));
         } else {
-            assert_eq!(result, 0, "{error}");
+            result.unwrap();
         }
     }
 }

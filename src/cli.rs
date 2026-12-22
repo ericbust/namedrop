@@ -1334,6 +1334,7 @@ mod tests {
         assert_eq!(
             panes
                 .iter()
+                .filter(|pane| entry_platforms(pane) == ["macos", "linux"])
                 .map(|pane| (pane["id"].as_str(), pane["placement"].as_str()))
                 .collect::<Vec<_>>(),
             [
@@ -1356,6 +1357,134 @@ mod tests {
         assert!(reset.is_reset_tour());
         assert!(Cli::try_parse_from(["namedrop", "ui", "install-shortcuts"]).is_ok());
         assert!(Cli::try_parse_from(["namedrop", "ui", "install-status-shortcut"]).is_ok());
+    }
+
+    fn entry_platforms(entry: &toml_edit::Table) -> Vec<&str> {
+        entry["platforms"]
+            .as_array()
+            .expect("every manifest entry names its platforms")
+            .iter()
+            .map(|platform| platform.as_str().unwrap())
+            .collect()
+    }
+
+    /// An entry's keys and their string values, whatever the layout.
+    fn entry_values(entry: &toml_edit::Table) -> std::collections::BTreeMap<String, Vec<String>> {
+        entry
+            .iter()
+            .map(|(key, item)| {
+                let values = match item.as_array() {
+                    Some(array) => array
+                        .iter()
+                        .map(|value| value.as_str().unwrap().to_owned())
+                        .collect(),
+                    None => vec![item.as_str().unwrap().to_owned()],
+                };
+                (key.to_owned(), values)
+            })
+            .collect()
+    }
+
+    /// Windows actions and events use Python. Herdr panes start the
+    /// executable directly, including the two maintenance tabs.
+    #[test]
+    fn plugin_manifest_gives_each_launcher_entry_a_windows_twin() {
+        let manifest = include_str!("../herdr-plugin.toml")
+            .parse::<DocumentMut>()
+            .unwrap();
+        let platforms = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| (*value).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            manifest["platforms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["macos", "linux", "windows"]
+        );
+        let builds = manifest["build"].as_array_of_tables().unwrap();
+        assert_eq!(
+            builds.iter().map(entry_values).collect::<Vec<_>>(),
+            [
+                [
+                    (
+                        "command".to_owned(),
+                        platforms(&["sh", "./scripts/build.sh"])
+                    ),
+                    ("platforms".to_owned(), platforms(&["macos", "linux"])),
+                ]
+                .into_iter()
+                .collect(),
+                [
+                    (
+                        "command".to_owned(),
+                        platforms(&["python", "./scripts/build.py"])
+                    ),
+                    ("platforms".to_owned(), platforms(&["windows"])),
+                ]
+                .into_iter()
+                .collect(),
+            ]
+        );
+        for section in ["startup", "actions", "panes", "events"] {
+            let entries = manifest[section].as_array_of_tables().unwrap();
+            let (windows, unix): (Vec<_>, Vec<_>) = entries
+                .iter()
+                .map(entry_values)
+                .partition(|entry| entry["platforms"] == ["windows"]);
+            let (tabs, windows): (Vec<_>, Vec<_>) = windows.into_iter().partition(|entry| {
+                entry.get("id").is_some_and(|ids| {
+                    matches!(ids[0].as_str(), "setup-windows" | "update-windows")
+                })
+            });
+            if matches!(section, "actions" | "panes") {
+                assert_eq!(tabs.len(), 2);
+                for (tab, mode) in tabs.iter().zip(["setup", "update"]) {
+                    assert_eq!(tab["id"], [format!("{mode}-windows")]);
+                    if section == "panes" {
+                        assert_eq!(tab["placement"], ["tab"]);
+                        assert_eq!(
+                            tab["command"],
+                            ["./bin/namedrop.exe", "--windows-tab", mode]
+                        );
+                    } else {
+                        assert_eq!(
+                            tab["command"],
+                            ["python", "./scripts/run.py", "open-tab", mode]
+                        );
+                    }
+                }
+            } else {
+                assert!(tabs.is_empty());
+            }
+            let twins = unix
+                .into_iter()
+                .filter_map(|mut entry| {
+                    assert_eq!(entry["platforms"], ["macos", "linux"], "{section}");
+                    let command = entry.get_mut("command").unwrap();
+                    if command[..2] != ["sh", "./scripts/run.sh"] {
+                        return None;
+                    }
+                    let launcher = if section == "panes" {
+                        platforms(&["./bin/namedrop.exe"])
+                    } else {
+                        platforms(&["python", "./scripts/run.py"])
+                    };
+                    command.splice(..2, launcher);
+                    entry.insert("platforms".to_owned(), platforms(&["windows"]));
+                    if let Some(id) = entry.get_mut("id") {
+                        id[0].push_str("-windows");
+                    }
+                    Some(entry)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(windows, twins, "{section}");
+        }
     }
 }
 

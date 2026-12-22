@@ -1,9 +1,6 @@
 use super::*;
 use crate::cli::UiMode;
-use std::{
-    os::unix::fs::PermissionsExt,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Fixture(std::path::PathBuf);
 impl Fixture {
@@ -33,6 +30,7 @@ impl Drop for Fixture {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn module_matches_the_pinned_lua() {
     assert_eq!(
         module_text(
@@ -45,6 +43,7 @@ fn module_matches_the_pinned_lua() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn module_quotes_paths_as_lua_51_bytes() {
     let text = module_text(Path::new("/a/\"\\\n雪9"), Path::new("/state")).unwrap();
     assert!(
@@ -89,6 +88,7 @@ fn palette_failure_decodes_the_envelope_and_stays_on_one_line() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn refresh_follows_registration_and_preserves_the_persons_config() {
     let f = Fixture::new();
     let module = f.0.join("namedrop.lua");
@@ -237,6 +237,7 @@ fn load_start_guard_accepts_only_the_server_parent() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn refresh_remembers_a_removed_managed_line_without_restoring_it() {
     let f = Fixture::new();
     let config = f.0.join("init.lua");
@@ -263,6 +264,7 @@ fn refresh_remembers_a_removed_managed_line_without_restoring_it() {
 /// finds no file, counts as removed, and a line the person adds back, as
 /// Doctor says, clears `removed`.
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn the_line_state_is_read_from_init_lua_each_time_and_a_failed_read_changes_nothing() {
     let f = Fixture::new();
     let config = f.0.join("init.lua");
@@ -290,11 +292,11 @@ fn the_line_state_is_read_from_init_lua_each_time_and_a_failed_read_changes_noth
     assert_eq!(refresh_with("removed"), "removed");
     fs::remove_dir(&config).unwrap();
     fs::write(&config, format!("{CONFIG_LINE}\n-- mine\n")).unwrap();
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+    crate::platform::fs::set_mode(&config, 0o000).unwrap();
     if fs::read(&config).is_err() {
         assert_eq!(refresh_with("inserted"), "inserted");
     }
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    crate::platform::fs::set_mode(&config, 0o600).unwrap();
     // The person adds the removed line back: refresh and Doctor read it.
     assert_eq!(refresh_with("removed"), "inserted");
     fs::write(
@@ -325,6 +327,7 @@ fn the_line_state_is_read_from_init_lua_each_time_and_a_failed_read_changes_noth
 /// module, and a module the server loaded before a refresh rewrote it gets
 /// a reload, not a reinstall.
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn shortcuts_name_keys_only_for_a_confirmed_module_and_a_reload_for_a_stale_one() {
     let f = Fixture::new();
     let module = f.0.join("namedrop.lua");
@@ -373,4 +376,60 @@ fn shortcuts_name_keys_only_for_a_confirmed_module_and_a_reload_for_a_stale_one(
     fs::write(&config, "-- mine\n").unwrap();
     assert_eq!(shortcuts(true, &module), reinstall);
     assert_eq!(shortcuts(false, &module), reinstall);
+}
+
+#[test]
+fn native_paths_refresh_and_detect_stale_module_across_platforms() {
+    let f = Fixture::new();
+    let module = f.0.join("namedrop.lua");
+    let config = f.0.join("init.lua");
+    let launcher = f.0.join("bin").join(if cfg!(windows) {
+        "namedrop.exe"
+    } else {
+        "namedrop"
+    });
+    let state = f.0.join("state");
+    fs::write(&config, format!("{CONFIG_LINE}\n-- keep\n")).unwrap();
+    fs::write(
+        crate::locator::rex_registration(&f.0),
+        json!({
+            "config": config,
+            "module": module,
+            "line": "inserted",
+            "launcher": f.0.join("old"),
+            "state": f.0.join("old-state")
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let lease = f.lease();
+    refresh(&lease, &f.0, &launcher, &state).unwrap();
+    let written = fs::read_to_string(&module).unwrap();
+    assert_eq!(written, module_text(&launcher, &state).unwrap());
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        format!("{CONFIG_LINE}\n-- keep\n")
+    );
+    // Simulate a server that loaded the same module file with forward slashes
+    // (as Lua on Windows can report) while baked to an older launcher.
+    let old_launcher = f.0.join("old");
+    let old_state = f.0.join("old-state");
+    let loaded_spelling = module.to_string_lossy().replace('\\', "/");
+    let stale_report = move |record: &Value| {
+        Ok::<_, String>(json!({
+            "confirmed": false,
+            "module": record["module"],
+            "keys": ["k"],
+            "actions_complete": true,
+            "about": {
+                "module": format!("@{loaded_spelling}"),
+                "launcher": old_launcher,
+                "state": old_state,
+            }
+        }))
+    };
+    assert_eq!(
+        shortcut_report(inspect_with(Some(&f.0), stale_report)),
+        json!({"status": "stale_module", "path": module, "repair": RELOAD_REPAIR})
+    );
 }

@@ -3,6 +3,9 @@
 //! links a local checkout or activates an already registered installation.
 //! Every fixture path contains a space so quoting is exercised throughout.
 
+// The source install runs Unix shell scripts; tests/install_windows.py covers Windows.
+#![cfg(unix)]
+
 #[path = "support/binary.rs"]
 mod binary;
 
@@ -62,7 +65,7 @@ impl Fixture {
         // The build script and stand-in cargo need only these base tools, so a
         // stub-only PATH can prove cargo and the C toolchain are absent.
         for tool in ["dirname", "mkdir", "cp", "mv", "rm", "chmod"] {
-            std::os::unix::fs::symlink(system_tool(tool), fixture.tools.join(tool)).unwrap();
+            namedrop::platform::fs::symlink(system_tool(tool), fixture.tools.join(tool)).unwrap();
         }
         fixture.platform("Darwin", "arm64");
         fixture.stub("xcode-select", "#!/bin/sh\nexit 0\n");
@@ -116,7 +119,7 @@ impl Fixture {
         }
         // The scripts resolve their own root with `pwd -P`, so compare against
         // the same fully resolved path rather than the temporary-directory link.
-        fs::canonicalize(checkout).unwrap()
+        namedrop::platform::fs::canonicalize(checkout).unwrap()
     }
 
     /// A second copy under a different path, standing in for the replacement
@@ -136,7 +139,7 @@ impl Fixture {
                 checkout.join("scripts").join(script),
             );
         }
-        fs::canonicalize(checkout).unwrap()
+        namedrop::platform::fs::canonicalize(checkout).unwrap()
     }
 
     fn log(&self) -> PathBuf {
@@ -404,7 +407,7 @@ fn source_build_stages_each_supported_target_where_every_entrypoint_looks() {
 }
 
 #[test]
-fn source_manifest_routes_every_entrypoint_through_the_launcher_scripts() {
+fn source_manifest_uses_the_expected_platform_launchers() {
     let fixture = Fixture::new();
     let checkout = fixture.checkout();
     let manifest = fs::read_to_string(checkout.join("herdr-plugin.toml"))
@@ -417,9 +420,34 @@ fn source_manifest_routes_every_entrypoint_through_the_launcher_scripts() {
         .iter()
         .map(|value| value.as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(platforms, ["macos", "linux"]);
+    assert_eq!(platforms, ["macos", "linux", "windows"]);
     for section in ["startup", "actions", "panes", "events"] {
         for entry in manifest[section].as_array_of_tables().unwrap() {
+            let entry_platforms = entry["platforms"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect::<Vec<_>>();
+            if entry_platforms == ["windows"] {
+                let command = entry["command"].as_array().unwrap();
+                assert_eq!(
+                    [
+                        command.get(0).unwrap().as_str(),
+                        command.get(1).unwrap().as_str()
+                    ],
+                    if section == "panes" && entry["placement"].as_str() == Some("tab") {
+                        [Some("./bin/namedrop.exe"), Some("--windows-tab")]
+                    } else if section == "panes" {
+                        [Some("./bin/namedrop.exe"), Some("ui")]
+                    } else {
+                        [Some("python"), Some("./scripts/run.py")]
+                    },
+                    "{section} bypasses the Windows launcher"
+                );
+                continue;
+            }
+            assert_eq!(entry_platforms, ["macos", "linux"]);
             if ["actions", "panes"].contains(&section) && entry["id"].as_str() == Some("update") {
                 let command = entry["command"]
                     .as_array()

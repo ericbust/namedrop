@@ -120,6 +120,10 @@ fn a_rex_send_refuses_a_label_that_is_not_exactly_listed_and_lists_the_labels() 
 /// could not reach, and a list `rex` could not give says how it failed,
 /// even with nothing on stderr.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+)]
 fn a_rex_send_refusal_names_what_rex_hosts_list_warned() {
     let listed = serde_json::json!({
         "home": {"label": "studio-home", "endpoint": "unix:///tmp/home.sock", "reached": false},
@@ -564,6 +568,10 @@ const IMAGE: &str = "NAMEDROP_RELAY_TEST_WORKER_STATE";
 /// A relay worker with an item it cannot send yet waits between rounds,
 /// and there it runs the runtime an update selected in its place.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+)]
 fn a_working_worker_runs_the_selected_runtime_in_its_place() {
     if let Some(state) = std::env::var_os(IMAGE) {
         super::run_worker(
@@ -573,18 +581,17 @@ fn a_working_worker_runs_the_selected_runtime_in_its_place() {
         );
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let space = Space::new(REX);
     super::tests_support::queue(&super::tests_support::store(&space.state), "devbox", REX);
     let runtime = space.state.join("runtime");
     fs::create_dir_all(runtime.join("current")).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/true", runtime.join("current/namedrop")).unwrap();
+    crate::platform::fs::symlink("/usr/bin/true", runtime.join("current/namedrop")).unwrap();
     let launcher = runtime.join("namedrop");
     crate::executable::write_executable(
         &launcher,
         "#!/bin/sh\necho \"$@\" > \"$(dirname \"$0\")/replaced\"\n",
     );
-    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::platform::fs::set_mode(&launcher, 0o700).unwrap();
     let mut image = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "relay::tests::a_working_worker_runs_the_selected_runtime_in_its_place",
@@ -609,9 +616,13 @@ fn a_working_worker_runs_the_selected_runtime_in_its_place() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+)]
 fn relay_worker_exits_after_a_refused_handoff_with_queued_work() {
+    use crate::platform::fs::{MetadataExt, symlink};
     use std::{
-        os::unix::fs::{MetadataExt, symlink},
         process::{Command, Stdio},
         thread,
         time::{Duration, Instant},

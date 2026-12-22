@@ -321,7 +321,7 @@ where
     }
 
     let mut issues: Vec<_> = worktree_issue.into_iter().collect();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if setup
         .panes
         .iter()
@@ -334,7 +334,11 @@ where
             "Codex summaries, persona suggestions, and channel routing are unavailable on this setup.",
             &error,
             HealthRepairKind::HumanDecision,
-            "Resolve the reported Landlock or native Codex installation requirement, then retry the helper. Collaboration messages remain available.",
+            if cfg!(windows) {
+                "Check AppContainer support and the native Codex installation, then retry. Collaboration messages remain available."
+            } else {
+                "Resolve the reported Landlock or native Codex installation requirement, then retry the helper. Collaboration messages remain available."
+            },
         ));
     }
     let mut failed_packages = Vec::new();

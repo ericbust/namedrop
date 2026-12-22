@@ -338,6 +338,18 @@ impl Inherited for ThisProcess {
     }
 
     fn peer(&self, socket: &Path) -> io::Result<u32> {
+        #[cfg(windows)]
+        return crate::platform::net::LocalStream::connect_herdr(
+            socket,
+            std::time::Duration::from_millis(20),
+        )?
+        .server_pid();
+        #[cfg(unix)]
+        super::rex::peer_within(socket, std::time::Duration::from_millis(20))
+    }
+
+    #[cfg(windows)]
+    fn rex_peer(&self, socket: &Path) -> io::Result<u32> {
         super::rex::peer_within(socket, std::time::Duration::from_millis(20))
     }
 
@@ -350,8 +362,8 @@ impl Inherited for ThisProcess {
         super::rex::claimed(socket, block)
     }
 
-    fn hc_peer(&self, socket: &Path) -> io::Result<u32> {
-        super::hc::local::peer_within(socket, std::time::Duration::from_millis(20))
+    fn hc_peer(&self, _socket: &Path) -> io::Result<u32> {
+        super::hc::local::peer_within(_socket, std::time::Duration::from_millis(20))
     }
 
     fn hc_claimed(&self, socket: &Path, terminal: &str) -> Result<HcClaimed, HcIdentityFailure> {
@@ -457,7 +469,7 @@ fn probe(result: io::Result<u32>, claim: &Claim, ancestors: &[u32]) -> Probe {
             None if claim.named => Probe::Stranger,
             None => Probe::Doubt,
         },
-        Err(error) => match error.raw_os_error() {
+        Err(error) => match crate::platform::errno(&error) {
             Some(libc::EPERM | libc::EACCES) => Probe::Denied,
             Some(libc::ENOENT) if claim.named => Probe::NoServer,
             _ => Probe::Doubt,
@@ -512,11 +524,23 @@ pub fn hc_socket(inherited: &dyn Inherited) -> Result<PathBuf, String> {
     }
 }
 
+/// Windows also accepts a local named pipe or the npipe URL Rex reports.
 /// Rex's claimed socket: `REX_SERVER` when it names a Unix socket, as `rex`
 /// reads it (a percent-encoded `unix://` URL or a bare absolute path, taken
 /// as written), else Rex's default socket.
 fn rex_claim(inherited: &dyn Inherited) -> Option<Claim> {
     if let Some(server) = set(inherited, "REX_SERVER") {
+        #[cfg(windows)]
+        if server.starts_with("npipe://") || server.starts_with(r"\\.\pipe\") {
+            let socket = server
+                .strip_prefix("npipe://")
+                .map(|path| percent_decoded(path).replace('/', "\\"))
+                .unwrap_or(server);
+            return crate::platform::net::local_pipe(Path::new(&socket)).then(|| Claim {
+                socket: socket.into(),
+                named: true,
+            });
+        }
         let socket = match server.strip_prefix("unix://") {
             Some(path) => percent_decoded(path),
             None if server.starts_with('/') => server,

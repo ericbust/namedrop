@@ -7,6 +7,7 @@ mod cleanup;
 mod executable;
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn codex_activation_installs_and_verifies_the_local_plugin() {
     let output = crate::binary::command("python3")
         .arg(concat!(
@@ -24,6 +25,7 @@ fn codex_activation_installs_and_verifies_the_local_plugin() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn runtime_replacement_preserves_cached_tools_and_running_commands() {
     let output = crate::binary::command("python3")
         .env("NAMEDROP_TEST_BINARY", crate::binary::namedrop_path())
@@ -42,6 +44,7 @@ fn runtime_replacement_preserves_cached_tools_and_running_commands() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn live_schema_migration_preserves_commands_and_recovers_interruption() {
     let output = crate::binary::command("python3")
         .env("NAMEDROP_TEST_BINARY", crate::binary::namedrop_path())
@@ -74,6 +77,7 @@ fn live_schema_migration_preserves_commands_and_recovers_interruption() {
 /// ABI passes, an unusable one or a missing required tool fails, and an
 /// unsupported architecture never issues the x86_64/aarch64-only syscall.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn linux_preflight_requires_landlock_and_named_prerequisites() {
     use std::{fs, path::Path};
     let root = std::env::temp_dir().join(format!("namedrop-preflight-{}", std::process::id()));
@@ -91,7 +95,7 @@ fn linux_preflight_requires_landlock_and_named_prerequisites() {
             .map(|directory| Path::new(directory).join(tool))
             .find(|path| path.exists())
             .unwrap();
-        std::os::unix::fs::symlink(real, bin.join(tool)).unwrap();
+        namedrop::platform::fs::symlink(real, bin.join(tool)).unwrap();
     }
     stub("getconf", "echo glibc 2.42");
     stub(

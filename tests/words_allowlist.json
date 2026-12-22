@@ -94,7 +94,7 @@
         "doctor text (Herdr took the state over)"
       ],
       "sources": [
-        {"file": "src/rex_ui/handoff.rs", "line": 291, "source": "Namedrop on Rex moved to Herdr's install in {}. {count} not run its hooks since the move from {}, and the names made there were not carried over. In each Rex session, run Activate Namedrop again and name the panes again. An agent runs the new hooks at its next turn. Restart one that shows Hook failed or does not answer a mention. This warning clears as each of them takes a turn or ends.\n{blocks}"}
+        {"file": "src/rex_ui/handoff.rs", "line": 296, "source": "Namedrop on Rex moved to Herdr's install in {}. {count} not run its hooks since the move from {}, and the names made there were not carried over. In each Rex session, run Activate Namedrop again and name the panes again. An agent runs the new hooks at its next turn. Restart one that shows Hook failed or does not answer a mention. This warning clears as each of them takes a turn or ends.\n{blocks}"}
       ],
       "reason": "ND-INSTALL-001 in Doctor of the state that took over, read from a Rex block whose agent has not run that state's hooks yet. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -106,7 +106,7 @@
         "doctor text (Herdr rebaked the packages)"
       ],
       "sources": [
-        {"file": "src/health.rs", "line": 434, "source": "An older Herdr release updated the packages without updating the Rex module."}
+        {"file": "src/health.rs", "line": 438, "source": "An older Herdr release updated the packages without updating the Rex module."}
       ],
       "reason": "ND-INSTALL-003 (U3): Herdr's install rebaked the packages under the Rex module. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -118,7 +118,7 @@
         "doctor text (Herdr rebaked the packages)"
       ],
       "sources": [
-        {"file": "src/health.rs", "line": 436, "source": "Update Namedrop in Herdr, then run Activate Namedrop there again."}
+        {"file": "src/health.rs", "line": 440, "source": "Update Namedrop in Herdr, then run Activate Namedrop there again."}
       ],
       "reason": "ND-INSTALL-003's repair. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -307,7 +307,7 @@
         "installed ClaudeCode/SKILL.md (Herdr owns the packages)"
       ],
       "sources": [
-        {"file": "src/install.rs", "line": 952, "source": "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."}
+        {"file": "src/install.rs", "line": 1023, "source": "Use the installed executable directly with `--plugin-state` and the state directory (`HERDR_PLUGIN_STATE_DIR` or `NAMEDROP_STATE_DIR`) before the bound operation. Append the location flags with the exact values the delivery's lines or `control.tool.environment` show: `--herdr-socket`, `--herdr-workspace`, and `--herdr-pane` for `HERDR_SOCKET_PATH`, `HERDR_WORKSPACE_ID`, and `HERDR_PANE_ID`, or `--endpoint`, `--space`, and `--pane` for `NAMEDROP_ENDPOINT`, `NAMEDROP_SPACE_ID`, and `NAMEDROP_PANE_ID`."}
       ],
       "reason": "The shared packages' SKILL.md when Herdr's install owns them. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -318,7 +318,7 @@
         "installed Codex/SKILL.md (Herdr owns the packages)"
       ],
       "sources": [
-        {"file": "src/install.rs", "line": 967, "source": "Herdr"}
+        {"file": "src/install.rs", "line": 1038, "source": "Herdr"}
       ],
       "reason": "The shared packages' Codex SKILL.md when Herdr's install owns them. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -463,7 +463,7 @@
         "doctor update text (Herdr owns the state)"
       ],
       "sources": [
-        {"file": "src/update_check.rs", "line": 14, "source": "herdr plugin action invoke update --plugin namedrop"}
+        {"file": "src/update_check.rs", "line": 20, "source": "herdr plugin action invoke update --plugin namedrop"}
       ],
       "reason": "Herdr's update command, in the SessionStart notice and ND-UPDATE-001 of a Rex pane on a state that Herdr's install owns, which updates through Herdr. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -474,7 +474,7 @@
         "doctor update text (Herdr owns the state)"
       ],
       "sources": [
-        {"file": "src/update_check.rs", "line": 14, "source": "herdr plugin action invoke update --plugin namedrop"}
+        {"file": "src/update_check.rs", "line": 20, "source": "herdr plugin action invoke update --plugin namedrop"}
       ],
       "reason": "ND-UPDATE-001's repair command in Doctor's text, each word quoted, for a Rex pane on a state that Herdr's install owns. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -486,7 +486,7 @@
         "doctor invalid settings text (Herdr owns the state)"
       ],
       "sources": [
-        {"file": "src/update_check.rs", "line": 44, "source": "herdr/plugins/config/namedrop/settings.json"}
+        {"file": "src/update_check.rs", "line": 50, "source": "herdr/plugins/config/namedrop/settings.json"}
       ],
       "reason": "ND-UPDATE-002 names the settings file it could not read, which for a state that Herdr's install owns is Herdr's. It is about the Herdr install that shares this HOME, which a Rex home reaches when both hosts are installed."
     },
@@ -648,15 +648,15 @@
       "file": "scripts/check-update.py",
       "reason": "The update check of a Herdr registration; a standalone install reads source.json instead.",
       "literals": [
-        [56, "plugins"],
-        [57, "plugin_list"],
-        [61, "plugin_id"],
-        [79, "plugin_root"],
-        [94, "--plugin"],
-        [94, "HERDR_BIN_PATH"],
-        [94, "herdr"],
-        [94, "plugin"],
-        [224, "https://raw.githubusercontent.com/{source[\"owner\"]}/{source[\"repo\"]}/{commit}/{prefix}herdr-plugin.toml"]
+        [60, "plugins"],
+        [61, "plugin_list"],
+        [65, "plugin_id"],
+        [83, "plugin_root"],
+        [98, "--plugin"],
+        [98, "HERDR_BIN_PATH"],
+        [98, "herdr"],
+        [98, "plugin"],
+        [228, "https://raw.githubusercontent.com/{source[\"owner\"]}/{source[\"repo\"]}/{commit}/{prefix}herdr-plugin.toml"]
       ]
     },
     {
@@ -702,9 +702,9 @@
       "reason": "Maintainer release tooling, which no home runs.",
       "literals": [
         [34, "$namedrop_root/herdr-plugin.toml"],
-        [90, "$namedrop_root/herdr-plugin.toml"],
+        [95, "$namedrop_root/herdr-plugin.toml"],
         [35, "Cargo and Herdr manifest versions must match."],
-        [90, "$package/herdr-plugin.toml"]
+        [95, "$package/herdr-plugin.toml"]
       ]
     },
     {
@@ -729,6 +729,15 @@
         [15, "$HERDR_PLUGIN_STATE_DIR/runtime/namedrop"],
         [15, "${HERDR_PLUGIN_STATE_DIR-}"],
         [16, "$HERDR_PLUGIN_STATE_DIR/runtime/namedrop"]
+      ]
+    },
+    {
+      "kind": "herdr-home-only",
+      "file": "scripts/run.py",
+      "reason": "An entry point of Herdr's plugin manifest (herdr-plugin.toml) on Windows, which only Herdr runs.",
+      "literals": [
+        [32, "HERDR_PANE_ID"],
+        [34, "--herdr-pane"]
       ]
     },
     {
@@ -943,7 +952,7 @@
       "file": "src/agent_status_model.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1028, "HERDR_"]
+        [1230, "HERDR_"]
       ]
     },
     {
@@ -976,12 +985,12 @@
       "file": "src/context.rs",
       "reason": "The context pin's git ref, commit identity and scratch file, which keep their names on both hosts and are never printed (UI.md, Words).",
       "literals": [
-        [1631, "refs/herdr-context/"],
-        [1680, "user.name=herdr-context"],
-        [1682, "user.email=context@herdr.invalid"],
-        [1688, "herdr context pin"],
-        [1727, "herdr-context-pin-XXXXXX"],
-        [1753, "refs/herdr-context"]
+        [1630, "refs/herdr-context/"],
+        [1679, "user.name=herdr-context"],
+        [1681, "user.email=context@herdr.invalid"],
+        [1687, "herdr context pin"],
+        [1726, "herdr-context-pin-"],
+        [1759, "refs/herdr-context"]
       ]
     },
     {
@@ -1013,11 +1022,11 @@
       "file": "src/dashboard/live_peek.rs",
       "reason": "Live peek, which refuses a Rex binding before it starts an observer.",
       "literals": [
-        [616, "HERDR_SOCKET_PATH"],
-        [617, "HERDR_PANE_ID"],
-        [618, "HERDR_WORKSPACE_ID"],
-        [619, "HERDR_TAB_ID"],
-        [620, "HERDR_PLUGIN_STATE_DIR"]
+        [631, "HERDR_SOCKET_PATH"],
+        [632, "HERDR_PANE_ID"],
+        [633, "HERDR_WORKSPACE_ID"],
+        [634, "HERDR_TAB_ID"],
+        [635, "HERDR_PLUGIN_STATE_DIR"]
       ]
     },
     {
@@ -1026,12 +1035,12 @@
       "reason": "Live peek, which refuses a Rex binding before it starts an observer.",
       "literals": [
         [23, "HERDR_SOCKET_PATH"],
-        [33, "HERDR_BIN_PATH"],
-        [33, "herdr"],
-        [42, "HERDR_SOCKET_PATH"],
-        [43, "HERDR_PANE_ID"],
-        [44, "HERDR_TAB_ID"],
-        [45, "HERDR_WORKSPACE_ID"]
+        [45, "HERDR_BIN_PATH"],
+        [45, "herdr"],
+        [54, "HERDR_SOCKET_PATH"],
+        [55, "HERDR_PANE_ID"],
+        [56, "HERDR_TAB_ID"],
+        [57, "HERDR_WORKSPACE_ID"]
       ]
     },
     {
@@ -1040,14 +1049,14 @@
       "reason": "File names of Claude Code's and Codex's plugin stores, which Channels' skill list reads.",
       "literals": [
         [235, "{plugin}:{name}"],
-        [446, "enabledPlugins"],
-        [455, "plugins/installed_plugins.json"],
-        [458, "plugins"],
-        [481, ".claude-plugin/plugin.json"],
-        [496, "plugins"],
-        [511, "plugins/cache"],
-        [517, ".codex-plugin/plugin.json"],
-        [527, ".codex-plugin/plugin.json"]
+        [447, "enabledPlugins"],
+        [456, "plugins/installed_plugins.json"],
+        [459, "plugins"],
+        [482, ".claude-plugin/plugin.json"],
+        [497, "plugins"],
+        [512, "plugins/cache"],
+        [518, ".codex-plugin/plugin.json"],
+        [528, ".codex-plugin/plugin.json"]
       ]
     },
     {
@@ -1063,7 +1072,7 @@
       "file": "src/health.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [893, "The Namedrop plugin changed after this session started, and a running session doesn't pick up the change. An answer it gives as its final message won't reach anyone."]
+        [897, "The Namedrop plugin changed after this session started, and a running session doesn't pick up the change. An answer it gives as its final message won't reach anyone."]
       ]
     },
     {
@@ -1071,7 +1080,7 @@
       "file": "src/health.rs",
       "reason": "ND-SESSION-002's Herdr repair; a Rex home's repair is Activate Namedrop.",
       "literals": [
-        [732, "herdr.integration.install"]
+        [736, "herdr.integration.install"]
       ]
     },
     {
@@ -1079,8 +1088,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1745, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1747, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1749, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1751, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1088,7 +1097,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1751, "plugin_root"]
+        [1755, "plugin_root"]
       ]
     },
     {
@@ -1104,12 +1113,12 @@
       "file": "src/install.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [248, "Codex rules, sandbox root and plugin"],
-        [279, "codex plugin marketplace remove namedrop --json"],
-        [293, "resolve an absolute UTF-8 HOME before activating the Codex plugin"],
-        [296, "resolve an absolute HOME before activating the Codex plugin"],
-        [805, "Bash({} --plugin-state {} {} *)"],
-        [1241, "if [ -n \"${{PLUGIN_ROOT:-}}\" ]; then \"${{PLUGIN_ROOT}}/{script}\"; elif [ -n \"${{CLAUDE_PLUGIN_ROOT:-}}\" ]; then \"${{CLAUDE_PLUGIN_ROOT}}/{script}\"; else {}; fi"]
+        [305, "Codex rules, sandbox root and plugin"],
+        [336, "codex plugin marketplace remove namedrop --json"],
+        [350, "resolve an absolute UTF-8 HOME before activating the Codex plugin"],
+        [353, "resolve an absolute HOME before activating the Codex plugin"],
+        [876, "Bash({} --plugin-state {} {} *)"],
+        [1324, "if [ -n \"${{PLUGIN_ROOT:-}}\" ]; then \"${{PLUGIN_ROOT}}/{script}\"; elif [ -n \"${{CLAUDE_PLUGIN_ROOT:-}}\" ]; then \"${{CLAUDE_PLUGIN_ROOT}}/{script}\"; else {}; fi"]
       ]
     },
     {
@@ -1117,9 +1126,9 @@
       "file": "src/install.rs",
       "reason": "native_session_setup's Herdr form; a Rex home returns before it.",
       "literals": [
-        [332, "Herdr has not reported a native agent session identity. A fresh Codex can show its composer before running SessionStart; submit your first prompt in that pane, then check registration. Mentions stay queued until the real session is registered. If identity is still missing after a turn, install/update the Herdr native integration, restart Codex and approve its native hooks if requested."],
-        [335, "Herdr has not reported a native agent session identity. For a new setup, install the Herdr native integration, then restart the agent and approve its native hooks if requested."],
-        [340, "herdr"]
+        [389, "Herdr has not reported a native agent session identity. A fresh Codex can show its composer before running SessionStart; submit your first prompt in that pane, then check registration. Mentions stay queued until the real session is registered. If identity is still missing after a turn, install/update the Herdr native integration, restart Codex and approve its native hooks if requested."],
+        [392, "Herdr has not reported a native agent session identity. For a new setup, install the Herdr native integration, then restart the agent and approve its native hooks if requested."],
+        [397, "herdr"]
       ]
     },
     {
@@ -1127,18 +1136,18 @@
       "file": "src/install.rs",
       "reason": "A file or directory name of the agent packages, read and written, never printed as text.",
       "literals": [
-        [31, ".codex-plugin/plugin.json"],
-        [32, ".claude-plugin/plugin.json"],
-        [89, ".agents/plugins/marketplace.json"],
-        [94, ".agents/plugins"],
-        [95, ".claude-plugin"],
-        [96, ".codex-plugin"],
-        [389, "plugins"],
-        [407, "plugins/cache"],
-        [1206, "namedrop-codex-plugin-v1"],
-        [1221, "https://anthropic.com/claude-code/plugin.schema.json"],
-        [1267, "plugins"],
-        [1328, "plugins"]
+        [33, ".codex-plugin/plugin.json"],
+        [34, ".claude-plugin/plugin.json"],
+        [141, ".agents/plugins/marketplace.json"],
+        [146, ".agents/plugins"],
+        [147, ".claude-plugin"],
+        [148, ".codex-plugin"],
+        [446, "plugins"],
+        [464, "plugins/cache"],
+        [1277, "namedrop-codex-plugin-v1"],
+        [1292, "https://anthropic.com/claude-code/plugin.schema.json"],
+        [1350, "plugins"],
+        [1412, "plugins"]
       ]
     },
     {
@@ -1146,7 +1155,23 @@
       "file": "src/install.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1470, "#!/bin/sh\nexec >/dev/null 2>&1\nNAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} <&0 >/dev/null 2>&1\nexit 0\n"]
+        [1555, "#!/bin/sh\nexec >/dev/null 2>&1\nNAMEDROP_HERDR_TIMEOUT_MS=250 NAMEDROP_REX_TIMEOUT_MS=250 {executable} hook stop --state-directory {state} <&0 >/dev/null 2>&1\nexit 0\n"]
+      ]
+    },
+    {
+      "kind": "agent-plugin",
+      "file": "src/install/windows_hooks.rs",
+      "reason": "Codex's or Claude Code's own plugin environment variables in the Windows hooks.json launcher.",
+      "literals": [
+        [175, "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& ([Management.Automation.WildcardPattern]::Escape([IO.Path]::Combine((@([Environment]::GetEnvironmentVariable('PLUGIN_ROOT'),[Environment]::GetEnvironmentVariable('CLAUDE_PLUGIN_ROOT'),{fallback_expr})-match'.')[0],'{script}')))\""]
+      ]
+    },
+    {
+      "kind": "unshown",
+      "file": "src/install/windows_hooks.rs",
+      "reason": "An environment variable set inside the Windows Stop hook wrapper, never printed.",
+      "literals": [
+        [275, "  $psi.EnvironmentVariables['NAMEDROP_HERDR_TIMEOUT_MS'] = '250'\n"]
       ]
     },
     {
@@ -1154,7 +1179,7 @@
       "file": "src/install/command.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [62, "{OWNER}exec {} --plugin-state {} \"$@\"\n"]
+        [63, "{OWNER}exec {} --plugin-state {} \"$@\"\n"]
       ]
     },
     {
@@ -1162,8 +1187,8 @@
       "file": "src/installed_runtime/helpers.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [186, "--plugin-state="],
-        [206, "HERDR_PLUGIN_STATE_DIR"]
+        [182, "--plugin-state="],
+        [202, "HERDR_PLUGIN_STATE_DIR"]
       ]
     },
     {
@@ -1209,11 +1234,11 @@
       "file": "src/main.rs",
       "reason": "Herdr's plugin event hook, which Herdr alone sends.",
       "literals": [
-        [1575, "HERDR_PLUGIN_EVENT_JSON"],
-        [2006, "HERDR_PLUGIN_EVENT_JSON"],
-        [1589, "HERDR_PLUGIN_EVENT"],
-        [1590, "HERDR_PLUGIN_EVENT is required for an event hook"],
-        [2007, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
+        [1591, "HERDR_PLUGIN_EVENT_JSON"],
+        [2028, "HERDR_PLUGIN_EVENT_JSON"],
+        [1605, "HERDR_PLUGIN_EVENT"],
+        [1606, "HERDR_PLUGIN_EVENT is required for an event hook"],
+        [2029, "HERDR_PLUGIN_EVENT_JSON is required for an event hook"]
       ]
     },
     {
@@ -1221,7 +1246,7 @@
       "file": "src/main.rs",
       "reason": "An environment or config name read or set, never printed.",
       "literals": [
-        [1847, "PLUGIN_ROOT"]
+        [1863, "PLUGIN_ROOT"]
       ]
     },
     {
@@ -1229,7 +1254,7 @@
       "file": "src/main.rs",
       "reason": "An internal invariant that no input reaches.",
       "literals": [
-        [1682, "a Herdr home has a location"]
+        [1698, "a Herdr home has a location"]
       ]
     },
     {
@@ -1237,7 +1262,7 @@
       "file": "src/main.rs",
       "reason": "The hidden dashboard-server's own argv, which `channels` builds with a state.",
       "literals": [
-        [1943, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
+        [1965, "--plugin-state, HERDR_PLUGIN_STATE_DIR or NAMEDROP_STATE_DIR is required"]
       ]
     },
     {
@@ -1301,7 +1326,7 @@
       "file": "src/mux/home.rs",
       "reason": "Herdr's default socket path.",
       "literals": [
-        [558, "herdr/herdr.sock"]
+        [582, "herdr/herdr.sock"]
       ]
     },
     {
@@ -1342,7 +1367,7 @@
       "file": "src/reminder/clock.rs",
       "reason": "The reminder clock with neither a socket passed nor one recorded; every caller passes its endpoint and every reminder records one.",
       "literals": [
-        [157, "pending reminders have no Herdr socket"]
+        [152, "pending reminders have no Herdr socket"]
       ]
     },
     {
@@ -1398,7 +1423,7 @@
       "file": "src/store.rs",
       "reason": "The plugin actor kind, a stored value of the attribution.",
       "literals": [
-        [8108, "plugin"]
+        [8107, "plugin"]
       ]
     },
     {
@@ -1490,7 +1515,7 @@
       "reason": "Internal script argv, prerequisite check, packaging file list or git object path; not Rex UI text.",
       "literals": [
         [78, "for doc in operations compatibility releasing herdr herdr-app rex rex-reference channels-testing"],
-        [93, "sha256 bin/namedrop herdr-plugin.toml runtime.json README.md CHANGELOG.md CONTRIBUTING.md LICENSE scripts/setup.sh scripts/install.sh scripts/hc_install.py scripts/runtime_adoption.py scripts/update.sh scripts/update.py scripts/run.sh scripts/runtime.py scripts/runtime_install.py scripts/check-linux-prerequisites.sh docs/*.md"]
+        [98, "sha256 bin/namedrop herdr-plugin.toml runtime.json README.md CHANGELOG.md CONTRIBUTING.md LICENSE scripts/setup.sh scripts/install.sh scripts/hc_install.py scripts/runtime_adoption.py scripts/update.sh scripts/update.py scripts/run.sh scripts/runtime.py scripts/runtime_install.py scripts/check-linux-prerequisites.sh docs/*.md"]
       ]
     },
     {
@@ -1541,8 +1566,8 @@
       "file": "src/agent_status_ui.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [963, "elsewhere in this Herdr app space"],
-        [976, "No other agents in this Herdr app space."]
+        [983, "elsewhere in this Herdr app space"],
+        [996, "No other agents in this Herdr app space."]
       ]
     },
     {
@@ -1588,9 +1613,9 @@
       "file": "src/context.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [446, "the current Herdr app pane is required for snapshot publication"],
-        [747, "the current Herdr app pane is required for context inspection"],
-        [900, "the current Herdr app pane is required for Agent Session context reads"]
+        [444, "the current Herdr app pane is required for snapshot publication"],
+        [745, "the current Herdr app pane is required for context inspection"],
+        [898, "the current Herdr app pane is required for Agent Session context reads"]
       ]
     },
     {
@@ -1615,7 +1640,7 @@
       "file": "src/dashboard/live_peek.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [601, "live peek is not available in Herdr app panes"]
+        [616, "live peek is not available in Herdr app panes"]
       ]
     },
     {
@@ -1635,15 +1660,15 @@
       "literals": [
         [269, "The Herdr app space worktree exposes trusted Namedrop state to Codex."],
         [298, "Namedrop is not active in this Herdr app space."],
-        [456, "Herdr app pane"],
-        [518, "Namedrop is paused in this Herdr app space."],
-        [861, "No supported agents are open in this Herdr app space."],
-        [866, "Start Codex or Claude Code in a Herdr app pane, then check again."],
-        [872, "Start an agent in this Herdr app space?"],
-        [1078, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
-        [1150, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
-        [1216, "No Namedrop session identity for this Herdr app pane now."],
-        [1467, "Namedrop could not inspect this Herdr app space safely."]
+        [460, "Herdr app pane"],
+        [522, "Namedrop is paused in this Herdr app space."],
+        [865, "No supported agents are open in this Herdr app space."],
+        [870, "Start Codex or Claude Code in a Herdr app pane, then check again."],
+        [876, "Start an agent in this Herdr app space?"],
+        [1082, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
+        [1154, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
+        [1220, "No Namedrop session identity for this Herdr app pane now."],
+        [1471, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -1659,9 +1684,9 @@
       "file": "src/install.rs",
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
-        [322, "Namedrop has no session identity for this Herdr app pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks."],
-        [916, "agents or panes in the Herdr app"],
-        [967, "the Herdr app"]
+        [379, "Namedrop has no session identity for this Herdr app pane. Submit the first prompt, then check registration. If identity is still missing after a turn, run Activate Namedrop again and restart the agent so it loads the Namedrop hooks."],
+        [987, "agents or panes in the Herdr app"],
+        [1038, "the Herdr app"]
       ]
     },
     {
@@ -1677,7 +1702,7 @@
       "file": "src/installed_runtime/retirement.rs",
       "reason": "The Hc-owned runtime retirement refusal names the Herdr app screen holding its lock. Rex retains its separate, unchanged busy-runtime diagnostic.",
       "literals": [
-        [162, "Namedrop on the Herdr app is busy. Close any Namedrop screen that is open in the Herdr app, such as the tour, then run {operation} again."]
+        [155, "Namedrop on the Herdr app is busy. Close any Namedrop screen that is open in the Herdr app, such as the tour, then run {operation} again."]
       ]
     },
     {
@@ -1788,7 +1813,7 @@
       "reason": "Herdr app space and pane terminology is intentional for the staged Hc host. These exact Hc-only texts are not presented on a Rex home.",
       "literals": [
         [57, "terminal runner requires its current Herdr app pane"],
-        [414, "name must run from the Herdr app pane being named"]
+        [725, "name must run from the Herdr app pane being named"]
       ]
     },
     {
@@ -1815,7 +1840,7 @@
       "file": "src/main.rs",
       "reason": "Confirmation refusal for hc install removal before taking the exclusive command gate. Only the explicit hc install --remove command prints it.",
       "literals": [
-        [447, "Herdr app removal requires --input-json '{\"confirmed\":true}'"]
+        [463, "Herdr app removal requires --input-json '{\"confirmed\":true}'"]
       ]
     },
     {
@@ -1823,22 +1848,22 @@
       "file": "src/hc_ui/install.rs",
       "reason": "New Herdr app installation or Doctor text and technical paths. These checks and writes are selected only for hc; Herdr and Rex retain their existing paths.",
       "literals": [
-        [54, "../../integrations/herdr-app/popup/main.js"],
-        [58, "../../integrations/herdr-app/popup/mod.json"],
+        [63, "../../integrations/herdr-app/popup/main.js"],
+        [43, "../../integrations/herdr-app/popup/mod.json"],
         [93, "mods/namedrop-popup"],
-        [361, "mods/namedrop-popup"],
-        [411, "mods/namedrop-popup"],
-        [128, "HERDR_APP_HOME"],
-        [132, "herdr-app"],
-        [135, "HERDR_APP_HOME must be absolute"],
-        [290, "Herdr app installation or removal requires --input-json '{\"confirmed\":true}'"],
-        [308, "runtime/herdr-app/namedrop"],
-        [487, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
-        [512, "Invalid recorded Herdr app mod path"],
-        [517, "Invalid recorded Herdr app mod path"],
-        [628, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
-        [45, "../../integrations/herdr-app/launcher/main.js"],
-        [46, "../../integrations/herdr-app/launcher/mod.json"],
+        [364, "mods/namedrop-popup"],
+        [414, "mods/namedrop-popup"],
+        [148, "HERDR_APP_HOME"],
+        [156, "herdr-app"],
+        [161, "HERDR_APP_HOME must be absolute"],
+        [316, "Herdr app installation or removal requires --input-json '{\"confirmed\":true}'"],
+        [357, "runtime/herdr-app/namedrop"],
+        [571, "Warning: could not clean up the previous Herdr app installation at {old_module}: {error}. The new installation remains installed."],
+        [614, "Invalid recorded Herdr app mod path"],
+        [619, "Invalid recorded Herdr app mod path"],
+        [731, "HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop."],
+        [52, "../../integrations/herdr-app/launcher/main.js"],
+        [42, "../../integrations/herdr-app/launcher/mod.json"],
         [64, "hc/popup-request.json"]
       ]
     },
@@ -1847,32 +1872,32 @@
       "file": "src/health/hc.rs",
       "reason": "Herdr app Doctor-only messages and technical paths. Core status and identity, CLI discovery, window and mod checks run only for hc; Herdr and Rex retain their existing text.",
       "literals": [
-        [74, "mods/namedrop-popup"],
-        [127, "namedrop-popup"],
-        [156, "Doctor reads the running app's status and checks errors for Namedrop's action launchers and popup module."],
-        [282, "Compare Namedrop action launchers and popup module in {} with the installed runtime and check launcher config.json paths."],
-        [94, "HERDR_APP_HOME"],
-        [213, "Herdr app's CLI could not be found."],
-        [215, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
-        [218, "herdr-app.sock"],
-        [222, "Herdr app's window isn't running."],
-        [241, "Herdr app's core is reachable."],
-        [243, "Herdr app's core could not be reached."],
-        [246, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
-        [251, "Herdr app's core meets the version floor."],
-        [251, "Herdr app's core needs an update."],
-        [261, "Open the intended Herdr app session and run namedrop doctor again."],
-        [383, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."],
-        [376, "Some Herdr app keys use retired Namedrop actions."],
-        [150, "Herdr app is running without Namedrop launcher errors."],
-        [152, "Herdr app's Namedrop launchers have errors."],
-        [154, "Herdr app's status could not be checked."],
-        [157, "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again."],
-        [191, "Herdr app's launcher location is invalid."],
-        [214, "Doctor needs the Herdr app executable to read its status."],
-        [224, "Open this Herdr app window, then run namedrop doctor again."],
-        [277, "Herdr app's Namedrop launchers are current."],
-        [279, "Herdr app's Namedrop launchers need repair."]
+        [72, "mods/namedrop-popup"],
+        [138, "namedrop-popup"],
+        [167, "Doctor reads the running app's status and checks errors for Namedrop's action launchers and popup module."],
+        [306, "Compare Namedrop action launchers and popup module in {} with the installed runtime and check launcher config.json paths."],
+        [92, "HERDR_APP_HOME"],
+        [227, "Herdr app's CLI could not be found."],
+        [229, "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again."],
+        [235, "herdr-app.sock"],
+        [239, "Herdr app's window isn't running."],
+        [258, "Herdr app's core is reachable."],
+        [260, "Herdr app's core could not be reached."],
+        [263, "Open the Herdr app for this session, then run namedrop doctor again. Doctor never starts a core."],
+        [268, "Herdr app's core meets the version floor."],
+        [268, "Herdr app's core needs an update."],
+        [278, "Open the intended Herdr app session and run namedrop doctor again."],
+        [407, "Edit Herdr app keys.json to choose keys for the listed Namedrop actions. Keep any existing binding you want."],
+        [400, "Some Herdr app keys use retired Namedrop actions."],
+        [161, "Herdr app is running without Namedrop launcher errors."],
+        [163, "Herdr app's Namedrop launchers have errors."],
+        [165, "Herdr app's status could not be checked."],
+        [171, "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again."],
+        [205, "Herdr app's launcher location is invalid."],
+        [228, "Doctor needs the Herdr app executable to read its status."],
+        [241, "Open this Herdr app window, then run namedrop doctor again."],
+        [301, "Herdr app's Namedrop launchers are current."],
+        [303, "Herdr app's Namedrop launchers need repair."]
       ]
     },
     {
@@ -1932,8 +1957,8 @@
         [75, "$package/integrations/herdr-app"],
         [76, "$namedrop_root/integrations/herdr-app/launcher"],
         [76, "$package/integrations/herdr-app/"],
-        [94, "if [ -d integrations/herdr-app/launcher ]"],
-        [95, "sha256 integrations/herdr-app/launcher/*"]
+        [99, "if [ -d integrations/herdr-app/launcher ]"],
+        [100, "sha256 integrations/herdr-app/launcher/*"]
       ]
     },
     {
@@ -1941,7 +1966,7 @@
       "file": "src/main.rs",
       "reason": "The hidden `hc action` command that the Herdr app mod runs. It refuses any home that is not a Herdr app core, so naming that app explains the refusal.",
       "literals": [
-        [1395, "Herdr app core changed while resolving the action target"]
+        [1411, "Herdr app core changed while resolving the action target"]
       ]
     },
     {
@@ -1985,13 +2010,13 @@
       "file": "src/mux/hc/local.rs",
       "reason": "The Herdr app adapter's own errors and label names. Only a Herdr app home or an hc: endpoint reaches this code; Rex never does.",
       "literals": [
-        [157, "herdr-core/config.toml"],
-        [161, "Invalid herdr-core config: {e}"],
-        [171, "Could not read herdr-core config: {e}"],
-        [181, "herdr-core"],
-        [188, "herdr-core"],
-        [194, "No home for the Herdr app socket"],
-        [196, "herdr-core"]
+        [185, "herdr-core/config.toml"],
+        [189, "Invalid herdr-core config: {e}"],
+        [199, "Could not read herdr-core config: {e}"],
+        [270, "herdr-core"],
+        [277, "herdr-core"],
+        [283, "No home for the Herdr app socket"],
+        [285, "herdr-core"]
       ]
     },
     {
@@ -2021,18 +2046,18 @@
       "literals": [
         [30, "Herdr app RPC cancelled"],
         [193, "Herdr app RPC cancelled"],
-        [33, "Herdr app RPC timed out"],
-        [327, "Herdr app RPC timed out"],
-        [94, "Invalid Herdr app RPC socket path"],
-        [167, "Herdr app RPC request exceeded frame limit"],
-        [176, "Herdr app RPC connection closed while writing"],
+        [39, "Herdr app RPC timed out"],
+        [244, "Herdr app RPC timed out"],
+        [792, "Invalid Herdr app RPC socket path"],
+        [95, "Herdr app RPC request exceeded frame limit"],
+        [102, "Herdr app RPC connection closed while writing"],
         [418, "Herdr app RPC cancelled"],
-        [208, "Herdr app RPC exceeded frame limit"],
-        [220, "Herdr app RPC exceeded frame limit"],
-        [227, "Herdr app RPC connection closed"],
-        [335, "Herdr app RPC exceeded total response limit"],
-        [344, "Herdr app RPC exceeded notification limit"],
-        [354, "Invalid Herdr app RPC envelope"],
+        [124, "Herdr app RPC exceeded frame limit"],
+        [136, "Herdr app RPC exceeded frame limit"],
+        [144, "Herdr app RPC connection closed"],
+        [252, "Herdr app RPC exceeded total response limit"],
+        [261, "Herdr app RPC exceeded notification limit"],
+        [271, "Invalid Herdr app RPC envelope"],
         [364, "Herdr app core is not the local socket peer"]
       ]
     },
@@ -2053,12 +2078,12 @@
       "reason": "Herdr app home resolution. It runs only when HC_TERMINAL_* or an hc: endpoint names a Herdr app core.",
       "literals": [
         [273, "Herdr app identity is unavailable"],
-        [400, "the Herdr app server returned an empty core id"],
-        [406, "herdr.space"],
-        [413, "the Herdr app terminal has no process"],
-        [701, "Herdr app core identity changed"],
-        [706, "Herdr app terminal is outside the requested space"],
-        [780, "the Herdr app server changed during identity verification"]
+        [412, "the Herdr app server returned an empty core id"],
+        [418, "herdr.space"],
+        [425, "the Herdr app terminal has no process"],
+        [725, "Herdr app core identity changed"],
+        [730, "Herdr app terminal is outside the requested space"],
+        [804, "the Herdr app server changed during identity verification"]
       ]
     },
     {
@@ -2066,16 +2091,16 @@
       "file": "src/install.rs",
       "reason": "Shared agent-package wording follows runtime ownership and installed host records. The package matrix and hc_coexist.py verify that Herdr remains named when the app is recorded.",
       "literals": [
-        [886, "agents or terminals in Herdr, Rex or the Herdr app"],
-        [888, "agents or terminals in Herdr or the Herdr app"],
-        [891, "agents or terminals in Herdr"],
-        [893, "agents or terminals in Rex or the Herdr app"],
-        [895, "agents or terminals in Herdr"],
-        [912, "agents or terminals in Herdr"],
-        [914, "agents or terminals in Herdr"],
-        [960, "Herdr, Rex or the Herdr app"],
-        [962, "Herdr or the Herdr app"],
-        [965, "Rex or the Herdr app"]
+        [957, "agents or terminals in Herdr, Rex or the Herdr app"],
+        [959, "agents or terminals in Herdr or the Herdr app"],
+        [962, "agents or terminals in Herdr"],
+        [964, "agents or terminals in Rex or the Herdr app"],
+        [966, "agents or terminals in Herdr"],
+        [983, "agents or terminals in Herdr"],
+        [985, "agents or terminals in Herdr"],
+        [1031, "Herdr, Rex or the Herdr app"],
+        [1033, "Herdr or the Herdr app"],
+        [1036, "Rex or the Herdr app"]
       ]
     },
     {
@@ -2092,7 +2117,7 @@
       "reason": "App removal names the removed integration; shared busy wording requires both install records.",
       "literals": [
         [42, "Namedrop was removed from the Herdr app. Run sh scripts/install.sh --host hc to install it again."],
-        [165, "Namedrop on Rex or the Herdr app is busy. Close any Namedrop screen that is open in Rex or the Herdr app, such as the tour, then run {operation} again."]
+        [158, "Namedrop on Rex or the Herdr app is busy. Close any Namedrop screen that is open in Rex or the Herdr app, such as the tour, then run {operation} again."]
       ]
     },
     {
@@ -2108,7 +2133,7 @@
       "file": "src/rex_ui/install.rs",
       "reason": "Removing Rex with the app still installed reports the surviving host.",
       "literals": [
-        [729, "Removed only the Rex configuration. Namedrop remains installed for the Herdr app."]
+        [734, "Removed only the Rex configuration. Namedrop remains installed for the Herdr app."]
       ]
     },
     {
@@ -2116,8 +2141,8 @@
       "file": "src/health/hc.rs",
       "reason": "Doctor checks effective app keys, including preserved personal actions; only hc diagnostics use these messages.",
       "literals": [
-        [378, "Herdr app keys retain their effective bindings."],
-        [380, "Some Herdr app keys are unmapped."]
+        [402, "Herdr app keys retain their effective bindings."],
+        [404, "Some Herdr app keys are unmapped."]
       ]
     },
     {
@@ -2192,10 +2217,10 @@
       "file": "src/hc_bridge.rs",
       "reason": "Herdr app bridge, effect and Doctor messages and protocol names, reachable only through hc dispatch. Existing Herdr and Rex paths do not use these literals.",
       "literals": [
-        [123, "Herdr app core identity changed"],
-        [135, "Herdr app connection has no socket"],
-        [138, "Herdr app core socket is missing"],
-        [170, "Herdr app bridge did not become ready"]
+        [225, "Herdr app core identity changed"],
+        [237, "Herdr app connection has no socket"],
+        [241, "Herdr app core socket is missing"],
+        [281, "Herdr app bridge did not become ready"]
       ]
     },
     {
@@ -2203,8 +2228,8 @@
       "file": "src/health/hc.rs",
       "reason": "Herdr app bridge, effect and Doctor messages and protocol names, reachable only through hc dispatch. Existing Herdr and Rex paths do not use these literals.",
       "literals": [
-        [175, "Namedrop's Herdr app bridge is alive."],
-        [177, "Namedrop's Herdr app bridge is not connected."]
+        [189, "Namedrop's Herdr app bridge is alive."],
+        [191, "Namedrop's Herdr app bridge is not connected."]
       ]
     },
     {
@@ -2212,25 +2237,25 @@
       "file": "src/mux/hc/act.rs",
       "reason": "Herdr app bridge, effect and Doctor messages and protocol names, reachable only through hc dispatch. Existing Herdr and Rex paths do not use these literals.",
       "literals": [
-        [239, "namedrop-popup"],
+        [360, "namedrop-popup"],
         [48, "herdr-app.sock"],
         [225, "herdr-app.sock"],
         [234, "herdr-app.sock"],
-        [51, "Herdr app executable was not found"],
+        [89, "Herdr app executable was not found"],
         [55, "HERDR_APP_HOME"],
-        [67, "HERDR_CORE_DIRS"],
-        [124, "Namedrop requires a local Herdr app space or tab"],
-        [205, "Open Namedrop from a pane in a Herdr app tab"],
-        [225, "namedrop.popup"],
-        [232, "Herdr app returned no popup terminal"],
-        [355, "Herdr app returned no terminal"],
-        [368, "Herdr app returned no space"],
-        [388, "Herdr app returned no tab"],
-        [270, "The Namedrop screen did not open in the Herdr app."],
-        [329, ".popup-request-{}-{}.tmp"],
-        [344, "popup-request.json"],
-        [257, "The Namedrop screen ended before it opened in the Herdr app."],
-        [297, "popup.lock"],
+        [105, "HERDR_CORE_DIRS"],
+        [186, "Namedrop requires a local Herdr app space or tab"],
+        [326, "Open Namedrop from a pane in a Herdr app tab"],
+        [346, "namedrop.popup"],
+        [353, "Herdr app returned no popup terminal"],
+        [527, "Herdr app returned no terminal"],
+        [540, "Herdr app returned no space"],
+        [560, "Herdr app returned no tab"],
+        [391, "The Namedrop screen did not open in the Herdr app."],
+        [476, ".popup-request-{}-{}.tmp"],
+        [485, "popup-request.json"],
+        [378, "The Namedrop screen ended before it opened in the Herdr app."],
+        [424, "popup.lock"],
         [315, "Another Namedrop screen is still opening in the Herdr app."]
       ]
     },
@@ -2258,11 +2283,11 @@
       "file": "src/hc_ui.rs",
       "reason": "Shared Herdr app executable discovery used by hc Doctor and actions; these technical paths do not run on Herdr or Rex.",
       "literals": [
-        [10, "HERDR_APP_BIN_PATH"],
-        [15, "herdr-app"],
-        [19, ".local/bin/herdr-app"],
-        [22, "/Applications/Herdr.app/Contents/MacOS/Herdr"],
-        [25, "Applications/Herdr.app/Contents/MacOS/Herdr"]
+        [13, "HERDR_APP_BIN_PATH"],
+        [18, "herdr-app"],
+        [22, ".local/bin/herdr-app"],
+        [25, "/Applications/Herdr.app/Contents/MacOS/Herdr"],
+        [28, "Applications/Herdr.app/Contents/MacOS/Herdr"]
       ]
     },
     {
@@ -2284,7 +2309,7 @@
       "file": "src/main.rs",
       "reason": "The Herdr app legacy shortcut command refuses the Herdr config writer and directs the person to its own integration installer.",
       "literals": [
-        [737, "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'."]
+        [753, "Herdr app shortcuts come from its integration. Run namedrop hc install --input-json '{\"confirmed\":true}'."]
       ]
     },
     {
@@ -2304,8 +2329,8 @@
         [102, "Herdr app RPC exceeded notification limit"],
         [112, "Invalid Herdr app RPC envelope"],
         [129, "Herdr app observer request exceeded frame limit"],
-        [162, "Herdr app observer exceeded total response limit"],
-        [174, "Herdr app observer exceeded frame limit"]
+        [150, "Herdr app observer exceeded total response limit"],
+        [162, "Herdr app observer exceeded frame limit"]
       ]
     },
     {
@@ -2355,20 +2380,20 @@
       "file": "src/mux/hc/popups.rs",
       "reason": "Herdr app adapter or launcher-only paths and diagnostics. Herdr and Rex retain their existing behavior.",
       "literals": [
-        [16, "namedrop.popup_socket"],
-        [26, "namedrop.popup"],
-        [30, "herdr-app.sock"],
-        [52, "hc-popup-janitor"],
-        [135, "Herdr app popup {} view check failed: {error}"],
-        [246, "Herdr app returned no view result"],
-        [180, "Herdr app view check timed out"]
+        [23, "namedrop.popup_socket"],
+        [33, "namedrop.popup"],
+        [37, "herdr-app.sock"],
+        [63, "hc-popup-janitor"],
+        [146, "Herdr app popup {} view check failed: {error}"],
+        [280, "Herdr app returned no view result"],
+        [198, "Herdr app view check timed out"]
       ]
     }
   ],
   "unstaged": [
     {
       "file": "src/popup_input.rs",
-      "line": 90,
+      "line": 103,
       "text": "Could not enable interactive screen input",
       "reason": "Printed only when /bin/stty fails on the layer's own terminal, which a test cannot make happen."
     },
@@ -2380,7 +2405,7 @@
     },
     {
       "file": "src/deferred_commands.rs",
-      "line": 448,
+      "line": 462,
       "text": "a state directory is required for deferred commands",
       "reason": "A deferred command arrives without the state its installed prefix always carries."
     },
@@ -2404,13 +2429,13 @@
     },
     {
       "file": "src/health.rs",
-      "line": 517,
+      "line": 521,
       "text": "Namedrop is paused in this Rex session.",
       "reason": "Paused health issue is not staged by the Words homes."
     },
     {
       "file": "src/health.rs",
-      "line": 1466,
+      "line": 1470,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2422,7 +2447,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1944,
+      "line": 1948,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },

@@ -1,6 +1,6 @@
+use crate::platform::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
     fs,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -285,7 +285,7 @@ fn open_lock(path: &Path, name: &str) -> std::io::Result<fs::File> {
         .read(true)
         .write(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::new(
@@ -322,9 +322,9 @@ fn lock(path: &Path, name: &str) -> Result<fs::File, String> {
 
 pub(crate) fn same(left: &Path, right: &Path) -> bool {
     left == right
-        || fs::canonicalize(left)
+        || crate::platform::fs::canonicalize(left)
             .ok()
-            .zip(fs::canonicalize(right).ok())
+            .zip(crate::platform::fs::canonicalize(right).ok())
             .is_some_and(|(left, right)| left == right)
 }
 
@@ -381,7 +381,7 @@ fn locked_with_record(
             Err(error) => {
                 let shared_failure = error.kind() == std::io::ErrorKind::InvalidInput
                     || matches!(
-                        error.raw_os_error(),
+                        crate::platform::errno(&error),
                         Some(
                             libc::EACCES | libc::EROFS | libc::ENOTDIR | libc::EISDIR | libc::ELOOP
                         )
@@ -496,7 +496,7 @@ mod tests {
             let state = self.0.join(name);
             let runtime = state.join("runtime");
             fs::create_dir_all(runtime.join("current")).unwrap();
-            std::os::unix::fs::symlink(
+            crate::platform::fs::symlink(
                 std::env::current_exe().unwrap(),
                 runtime.join("current/namedrop"),
             )
@@ -524,6 +524,9 @@ mod tests {
     }
     #[test]
     fn membership_follows_records_and_unreadable_membership_refuses_removal() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let home = f.0.join("home");
         let state = f.owned("state", Some("standalone"));
@@ -577,6 +580,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn owners_distinguish_published_legacy_and_unpublished_states() {
         let f = Fixture::new();
         let store = f.0.join("store");
@@ -610,6 +617,9 @@ mod tests {
     }
     #[test]
     fn hc_owner_preserves_standalone_package_isolation_and_names_the_app() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let home = f.0.join("home");
         let app = f.owned("app", Some("standalone"));
@@ -638,6 +648,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn the_first_lease_claims_the_slot_before_a_second_install_can_publish() {
         let f = Fixture::new();
         let home = f.0.join("home");
@@ -656,6 +670,10 @@ mod tests {
         );
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn a_stale_record_and_a_retired_predecessor_admit_the_selected_runtime() {
         let f = Fixture::new();
         let home = f.0.join("home");
@@ -677,6 +695,10 @@ mod tests {
         assert!(take(&home, &a).writable().unwrap());
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn only_a_standalone_install_and_a_herdr_install_exclude_each_other() {
         let f = Fixture::new();
         let home = f.0.join("home");
@@ -706,6 +728,10 @@ mod tests {
         assert_eq!(record(&home), Some(standalone));
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn a_removal_records_nothing_and_a_refresh_leaves_a_busy_lock() {
         let f = Fixture::new();
         let home = f.0.join("home");
@@ -720,6 +746,10 @@ mod tests {
         assert!(take_as(&home, &state, Writer::Refresh).writable().unwrap());
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn a_herdr_runtime_serves_another_state_and_a_standalone_one_does_not() {
         let f = Fixture::new();
         let home = f.0.join("home");
@@ -746,13 +776,17 @@ mod tests {
         assert!(lease.unwrap().writable().unwrap());
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn a_replaced_runtime_reports_no_shell_command_and_writes_none() {
         let f = Fixture::new();
         let home = f.0.join("home");
         let state = f.state("herdr");
         let link = state.join("runtime/current/namedrop");
         fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(state.join("runtime/namedrop"), &link).unwrap();
+        crate::platform::fs::symlink(state.join("runtime/namedrop"), &link).unwrap();
         let lease = take(&home, &state);
         assert!(!lease.writable().unwrap());
         let launcher = state.join("runtime/namedrop");
@@ -763,6 +797,10 @@ mod tests {
         assert_eq!(record(&home), None);
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn removed_records_admit_a_new_owner_and_herdr_falls_back_only_on_shared_lock_failures() {
         let f = Fixture::new();
         let home = f.0.join("home");
@@ -846,6 +884,9 @@ mod tests {
     }
     #[test]
     fn install_lease_does_not_publish_locator() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let fixture = Fixture::new();
         let home = fixture.0.join("home");
         let state = fixture.owned("state", Some("standalone"));
@@ -869,6 +910,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn two_processes_with_different_xdg_roots_serialize_on_the_home_lock() {
         let f = Fixture::new();
         f.owned("first", Some("standalone"));

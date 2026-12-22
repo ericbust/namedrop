@@ -685,6 +685,7 @@ fn startup_reports_claim_deadline_without_spawning_a_child() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn startup_waits_for_predecessor_claim_release_before_launching_a_successor() {
     struct ClaimHolder {
         child: Child,
@@ -761,6 +762,7 @@ fn startup_waits_for_predecessor_claim_release_before_launching_a_successor() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn startup_diagnostics_report_early_exit_and_stderr_without_waiting_for_timeout() {
     let f = Fixture::new();
     let stderr = f.root.join("early-exit.stderr");
@@ -792,6 +794,7 @@ fn startup_diagnostics_report_early_exit_and_stderr_without_waiting_for_timeout(
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn startup_diagnostics_distinguish_timeout_from_the_cleanup_signal_and_reap_child() {
     let f = Fixture::new();
     let stderr = f.root.join("timeout.stderr");
@@ -832,6 +835,7 @@ fn startup_diagnostics_distinguish_timeout_from_the_cleanup_signal_and_reap_chil
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn fixture_executable_can_be_replaced_while_its_previous_version_runs() {
     let f = Fixture::new();
     let executable = f.root.join("running-shim");

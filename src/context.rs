@@ -7,10 +7,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    ffi::{CString, OsString},
     fs,
     io::Read,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -1426,8 +1424,8 @@ fn blocked_path_reason(worktree: &Path, locator: &str) -> Option<&'static str> {
     if let Some(reason) = lexical_path_block(locator_path) {
         return Some(reason);
     }
-    if let Ok(canonical) = worktree.join(locator_path).canonicalize()
-        && let Ok(root) = worktree.canonicalize()
+    if let Ok(canonical) = crate::platform::fs::canonicalize(worktree.join(locator_path))
+        && let Ok(root) = crate::platform::fs::canonicalize(worktree)
     {
         let Ok(relative) = canonical.strip_prefix(root) else {
             return Some("outside-worktree paths are not disclosed");
@@ -1537,7 +1535,7 @@ fn read_file(
     let path = if human_reveal {
         requested_path
     } else {
-        requested_path.canonicalize().map_err(|error| {
+        crate::platform::fs::canonicalize(&requested_path).map_err(|error| {
             format!(
                 "failed to resolve evidence file {}: {error}",
                 requested_path.display()
@@ -1545,7 +1543,8 @@ fn read_file(
         })?
     };
     if !human_reveal {
-        let root = worktree.canonicalize().map_err(|error| error.to_string())?;
+        let root =
+            crate::platform::fs::canonicalize(worktree).map_err(|error| error.to_string())?;
         let relative = path.strip_prefix(root).map_err(|_| {
             "evidence path is blocked: outside-worktree paths are not disclosed".to_owned()
         })?;
@@ -1590,7 +1589,7 @@ fn read_git(
     start_line: usize,
     max_lines: usize,
 ) -> Result<String, String> {
-    let mut child = Command::new("git")
+    let mut child = git_command()
         .arg("-C")
         .arg(worktree)
         .args(["-c", "core.fsmonitor=false"])
@@ -1724,23 +1723,30 @@ fn with_private_pin_index<T>(
     parent: &Path,
     capture: impl FnOnce(&Path) -> Result<T, String>,
 ) -> Result<T, String> {
-    let template = parent.join("herdr-context-pin-XXXXXX");
-    let mut template = CString::new(template.as_os_str().as_bytes())
-        .map_err(|error| error.to_string())?
-        .into_bytes_with_nul();
-    // mkdtemp atomically creates a fresh 0700 directory, never reusing a path.
-    let created = unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) };
-    if created.is_null() {
-        return Err(format!(
-            "could not create private context index directory: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    template.pop();
-    let directory = PathBuf::from(OsString::from_vec(template));
+    let directory = private_directory(parent, "herdr-context-pin-")
+        .map_err(|error| format!("could not create private context index directory: {error}"))?;
     let result = capture(&directory.join("index"));
     let _ = fs::remove_dir_all(&directory);
     result
+}
+
+/// Creates a fresh 0700 directory in `parent`, named `prefix` and a random
+/// suffix. Creating a directory fails when the path exists, so this never
+/// reuses one.
+fn private_directory(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+    use crate::platform::fs::DirBuilderExt;
+    for _ in 0..100 {
+        let mut suffix = [0_u8; 6];
+        crate::platform::fill_random(&mut suffix)?;
+        let suffix: String = suffix.iter().map(|byte| format!("{byte:02x}")).collect();
+        let directory = parent.join(prefix.to_owned() + &suffix);
+        match fs::DirBuilder::new().mode(0o700).create(&directory) {
+            Ok(()) => return Ok(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::ErrorKind::AlreadyExists.into())
 }
 
 /// Deletes pin refs whose Context Grants are all terminal, or that no stored
@@ -1805,12 +1811,25 @@ fn unknown_pin_ref_may_be_in_flight(worktree: &Path, refname: &str) -> bool {
     }
 }
 
+// Git is a captured helper, including when a Rex action has no parent console.
+fn git_command() -> Command {
+    let command = Command::new("git");
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+    };
+    command
+}
+
 fn git_output(worktree: &Path, args: &[&str]) -> Result<String, String> {
     run_git(worktree, None, args)
 }
 
 fn run_git(worktree: &Path, index_file: Option<&Path>, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command
         .arg("-C")
         .arg(worktree)
@@ -2004,7 +2023,10 @@ mod pin_index_tests {
 
     #[test]
     fn private_pin_index_is_fresh_and_cleans_up_success_and_git_error() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
+        use crate::platform::fs::{PermissionsExt, symlink};
 
         with_private_pin_index(&std::env::temp_dir(), |outer_index| {
             let parent = outer_index.parent().unwrap();

@@ -473,7 +473,7 @@ fn browser_controls_stop_rechecks_the_binding_after_discovery() {
 
 #[test]
 fn browser_thread_controls_refuse_mutations_during_handoff() {
-    use std::{io::Read, os::fd::AsRawFd, sync::mpsc};
+    use std::{io::Read, sync::mpsc};
     for action in ["stop", "continue"] {
         let f = fixture();
         let server = Server::start(&f, "not json", true);
@@ -487,15 +487,8 @@ fn browser_thread_controls_refuse_mutations_during_handoff() {
         }
         fs::create_dir_all(f.state.join("runtime")).unwrap();
         let packages = fs::File::create(f.state.join("runtime/packages.lock")).unwrap();
-        fs::set_permissions(
-            f.state.join("runtime/packages.lock"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-        assert_eq!(
-            unsafe { libc::flock(packages.as_raw_fd(), libc::LOCK_EX) },
-            0
-        );
+        namedrop::platform::fs::set_mode(&f.state.join("runtime/packages.lock"), 0o600).unwrap();
+        packages.lock().unwrap();
         let mut stream = events(&server);
         let mut buffered = String::new();
         next_frame(&mut stream, &mut buffered);
@@ -676,7 +669,7 @@ fn browser_continue_grants_ten_more_replies_then_holds_again() {
 
 #[test]
 fn committed_stop_drains_after_the_client_disconnects() {
-    use std::{io::Write, net::TcpStream, os::fd::AsRawFd};
+    use std::{io::Write, net::TcpStream};
     let f = fixture();
     let parent = plain_root(&f, "disconnect-stop", "Please inspect.");
     f.status("pane-1-planner", "working");
@@ -703,22 +696,7 @@ fn committed_stop_drains_after_the_client_disconnects() {
     write!(stream, "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {}\r\nX-Namedrop-Csrf: {csrf}\r\nContent-Length: 2\r\n\r\n{{}}", control_path("w1", &parent, "stop"), server.cookie).unwrap();
     discovery.wait();
     assert_eq!(controls(&f, &parent)["stopped"], true);
-    let linger = libc::linger {
-        l_onoff: 1,
-        l_linger: 0,
-    };
-    assert_eq!(
-        unsafe {
-            libc::setsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_LINGER,
-                &linger as *const _ as *const libc::c_void,
-                std::mem::size_of_val(&linger) as libc::socklen_t,
-            )
-        },
-        0
-    );
+    namedrop::platform::testing::reset_on_close(&stream);
     drop(stream);
     drop(discovery);
     wait_for(
@@ -923,7 +901,7 @@ fn later_doctor_prompt_invalidates_an_old_active_mailbox_stop() {
 
 #[test]
 fn handoff_keeps_worker_ownership_until_committed_interrupt_effects_finish() {
-    use std::{io::Read, os::fd::AsRawFd};
+    use std::io::Read;
     let f = fixture();
     let parent = plain_root(&f, "handoff-effect", "Please inspect.");
     f.status("pane-1-planner", "working");
@@ -931,15 +909,8 @@ fn handoff_keeps_worker_ownership_until_committed_interrupt_effects_finish() {
     let gate = KeysGate::new(&f);
     fs::create_dir_all(f.state.join("runtime")).unwrap();
     let packages = fs::File::create(f.state.join("runtime/packages.lock")).unwrap();
-    fs::set_permissions(
-        f.state.join("runtime/packages.lock"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(packages.as_raw_fd(), libc::LOCK_EX) },
-        0
-    );
+    namedrop::platform::fs::set_mode(&f.state.join("runtime/packages.lock"), 0o600).unwrap();
+    packages.lock().unwrap();
     thread::scope(|scope| {
         let stopped = scope.spawn(|| server.post(&control_path("w1", &parent, "stop"), "{}", &[]));
         gate.wait();
@@ -967,15 +938,10 @@ fn handoff_keeps_worker_ownership_until_committed_interrupt_effects_finish() {
         let manager = fs::File::open(f.state.join("dashboard/channel-manager.lock")).unwrap();
         let observed_until = Instant::now() + Duration::from_millis(150);
         loop {
-            let acquired =
-                unsafe { libc::flock(manager.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            assert_ne!(
-                acquired, 0,
-                "handoff retired workers while a committed Ctrl+C was still blocked"
-            );
-            assert_eq!(
-                std::io::Error::last_os_error().raw_os_error(),
-                Some(libc::EWOULDBLOCK)
+            let acquired = manager.try_lock();
+            assert!(
+                matches!(acquired, Err(fs::TryLockError::WouldBlock)),
+                "handoff retired workers while a committed Ctrl+C was still blocked: {acquired:?}"
             );
             if Instant::now() >= observed_until {
                 break;
@@ -986,7 +952,7 @@ fn handoff_keeps_worker_ownership_until_committed_interrupt_effects_finish() {
         assert_eq!(stopped.join().unwrap().status, 200);
         wait_for(
             "completed effects did not release worker ownership for handoff",
-            || (unsafe { libc::flock(manager.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) == 0,
+            || manager.try_lock().is_ok(),
         );
     });
     drop(server);
@@ -1110,6 +1076,7 @@ fn stop(server: &Server, parent: &Value) -> Value {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn stop_after_a_live_peek_key_still_interrupts_the_turn() {
     for (key, sent) in [("Enter", "enter"), ("ArrowDown", "down"), ("Escape", "esc")] {
         let f = fixture();
@@ -1139,6 +1106,7 @@ fn stop_after_a_live_peek_key_still_interrupts_the_turn() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn stop_after_an_answer_to_the_delivery_s_blocked_question_still_interrupts_it() {
     let f = fixture();
     let (parent, server, sent) = peeked_turn(
@@ -1166,6 +1134,7 @@ fn stop_after_an_answer_to_the_delivery_s_blocked_question_still_interrupts_it()
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn stop_after_a_line_that_starts_the_person_s_turn_warns_instead_of_interrupting_it() {
     // A working agent takes the line as the person's next instruction.
     for pane in ["idle", "working"] {
@@ -1200,6 +1169,7 @@ fn stop_after_a_line_that_starts_the_person_s_turn_warns_instead_of_interrupting
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_live_peek_send_that_fails_leaves_the_turn_to_stop() {
     // An idle or working line takes the pane and hands it back. A blocked
     // one never takes it.

@@ -12,7 +12,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -84,7 +83,9 @@ pub(super) fn session(
         let LocalRead::Alive(agent) = local.read(pid) else {
             return Session::Stale;
         };
-        if agent.incarnation.0 != binding.agent || agent.group != f.group {
+        if agent.incarnation.0 != binding.agent
+            || !f.group.is_some_and(|group| agent.group == Some(group))
+        {
             return Session::Stale;
         }
     }
@@ -144,10 +145,7 @@ fn lock(path: &Path) -> Result<File, BindRefused> {
         .write(true)
         .open(path.with_extension("lock"))
         .map_err(io)?;
-    // SAFETY: the file owns this descriptor for the whole lock lifetime.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(io(std::io::Error::last_os_error()));
-    }
+    file.lock().map_err(io)?;
     Ok(file)
 }
 fn io(error: impl std::fmt::Display) -> BindRefused {
@@ -275,10 +273,10 @@ fn decide(
     let LocalRead::Alive(h) = local.read(pid) else {
         return Err(BindRefused::NotAlive);
     };
-    if f.group != h.group {
-        return Err(BindRefused::NotInGroup);
-    }
     if pid != foreground {
+        if !f.group.is_some_and(|group| h.group == Some(group)) {
+            return Err(BindRefused::NotInGroup);
+        }
         let Some(end) = ancestors[at + 1..]
             .iter()
             .position(|pid| *pid == foreground)
@@ -303,6 +301,8 @@ fn decide(
         if runtime == AgentRuntime::ClaudeCode && entrypoint.is_some_and(|s| s == "sdk-cli") {
             return Err(BindRefused::NestedPrintMode);
         }
+    } else if h.incarnation != f.incarnation || f.group != h.group {
+        return Err(BindRefused::NotAlive);
     }
     if terminal.reported
         && terminal
@@ -316,6 +316,7 @@ fn decide(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::mux::{
@@ -341,7 +342,7 @@ mod tests {
                     11,
                     LocalProc {
                         incarnation: Incarnation("11@100".into()),
-                        group: 11,
+                        group: Some(11),
                     },
                 )]),
                 executables: BTreeMap::from([(11, "/bin/claude".into()), (12, "/bin/sh".into())]),
@@ -477,7 +478,7 @@ mod tests {
             13,
             LocalProc {
                 incarnation: Incarnation("13@200".into()),
-                group: 11,
+                group: Some(11),
             },
         );
         nested.executables.insert(13, "/bin/claude".into());
@@ -508,7 +509,7 @@ mod tests {
             ),
             Err(BindRefused::NestedPrintMode)
         );
-        nested.processes.get_mut(&13).unwrap().group = 99;
+        nested.processes.get_mut(&13).unwrap().group = Some(99);
         assert_eq!(
             decide_with(&terminal(), &[13, 12, 11], &nested),
             Err(BindRefused::NotInGroup)

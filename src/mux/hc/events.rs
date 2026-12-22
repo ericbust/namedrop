@@ -476,6 +476,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod stream_tests {
     use super::*;
     use std::{

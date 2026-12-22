@@ -1,12 +1,11 @@
 use super::{WorkingContextSnapshot, evidence_pointer_path_locator, redact_disclosure_text};
 use crate::DiscoveredWorktree;
+use crate::platform::fs::MetadataExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fmt, fs, io,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command,
     time::SystemTime,
 };
 
@@ -228,10 +227,9 @@ fn prove_checkout(
     candidate: &Path,
     selection: Selection,
 ) -> Result<CheckoutIdentity, CheckoutRefusal> {
-    let trusted = space_root.canonicalize().map_err(unverifiable)?;
-    let root = candidate
-        .canonicalize()
-        .map_err(|error| match error.kind() {
+    let trusted = crate::platform::fs::canonicalize(space_root).map_err(unverifiable)?;
+    let root =
+        crate::platform::fs::canonicalize(candidate).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => CheckoutRefusal::Missing,
             _ => unverifiable(error),
         })?;
@@ -305,7 +303,7 @@ fn classify_unregistered(
             let admin = pointer
                 .as_deref()
                 .and_then(|pointer| pointer.trim().strip_prefix("gitdir:"))
-                .and_then(|admin| root.join(admin.trim()).canonicalize().ok());
+                .and_then(|admin| crate::platform::fs::canonicalize(root.join(admin.trim())).ok());
             match (admin, git_dirs(trusted)) {
                 (Some(admin), Ok(space)) if admin.starts_with(&space.common) => {
                     CheckoutRefusal::UnregisteredWorktree
@@ -340,8 +338,7 @@ fn registered_worktrees(trusted: &Path) -> Result<Vec<RegisteredWorktree>, Check
     let mut current: Option<RegisteredWorktree> = None;
     for field in listing.split('\0') {
         if let Some(path) = field.strip_prefix("worktree ") {
-            current = Path::new(path)
-                .canonicalize()
+            current = crate::platform::fs::canonicalize(Path::new(path))
                 .ok()
                 .map(|root| RegisteredWorktree { root, bare: false });
         } else if field == "bare" {
@@ -373,7 +370,9 @@ fn git_dirs(root: &Path) -> Result<GitDirs, CheckoutRefusal> {
         ],
     )
     .map_err(unverifiable)?;
-    let mut lines = output.lines().map(|line| root.join(line).canonicalize());
+    let mut lines = output
+        .lines()
+        .map(|line| crate::platform::fs::canonicalize(root.join(line)));
     let mut next = || {
         lines
             .next()
@@ -388,7 +387,7 @@ fn git_dirs(root: &Path) -> Result<GitDirs, CheckoutRefusal> {
 }
 
 fn identity_git(directory: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = super::git_command()
         .arg("-C")
         .arg(directory)
         .args(["-c", "core.fsmonitor=false"])
@@ -435,7 +434,7 @@ impl CheckoutUnavailable {
 }
 
 fn revalidate(identity: &CheckoutIdentity) -> Result<(), CheckoutUnavailable> {
-    match identity.root.canonicalize() {
+    match crate::platform::fs::canonicalize(&identity.root) {
         Ok(path) if path == identity.root => {}
         Ok(_) => return Err(CheckoutUnavailable::RootReplaced),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -595,11 +594,9 @@ fn space_root(space: &DiscoveredWorktree) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::fs::symlink;
     use crate::{EvidenceKind, EvidencePointer, WorktreeId};
-    use std::{
-        os::unix::fs::symlink,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
@@ -617,7 +614,7 @@ mod tests {
                 NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir_all(&base).unwrap();
-            let base = base.canonicalize().unwrap();
+            let base = crate::platform::fs::canonicalize(&base).unwrap();
             let main = base.join("main");
             fs::create_dir(&main).unwrap();
             git(&main, &["init", "-q", "-b", "main"]);
@@ -656,7 +653,7 @@ mod tests {
     }
 
     fn git(directory: &Path, args: &[&str]) {
-        let output = Command::new("git")
+        let output = std::process::Command::new("git")
             .arg("-C")
             .arg(directory)
             .args([
@@ -678,7 +675,7 @@ mod tests {
     }
 
     fn copy_tree(from: &Path, to: &Path) {
-        let status = Command::new("cp")
+        let status = std::process::Command::new("cp")
             .arg("-a")
             .arg(format!("{}/.", from.display()))
             .arg(to)
@@ -723,6 +720,9 @@ mod tests {
 
     #[test]
     fn an_alias_binds_the_canonical_root_and_retargeting_it_redirects_nothing() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let fixture = Fixture::new();
         let alias = fixture.base.join("alias");
         symlink(&fixture.worker, &alias).unwrap();
@@ -885,6 +885,9 @@ mod tests {
 
     #[test]
     fn a_root_replaced_by_a_symlink_to_the_original_is_detected() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let fixture = Fixture::new();
         let identity = fixture.select(&fixture.worker).unwrap();
         let aside = fixture.base.join("worker-aside");

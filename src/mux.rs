@@ -93,7 +93,155 @@ impl MuxConnector for Connector {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
+    #[ignore = "only with the private hosts started by tests/herdr_windows_live.py"]
+    fn windows_live_herdr() {
+        use crate::pane_effects::{InputOwner, PaneEffects};
+        use std::{
+            env,
+            time::{Duration, Instant},
+        };
+        let state = std::path::PathBuf::from(env::var_os("NAMEDROP_STATE_DIR").unwrap());
+        let pane = PaneId::new(env::var("ND_TEST_PANE").unwrap());
+        let endpoint = Endpoint::parse(&env::var("ND_TEST_ENDPOINT").unwrap());
+        let host = connect(&state, &endpoint, Budget::ADAPTER_DEFAULT, Arc::default()).unwrap();
+        let pid: u32 = env::var("ND_TEST_PID").unwrap().parse().unwrap();
+        let timeout = Duration::from_secs(1);
+        let path = endpoint.unix_socket().unwrap();
+        match endpoint.kind {
+            MuxKind::Hc => {
+                assert_eq!(hc::local::peer_within(path, timeout).unwrap(), pid);
+                assert_eq!(host.endpoint().key, env::var("ND_TEST_CORE").unwrap());
+                if env::var_os("ND_TEST_WINDOW").is_some() {
+                    let cwd = state.to_str().unwrap();
+                    let space = host.open_space(cwd, "private-space").unwrap();
+                    let tab = host.open_tab(&space.space, cwd, "private-tab").unwrap();
+                    assert_ne!(space.pane.id, tab.pane.id);
+                    let survey = host.survey(Scope::All, Depth::Panes).unwrap();
+                    assert!(survey.spaces.iter().any(
+                        |s| s.id == space.space && s.panes.iter().any(|p| p.id == tab.pane.id)
+                    ));
+                    host.close(&Closing::Tab(tab.tab)).unwrap();
+                    host.close(&Closing::Space(space.space)).unwrap();
+                }
+                let bad = Endpoint::parse("hc:wrong-identity");
+                assert!(connect(&state, &bad, Budget::ADAPTER_DEFAULT, Arc::default()).is_err());
+            }
+            MuxKind::Herdr => {
+                assert_eq!(
+                    crate::platform::net::LocalStream::connect_herdr(path, timeout)
+                        .unwrap()
+                        .server_pid()
+                        .unwrap(),
+                    pid
+                );
+                let survey = host.survey(Scope::All, Depth::Panes).unwrap();
+                let target = survey
+                    .spaces
+                    .iter()
+                    .flat_map(|s| &s.panes)
+                    .find(|p| p.id == pane)
+                    .unwrap();
+                let namespace =
+                    crate::StateNamespace::for_space(&endpoint.key, target.space.as_str());
+                let attribution =
+                    crate::MutationAttribution::new(crate::ActorKind::Plugin, "test", 10);
+                let peek = state.join("peek-fixture");
+                crate::StateStore::open(&peek)
+                    .unwrap()
+                    .transaction(|tx| {
+                        tx.activate_worktree(&namespace, &attribution)?;
+                        let address = crate::PaneAddressDraft {
+                            id: crate::PaneAddressId::new("address-a"),
+                            role_id: crate::PaneRoleId::new("role-a"),
+                            role_name: "observer".into(),
+                            role_description: "private observer".into(),
+                            alias: "observer".into(),
+                        };
+                        tx.create_pane_address(&namespace, &address, &attribution)?;
+                        tx.bind_pane(
+                            &namespace,
+                            &crate::PaneBindingId::new("binding-a"),
+                            &address.id,
+                            pane.as_str(),
+                            &attribution,
+                        )?;
+                        Ok(())
+                    })
+                    .unwrap();
+                std::fs::write(
+                    peek.join("space-key"),
+                    crate::dashboard::snapshot::SpaceKey::of(&namespace).as_str(),
+                )
+                .unwrap();
+            }
+            MuxKind::Rex => unreachable!(),
+        }
+        if let Ok(runtime) = env::var("ND_TEST_RUNTIME") {
+            let effects =
+                PaneEffects::acquire(&state, &host.endpoint().key, pane.as_str()).unwrap();
+            let send = |session: &str, text: &str| {
+                let expected = AgentIdentity {
+                    kind: AgentKind::Known(crate::AgentRuntime::parse(&runtime).unwrap()),
+                    label: None,
+                    session: SessionClaim::Reported(crate::AgentSessionId::new(session)),
+                };
+                effects.prompt(
+                    &host,
+                    &InputOwner::Other,
+                    PromptRequest {
+                        expect: &expected,
+                        text,
+                    },
+                )
+            };
+            assert!(matches!(
+                send("wrong", "unexpected"),
+                InputOutcome::Declined(..)
+            ));
+            assert_eq!(send("private", "accepted"), InputOutcome::Delivered);
+            return;
+        }
+        let process = host.process(&pane).unwrap();
+        assert!(
+            process.shell_pid.is_some() || !process.foreground_pids.is_empty(),
+            "{process:?}"
+        );
+        let effects = PaneEffects::acquire(&state, &host.endpoint().key, pane.as_str()).unwrap();
+        assert_eq!(
+            effects.run_terminal(&host, &InputOwner::Other, "echo namedrop-herdr-ok"),
+            InputOutcome::Delivered
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let screen = host
+                .screen(
+                    &pane,
+                    ScreenRequest {
+                        lines: 80,
+                        wrap: Wrap::AsDrawn,
+                        style: Style::Plain,
+                    },
+                )
+                .unwrap();
+            if screen
+                .text
+                .lines()
+                .any(|line| line.trim() == "namedrop-herdr-ok")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no output from the private shell"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn each_endpoint_connects_to_the_multiplexer_its_kind_names() {
         let state = Path::new("/nonexistent-state");
         let connector = Connector::new(state);
@@ -130,6 +278,7 @@ mod tests {
     /// Nothing is dialed until a port call, and a call to a socket nothing
     /// serves fails without a Herdr command.
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn a_rex_connection_reaches_rex_and_never_herdr() {
         let state = Path::new("/nonexistent-state");
         let rex = connect(

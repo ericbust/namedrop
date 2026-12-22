@@ -4,6 +4,7 @@
 //! it is failing on, and any event it had to set aside, is written beside the
 //! queue it serves.
 
+use crate::platform::fs::OpenOptionsExt;
 use crate::{
     DraftHold, SpaceId,
     daemon::{self, Scope, Starter},
@@ -16,7 +17,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -99,7 +99,7 @@ pub fn enqueue(
 ) -> io::Result<()> {
     let directory = directory(state, &endpoint.key, space.as_str());
     fs::create_dir_all(&directory)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    crate::platform::fs::set_mode(&directory, 0o700)?;
     let occurred_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -117,7 +117,7 @@ pub fn enqueue(
         .write_all(&bytes)
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&queued, pending))
-        .and_then(|()| fs::File::open(&directory).and_then(|file| file.sync_all()))
+        .and_then(|()| crate::platform::fs::sync_directory(&directory))
     {
         let _ = fs::remove_file(queued);
         return Err(error);
@@ -238,8 +238,7 @@ pub fn should_set_aside(failure: &Failure, give_up_after: Duration) -> bool {
 /// and tried again recently. After a reboot or a killed worker it is not.
 pub fn still_retrying(failure: &Failure, now_ms: u64) -> bool {
     let alive = failure.worker_pid != 0
-        && (unsafe { libc::kill(failure.worker_pid as libc::pid_t, 0) } == 0
-            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
+        && crate::platform::liveness(failure.worker_pid) == crate::platform::Liveness::Alive;
     alive && now_ms.saturating_sub(failure.last_failed_ms) <= STALE_AFTER_MS
 }
 

@@ -20,7 +20,7 @@ fn release(state: &Path, digit: &str) -> PathBuf {
 fn select(state: &Path, digit: &str) {
     let runtime = state.join("runtime");
     let next = runtime.join("next");
-    std::os::unix::fs::symlink(release(state, digit).parent().unwrap(), &next).unwrap();
+    crate::platform::fs::symlink(release(state, digit).parent().unwrap(), &next).unwrap();
     fs::rename(next, runtime.join("current")).unwrap();
 }
 
@@ -78,7 +78,7 @@ fn through_launcher(test: &str, check: impl FnOnce(&Path)) {
         .unwrap()
         .0;
     crate::executable::write_executable(&launcher, script);
-    std::os::unix::fs::symlink(old.parent().unwrap(), runtime.join("current")).unwrap();
+    crate::platform::fs::symlink(old.parent().unwrap(), runtime.join("current")).unwrap();
     fixture.child = Some(
         Command::new(&launcher)
             .args(["--exact", &format!("{MODULE}::{test}")])
@@ -103,7 +103,10 @@ fn through_launcher(test: &str, check: impl FnOnce(&Path)) {
 fn executable_image_stays_with_the_running_release() {
     through_launcher("executable_image_stays_with_the_running_release", |state| {
         let old = release(state, "a");
-        assert_eq!(executable_image().unwrap(), fs::canonicalize(&old).unwrap());
+        assert_eq!(
+            executable_image().unwrap(),
+            crate::platform::fs::canonicalize(&old).unwrap()
+        );
         let identity = ExecutableIdentity::read(&old).unwrap();
         assert_eq!(ExecutableIdentity::running().unwrap(), identity);
         assert!(!identity.matches(ExecutableIdentity::read(&release(state, "b")).ok()));
@@ -121,7 +124,7 @@ fn replaced_helper_runs_the_selected_image() {
         reexec_if_replaced(state).unwrap();
         assert_eq!(
             ThisMachine.executable(std::process::id()),
-            Some(fs::canonicalize(release(state, "b")).unwrap())
+            Some(crate::platform::fs::canonicalize(release(state, "b")).unwrap())
         );
     });
 }

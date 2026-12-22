@@ -3,13 +3,15 @@ name = "Namedrop"
 version = "1.14.2"
 min_herdr_version = "0.7.5"
 description = "Name and @mention AI agents and terminal panes inside Herdr"
-platforms = ["macos", "linux"]
+platforms = ["macos", "linux", "windows"]
 
 [[build]]
 command = ["sh", "./scripts/build.sh"]
+platforms = ["macos", "linux"]
 
 [[startup]]
 command = ["sh", "./scripts/run.sh", "reconcile"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "activate"
@@ -21,134 +23,158 @@ command = [
   "--input-json",
   '{"confirmed":true}',
 ]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "channels"
 title = "Open Namedrop Channels"
 contexts = ["workspace"]
 command = ["sh", "./scripts/run.sh", "channels"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "name-agent"
 title = "Name this pane"
 contexts = ["pane"]
 command = ["sh", "./scripts/run.sh", "ui", "launch", "name"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "manage-addresses"
 title = "Manage Namedrop names and agents"
 contexts = ["pane"]
 command = ["sh", "./scripts/run.sh", "ui", "launch", "manage"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "setup"
 title = "Namedrop setup"
 placement = "tab"
 command = ["sh", "./scripts/setup.sh", "activate", "--keep-open"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "update"
 title = "Update Namedrop"
 contexts = ["workspace"]
 command = ["sh", "./scripts/update.sh", "--open"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "update"
 title = "Update Namedrop"
 placement = "tab"
 command = ["sh", "./scripts/update.sh"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "naming"
 title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "management"
 title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "manage"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "doctor"
 title = "Namedrop Doctor"
 contexts = ["pane"]
 command = ["sh", "./scripts/run.sh", "ui", "launch", "doctor"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "doctor"
 title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "doctor"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "check"
 title = "Check Namedrop health"
 contexts = ["workspace"]
 command = ["sh", "./scripts/run.sh", "doctor"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "agent-status"
 title = "Agent status"
 contexts = ["pane"]
 command = ["sh", "./scripts/run.sh", "ui", "launch", "status"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "agent-status"
 title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "status"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "deactivate"
 title = "Deactivate Namedrop"
 contexts = ["workspace"]
 command = ["sh", "./scripts/run.sh", "deactivate"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "pause"
 title = "Pause Namedrop"
 contexts = ["workspace"]
 command = ["sh", "./scripts/run.sh", "space", "pause"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "resume"
 title = "Resume Namedrop"
 contexts = ["workspace"]
 command = ["sh", "./scripts/run.sh", "space", "resume"]
+platforms = ["macos", "linux"]
 
 [[actions]]
 id = "tour"
 title = "Namedrop tour"
 contexts = ["pane"]
 command = ["sh", "./scripts/run.sh", "ui", "launch", "tour"]
+platforms = ["macos", "linux"]
 
 [[panes]]
 id = "tour"
 title = "Namedrop"
 placement = "popup"
 command = ["sh", "./scripts/run.sh", "ui", "run", "tour"]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "pane.created"
 command = ["sh", "./scripts/run.sh", "event", "pane-lifecycle"]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "pane.moved"
 command = ["sh", "./scripts/run.sh", "event", "pane-lifecycle"]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "pane.closed"
 command = ["sh", "./scripts/run.sh", "event", "pane-lifecycle"]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "pane.exited"
 command = ["sh", "./scripts/run.sh", "event", "pane-lifecycle"]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "tab.closed"
 command = ["sh", "./scripts/run.sh", "event", "pane-lifecycle"]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "pane.agent_status_changed"
@@ -157,7 +183,196 @@ command = [
   "hook",
   "agent-status-changed",
 ]
+platforms = ["macos", "linux"]
 
 [[events]]
 on = "pane.agent_detected"
 command = ["sh", "./scripts/run.sh", "hook", "agent-status-changed"]
+platforms = ["macos", "linux"]
+
+# Windows runs no sh: the same entrypoints start through Python. Herdr
+# refuses two actions or panes with one id, even for different platforms,
+# so each Windows id ends in -windows.
+
+[[build]]
+command = ["python", "./scripts/build.py"]
+platforms = ["windows"]
+
+[[startup]]
+command = ["python", "./scripts/run.py", "reconcile"]
+platforms = ["windows"]
+
+[[actions]]
+id = "activate-windows"
+title = "Activate Namedrop"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "activate", "--input-json", '{"confirmed":true}']
+platforms = ["windows"]
+
+[[actions]]
+id = "channels-windows"
+title = "Open Namedrop Channels"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "channels"]
+platforms = ["windows"]
+
+[[actions]]
+id = "name-agent-windows"
+title = "Name this pane"
+contexts = ["pane"]
+command = ["python", "./scripts/run.py", "ui", "launch", "name"]
+platforms = ["windows"]
+
+[[actions]]
+id = "manage-addresses-windows"
+title = "Manage Namedrop names and agents"
+contexts = ["pane"]
+command = ["python", "./scripts/run.py", "ui", "launch", "manage"]
+platforms = ["windows"]
+
+[[actions]]
+id = "doctor-windows"
+title = "Namedrop Doctor"
+contexts = ["pane"]
+command = ["python", "./scripts/run.py", "ui", "launch", "doctor"]
+platforms = ["windows"]
+
+[[actions]]
+id = "check-windows"
+title = "Check Namedrop health"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "doctor"]
+platforms = ["windows"]
+
+[[actions]]
+id = "agent-status-windows"
+title = "Agent status"
+contexts = ["pane"]
+command = ["python", "./scripts/run.py", "ui", "launch", "status"]
+platforms = ["windows"]
+
+[[actions]]
+id = "deactivate-windows"
+title = "Deactivate Namedrop"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "deactivate"]
+platforms = ["windows"]
+
+[[actions]]
+id = "pause-windows"
+title = "Pause Namedrop"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "space", "pause"]
+platforms = ["windows"]
+
+[[actions]]
+id = "resume-windows"
+title = "Resume Namedrop"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "space", "resume"]
+platforms = ["windows"]
+
+[[actions]]
+id = "tour-windows"
+title = "Namedrop tour"
+contexts = ["pane"]
+command = ["python", "./scripts/run.py", "ui", "launch", "tour"]
+platforms = ["windows"]
+
+[[panes]]
+id = "naming-windows"
+title = "Namedrop"
+placement = "popup"
+command = ["./bin/namedrop.exe", "ui", "run"]
+platforms = ["windows"]
+
+[[panes]]
+id = "management-windows"
+title = "Namedrop"
+placement = "popup"
+command = ["./bin/namedrop.exe", "ui", "run", "manage"]
+platforms = ["windows"]
+
+[[panes]]
+id = "doctor-windows"
+title = "Namedrop"
+placement = "popup"
+command = ["./bin/namedrop.exe", "ui", "run", "doctor"]
+platforms = ["windows"]
+
+[[panes]]
+id = "agent-status-windows"
+title = "Namedrop"
+placement = "popup"
+command = ["./bin/namedrop.exe", "ui", "run", "status"]
+platforms = ["windows"]
+
+[[panes]]
+id = "tour-windows"
+title = "Namedrop"
+placement = "popup"
+command = ["./bin/namedrop.exe", "ui", "run", "tour"]
+platforms = ["windows"]
+
+[[events]]
+on = "pane.created"
+command = ["python", "./scripts/run.py", "event", "pane-lifecycle"]
+platforms = ["windows"]
+
+[[events]]
+on = "pane.moved"
+command = ["python", "./scripts/run.py", "event", "pane-lifecycle"]
+platforms = ["windows"]
+
+[[events]]
+on = "pane.closed"
+command = ["python", "./scripts/run.py", "event", "pane-lifecycle"]
+platforms = ["windows"]
+
+[[events]]
+on = "pane.exited"
+command = ["python", "./scripts/run.py", "event", "pane-lifecycle"]
+platforms = ["windows"]
+
+[[events]]
+on = "tab.closed"
+command = ["python", "./scripts/run.py", "event", "pane-lifecycle"]
+platforms = ["windows"]
+
+[[events]]
+on = "pane.agent_status_changed"
+command = ["python", "./scripts/run.py", "hook", "agent-status-changed"]
+platforms = ["windows"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["python", "./scripts/run.py", "hook", "agent-status-changed"]
+platforms = ["windows"]
+
+[[actions]]
+id = "setup-windows"
+title = "Namedrop setup"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "open-tab", "setup"]
+platforms = ["windows"]
+
+[[panes]]
+id = "setup-windows"
+title = "Namedrop setup"
+placement = "tab"
+command = ["./bin/namedrop.exe", "--windows-tab", "setup"]
+platforms = ["windows"]
+
+[[actions]]
+id = "update-windows"
+title = "Update Namedrop"
+contexts = ["workspace"]
+command = ["python", "./scripts/run.py", "open-tab", "update"]
+platforms = ["windows"]
+
+[[panes]]
+id = "update-windows"
+title = "Update Namedrop"
+placement = "tab"
+command = ["./bin/namedrop.exe", "--windows-tab", "update"]
+platforms = ["windows"]

@@ -110,6 +110,7 @@ fn success(output: std::process::Output) -> String {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn activation_makes_the_readme_command_work_in_a_fresh_shell_and_refreshes_its_path() {
     let f = Fixture::new("activation");
     fs::write(
@@ -195,13 +196,16 @@ fn manual_path(output: std::process::Output) {
 
 #[test]
 fn activation_refreshes_the_launcher_without_touching_a_linked_zshrc() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new("symlink");
     let original = f.0.join("user configuration");
     let link = f.home().join(".zshrc");
     let launcher = f.home().join(".local/bin/namedrop");
     let binary = std::path::Path::new(binary::namedrop_path());
     fs::write(&original, "# preserved\n").unwrap();
-    std::os::unix::fs::symlink(&original, &link).unwrap();
+    namedrop::platform::fs::symlink(&original, &link).unwrap();
     manual_path(f.activate(binary));
     assert!(launcher.is_file());
     assert_eq!(fs::read_link(&link).unwrap(), original);
@@ -232,6 +236,9 @@ fn activation_refreshes_the_launcher_without_touching_a_linked_zshrc() {
 
 #[test]
 fn activation_skips_linked_startup_directories_and_entire_bash_pairs() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for (shell, name, peer) in [
         ("zsh", ".config-zsh", ".zshrc"),
         ("zsh", ".zshrc", ".profile"),
@@ -248,7 +255,7 @@ fn activation_skips_linked_startup_directories_and_entire_bash_pairs() {
             fs::create_dir(&target).unwrap();
             command.env("ZDOTDIR", link.join("nested"));
         }
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        namedrop::platform::fs::symlink(&target, &link).unwrap();
         manual_path(
             command
                 .env("SHELL", shell)
@@ -274,12 +281,15 @@ fn activation_skips_linked_startup_directories_and_entire_bash_pairs() {
 
 #[test]
 fn activation_still_rejects_links_in_the_launcher_path() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for name in [".local", ".local/bin/namedrop"] {
         let f = Fixture::new("unsafe-launcher");
         let link = f.home().join(name);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         let target = f.0.join("outside");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        namedrop::platform::fs::symlink(&target, &link).unwrap();
         let result = f.activate(std::path::Path::new(binary::namedrop_path()));
         assert!(!result.status.success());
         assert!(
@@ -333,6 +343,7 @@ fn activation_reports_partial_installation_as_failure_in_json_and_human_output()
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn activation_supports_bash_login_and_interactive_shells_without_shadowing_profile() {
     let f = Fixture::new("bash");
     fs::write(f.home().join(".profile"), "export KEEP_ME=yes\n").unwrap();
@@ -367,6 +378,7 @@ fn activation_supports_bash_login_and_interactive_shells_without_shadowing_profi
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn activation_honors_zdotdir_inside_the_isolated_home() {
     let f = Fixture::new("zdotdir");
     let zdotdir = f.home().join("zsh config");
@@ -394,6 +406,7 @@ fn activation_honors_zdotdir_inside_the_isolated_home() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn terminal_commands_are_readable_while_pipes_and_explicit_json_keep_the_protocol() {
     let f = Fixture::new("readable");
     success(f.activate(std::path::Path::new(crate::binary::namedrop_path())));
@@ -430,6 +443,7 @@ fn terminal_commands_are_readable_while_pipes_and_explicit_json_keep_the_protoco
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn human_health_and_errors_preserve_failure_status_and_json_can_be_forced() {
     let f = Fixture::new("health-output");
     success(f.activate(std::path::Path::new(crate::binary::namedrop_path())));
@@ -488,7 +502,10 @@ fn activation_installs_and_reloads_every_shortcut_without_an_extra_command() {
         .collect();
     // Doctor avoids prefix+shift+d, which is Herdr's own close_workspace.
     assert_eq!(
-        bound,
+        bound
+            .iter()
+            .map(|(key, command)| (*key, command.to_string()))
+            .collect::<Vec<_>>(),
         [
             ("prefix+shift+s", "namedrop.agent-status"),
             ("prefix+shift+i", "namedrop.name-agent"),
@@ -496,6 +513,7 @@ fn activation_installs_and_reloads_every_shortcut_without_an_extra_command() {
             ("prefix+shift+h", "namedrop.doctor"),
             ("prefix+shift+o", "namedrop.tour"),
         ]
+        .map(|(key, action)| (key, crate::binary::herdr_entry(action)))
     );
     let human = success(f.cli(&[
         "--human",
@@ -594,6 +612,9 @@ fn activation_reports_shortcut_conflicts_and_reload_failures() {
 
 #[test]
 fn activation_uses_the_config_override_and_refuses_a_symlink() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new("status-config-override");
     let config = f.0.join("custom/config.toml");
     let activate = || {
@@ -615,7 +636,7 @@ fn activation_uses_the_config_override_and_refuses_a_symlink() {
     let original = f.0.join("original-config.toml");
     fs::rename(&config, &original).unwrap();
     let before = fs::read(&original).unwrap();
-    std::os::unix::fs::symlink(&original, &config).unwrap();
+    namedrop::platform::fs::symlink(&original, &config).unwrap();
     let report = activate();
     assert_eq!(report["data"]["shortcuts"]["status"], "unavailable");
     assert!(

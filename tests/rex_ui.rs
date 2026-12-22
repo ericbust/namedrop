@@ -3,7 +3,7 @@ mod binary;
 #[path = "support/executable.rs"]
 mod executable;
 
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 
 #[test]
 fn refused_config_start_and_unknown_action_write_nothing_and_call_no_host() {
@@ -15,7 +15,7 @@ fn refused_config_start_and_unknown_action_write_nothing_and_call_no_host() {
         &herdr,
         format!("#!/bin/sh\n/usr/bin/touch '{}'\nexit 1\n", called.display()),
     );
-    fs::set_permissions(&herdr, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&herdr, 0o700).unwrap();
     for args in [
         vec!["rex", "ensure", "--from-server"],
         vec!["rex", "action", "future"],
@@ -117,6 +117,7 @@ fn a_palette_action_starts_the_reminder_clock_as_every_command_does() {
 /// The U6 review's F1 and F3: the guard's accept path, at the binary, with
 /// a scripted server that starts the command as Rex's server does.
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn the_server_started_load_time_start_runs_one_bridge_keyed_by_the_proven_endpoint() {
     let output = binary::command("python3")
         .args([

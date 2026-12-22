@@ -26,25 +26,15 @@ pub(crate) fn now_ms() -> i64 {
 /// This machine's name as a host label, for display: the host name up to
 /// its first dot, with every byte the label rule refuses dropped.
 pub(crate) fn machine_name() -> String {
-    let mut buffer = [0_u8; 256];
-    // SAFETY: `gethostname` writes at most the buffer's length into it.
-    let named = unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0;
-    let name: String = if named {
-        let end = buffer
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(buffer.len());
-        String::from_utf8_lossy(&buffer[..end])
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(64)
-            .collect()
-    } else {
-        String::new()
-    };
+    let name: String = crate::platform::host_name()
+        .unwrap_or_default()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
     if name.is_empty() {
         "host".to_owned()
     } else {
@@ -144,7 +134,7 @@ fn hand_over_if_replaced(
     workers: &crate::rex_bridge::Workers,
     before: &mut dyn FnMut(),
 ) -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
+    use crate::platform::process::CommandExt;
     if let Some(mut command) = crate::installed_runtime::replacement(state)? {
         before();
         return Err(command
@@ -231,8 +221,8 @@ fn worker_lock(
     endpoint: &crate::mux::Endpoint,
     label: &str,
 ) -> std::io::Result<std::fs::File> {
+    use crate::platform::fs::OpenOptionsExt;
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::OpenOptionsExt;
     let directory = state.join("relay");
     create_relay_dir(&directory)?;
     let scope = crate::lower_hex(&Sha256::digest(format!("{}\0{label}", endpoint.key)));
@@ -248,7 +238,7 @@ fn worker_lock(
 /// `<state>/relay/open.lock`, which the opens that make, migrate, or set
 /// aside `relay.sqlite3` take in turn.
 fn open_lock(state: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::platform::fs::OpenOptionsExt;
     let directory = state.join("relay");
     create_relay_dir(&directory)?;
     std::fs::OpenOptions::new()
@@ -264,7 +254,7 @@ fn open_lock(state: &Path) -> std::io::Result<std::fs::File> {
 /// for what it made of a reply and makes it, so two workers of one server
 /// never both take a reply they each found new.
 fn placing(state: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::platform::fs::OpenOptionsExt;
     let directory = state.join("relay");
     create_relay_dir(&directory)?;
     let lock = std::fs::OpenOptions::new()
@@ -281,7 +271,7 @@ fn placing(state: &Path) -> std::io::Result<std::fs::File> {
 /// Takes `<state>/relay/capture.lock`, which a capture holds from reading
 /// its cursor until it has moved it, since one may move it back.
 fn capturing(state: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::platform::fs::OpenOptionsExt;
     let directory = state.join("relay");
     create_relay_dir(&directory)?;
     let lock = std::fs::OpenOptions::new()
@@ -692,7 +682,7 @@ fn socket_spelling(path: &str) -> String {
         Some(trimmed) if !trimmed.is_empty() => trimmed.to_owned(),
         _ => collapsed,
     };
-    let path = std::fs::canonicalize(&trimmed)
+    let path = crate::platform::fs::canonicalize(&trimmed)
         .ok()
         .and_then(|path| path.into_os_string().into_string().ok())
         .unwrap_or(trimmed);

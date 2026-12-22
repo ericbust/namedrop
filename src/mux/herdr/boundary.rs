@@ -92,6 +92,17 @@ pub(crate) fn compact(source: &str) -> String {
     text
 }
 
+/// `file` relative to `root`, its components joined with `/` on every
+/// system, as the checks' allow lists name files.
+pub(crate) fn relative(file: &Path, root: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap()
+        .components()
+        .map(|component| component.as_os_str().to_str().unwrap())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub(crate) fn rust_sources(directory: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -176,11 +187,12 @@ fn herdr_outside_the_adapter(src: &Path) -> Vec<String> {
             *file != &src.join("mux/herdr.rs") && !file.starts_with(src.join("mux/herdr"))
         })
         .flat_map(|file| {
-            let name = file.strip_prefix(src).unwrap().to_str().unwrap();
+            let name = relative(file, src);
+            let shown = name.clone();
             herdr_names(&fs::read_to_string(file).unwrap())
                 .into_iter()
-                .filter(move |token| !ALLOWED.contains(&(name, token.as_str())))
-                .map(move |token| format!("{name} names {token}"))
+                .filter(move |token| !ALLOWED.contains(&(name.as_str(), token.as_str())))
+                .map(move |token| format!("{shown} names {token}"))
         })
         .collect()
 }

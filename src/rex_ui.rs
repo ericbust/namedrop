@@ -7,6 +7,8 @@ use std::{fs, path::Path};
 mod handoff;
 mod install;
 mod sessions;
+#[cfg(windows)]
+mod windows;
 pub(crate) use handoff::{handoff, predecessor_warnings};
 pub use install::{confirm_remove, install, install_preview, remove};
 pub use sessions::sessions;
@@ -32,7 +34,30 @@ fn lua_string(text: &str) -> String {
     out
 }
 
-pub fn module_text(launcher: &Path, state: &Path) -> Result<String, String> {
+#[cfg(windows)]
+const START_REX_INSTALL: &str =
+    "Start Rex, or set REX_SERVER to its named pipe, then run namedrop install again.";
+#[cfg(not(windows))]
+const START_REX_INSTALL: &str =
+    "Start Rex, or set REX_SERVER to its Unix socket, then run namedrop install again.";
+
+#[cfg(windows)]
+const START_REX_PREVIEW: &str = START_REX_INSTALL;
+#[cfg(not(windows))]
+const START_REX_PREVIEW: &str =
+    "Start Rex, or set REX_SERVER to its Unix socket, then run sh scripts/install.sh again.";
+
+#[cfg(windows)]
+const START_REX_SESSIONS: &str = "Start Rex, or set REX_SERVER to its named pipe.";
+#[cfg(not(windows))]
+const START_REX_SESSIONS: &str = "Start Rex, or set REX_SERVER to its Unix socket.";
+
+fn render_module(
+    template: &str,
+    launcher: &Path,
+    state: &Path,
+    pipe: Option<&str>,
+) -> Result<String, String> {
     fn path(p: &Path) -> Result<&str, String> {
         p.to_str()
             .filter(|_| p.is_absolute())
@@ -50,21 +75,80 @@ pub fn module_text(launcher: &Path, state: &Path) -> Result<String, String> {
         ));
     }
     actions.push('}');
+    #[cfg(windows)]
+    let action = launcher.with_file_name("namedrop-rex.exe");
     let launcher = lua_string(path(launcher)?);
     let state = lua_string(path(state)?);
     let mut module = String::new();
-    for line in include_str!("rex_ui/module.lua").lines() {
+    for line in template.lines() {
         match line {
             "local NAMEDROP = __LAUNCHER__" => {
                 module.push_str(&format!("local NAMEDROP = {launcher}"))
             }
+            #[cfg(windows)]
+            "local ACTION = __ACTION__" => {
+                // An unpackaged developer build has only the main executable.
+                let value = if action.is_file() {
+                    lua_string(path(&action)?)
+                } else {
+                    "NAMEDROP".to_owned()
+                };
+                module.push_str(&format!("local ACTION = {value}"));
+            }
             "local STATE = __STATE__" => module.push_str(&format!("local STATE = {state}")),
+            "local registered = __REGISTERED_PIPE__" => {
+                module.push_str("local registered = ");
+                module.push_str(&pipe.map(lua_string).unwrap_or_else(|| "nil".to_owned()));
+            }
             "__ACTIONS__" => module.push_str(&actions),
             _ => module.push_str(line),
         }
         module.push('\n');
     }
     Ok(module)
+}
+
+pub fn module_text(launcher: &Path, state: &Path) -> Result<String, String> {
+    registered_module(launcher, state, None)
+}
+
+fn registered_module(
+    launcher: &Path,
+    state: &Path,
+    server: Option<&str>,
+) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let pipe = server
+            .and_then(|s| s.strip_prefix("rex:"))
+            .filter(|name| crate::platform::net::local_pipe(Path::new(name)));
+        render_module(
+            include_str!("rex_ui/module_windows.lua"),
+            launcher,
+            state,
+            pipe,
+        )
+    }
+    #[cfg(unix)]
+    {
+        let _ = server;
+        render_module(include_str!("rex_ui/module.lua"), launcher, state, None)
+    }
+}
+
+fn same_path(left: Option<&str>, right: Option<&str>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        // Lua may report forward slashes. Never follow links to equate two registrations.
+        Path::new(left) == Path::new(right)
+    }
+    #[cfg(unix)]
+    {
+        left == right
+    }
 }
 
 pub(crate) fn registration(home: &Path) -> Result<Option<Value>, String> {
@@ -118,7 +202,7 @@ pub(crate) fn refresh(
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
         _ => {}
     }
-    let text = module_text(launcher, state)?;
+    let text = registered_module(launcher, state, record["server"].as_str())?;
     crate::install::replace_if_changed(lease, &module, &text, Some(0o600))?;
     reinspect_line(&mut record);
     record["launcher"] = json!(launcher);
@@ -189,12 +273,18 @@ fn stale(record: &Value, report: &Value) -> bool {
         return false;
     };
     report["actions_complete"] == true
-        && report["about"]["module"]
-            .as_str()
-            .map(|loaded| loaded.strip_prefix('@').unwrap_or(loaded))
-            == Some(module)
-        && module_text(Path::new(launcher), Path::new(state))
-            .is_ok_and(|text| fs::read_to_string(module).is_ok_and(|written| written == text))
+        && same_path(
+            report["about"]["module"]
+                .as_str()
+                .map(|loaded| loaded.strip_prefix('@').unwrap_or(loaded)),
+            Some(module),
+        )
+        && registered_module(
+            Path::new(launcher),
+            Path::new(state),
+            record["server"].as_str(),
+        )
+        .is_ok_and(|text| fs::read_to_string(module).is_ok_and(|written| written == text))
 }
 
 /// The repair for a module the server loaded before a refresh rewrote it.

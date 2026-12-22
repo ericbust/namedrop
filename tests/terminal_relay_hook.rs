@@ -1,3 +1,6 @@
+// The relay hook's tests hand a Unix socket to a child through `pre_exec`.
+#![cfg(unix)]
+
 #[path = "support/binary.rs"]
 mod binary;
 

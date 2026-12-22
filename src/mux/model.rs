@@ -508,6 +508,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn endpoint_prefixes_select_the_host_and_preserve_herdr_keys() {
         for (value, kind, socket) in [
             ("", MuxKind::Herdr, Some("")),

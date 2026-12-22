@@ -315,7 +315,7 @@ fn answers(info: &ServerInfo, token: &Token) -> Option<ServerPhase> {
 }
 
 fn launch_browser(url: &str) -> bool {
-    use std::os::unix::process::CommandExt;
+    use crate::platform::process::CommandExt;
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()

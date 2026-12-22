@@ -3,10 +3,11 @@ use crate::{SpaceId, mux::*};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{process::Command, sync::atomic::AtomicBool};
 
 pub(super) trait Actions {
     fn core(&self, method: &str, params: Value) -> Result<Value, MuxError>;
@@ -33,16 +34,53 @@ impl Actions for HcMux {
             .call(method, params, Budget::ADAPTER_DEFAULT, None)
     }
     fn app_home(&self) -> Result<PathBuf, MuxError> {
-        let home = std::env::var_os("HOME")
-            .ok_or_else(|| MuxError::Unavailable("HOME is missing".into()))?;
-        crate::hc_ui::install::app_home_from(Path::new(&home), |name| std::env::var_os(name))
-            .map_err(MuxError::Unavailable)
+        app_home_with(|name| std::env::var_os(name))
     }
     fn app_at(&self, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
         app(&self.socket.path, directory, command, params)
     }
 }
 
+#[cfg(unix)]
+fn app_home_with(
+    mut var: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, MuxError> {
+    let home = var("HOME").ok_or_else(|| MuxError::Unavailable("HOME is missing".into()))?;
+    crate::hc_ui::install::app_home_from(Path::new(&home), var).map_err(MuxError::Unavailable)
+}
+
+#[cfg(windows)]
+fn app_home_with(
+    mut var: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, MuxError> {
+    let mut get = |name: &str| var(name).filter(|value| !value.is_empty());
+    if let Some(explicit) = get("HERDR_APP_HOME") {
+        return validate_windows_app_home(PathBuf::from(explicit));
+    }
+    let home = get("HOME")
+        .or_else(|| get("USERPROFILE"))
+        .ok_or_else(|| MuxError::Unavailable("HOME and USERPROFILE are missing".into()))?;
+    let path = crate::hc_ui::install::app_home_from(Path::new(&home), get)
+        .map_err(MuxError::Unavailable)?;
+    validate_windows_app_home(path)
+}
+
+#[cfg(windows)]
+fn validate_windows_app_home(path: PathBuf) -> Result<PathBuf, MuxError> {
+    if !path.is_absolute() {
+        return Err(MuxError::Unavailable(
+            "HERDR_APP_HOME must be absolute".into(),
+        ));
+    }
+    if !super::popups::app_windows::is_local_socket_path(&path.join("herdr-app.sock")) {
+        return Err(MuxError::Unavailable(
+            "HERDR_APP_HOME must be a local path".into(),
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(unix)]
 fn app(socket: &Path, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
     // The CLI must address an existing window, never launch one on an action.
     std::os::unix::net::UnixStream::connect(directory.join("herdr-app.sock"))
@@ -89,6 +127,30 @@ fn app(socket: &Path, directory: &Path, command: &str, params: Value) -> Result<
         ));
     }
     serde_json::from_slice(&output.stdout).map_err(|e| MuxError::Protocol(e.to_string()))
+}
+
+#[cfg(windows)]
+fn app(_socket: &Path, directory: &Path, command: &str, params: Value) -> Result<Value, MuxError> {
+    // Address an existing Herdr Desktop window directly over its local AF_UNIX
+    // control socket (`herdr-app.sock`), never launching a new window.
+    let timeout = match command {
+        "space.new" | "tab.new" => Duration::from_secs(50),
+        _ => Duration::from_secs(5),
+    };
+    let reply = super::popups::app_windows::request_json(
+        &directory.join("herdr-app.sock"),
+        &json!({"do": command, "args": params}),
+        timeout,
+        1024 * 1024,
+    )?;
+    if let Some(error) = reply.get("error") {
+        let detail = error
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        return Err(MuxError::Unavailable(detail));
+    }
+    Ok(reply)
 }
 
 fn labels(actions: &dyn Actions, pane: &PaneId, values: Value) -> Result<Applied, MuxError> {
@@ -170,7 +232,11 @@ fn apply_with(
         Effect::OpenPopup(popup) => {
             let launcher =
                 match crate::installed_runtime::directory().map_err(MuxError::Unavailable)? {
+                    #[cfg(unix)]
                     Some(runtime) => runtime.join("namedrop"),
+                    #[cfg(windows)]
+                    Some(runtime) => crate::platform::fs::runnable(&runtime.join("namedrop"))
+                        .unwrap_or_else(|| runtime.join("namedrop.exe")),
                     None => crate::collaboration_executable()
                         .map_err(MuxError::Unavailable)?
                         .into(),
@@ -181,21 +247,76 @@ fn apply_with(
     }
 }
 
+fn validate_launcher(launcher: &Path) -> Result<PathBuf, MuxError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !launcher
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        {
+            return Err(MuxError::Unavailable(
+                "Namedrop's launcher is missing or not executable".into(),
+            ));
+        }
+        Ok(launcher.to_path_buf())
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::fs::runnable(launcher).ok_or_else(|| {
+            MuxError::Unavailable("Namedrop's launcher is missing or not executable".into())
+        })
+    }
+}
+
+#[cfg(windows)]
+fn windows_command_shell(mut var: impl FnMut(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(comspec) = var("COMSPEC").filter(|value| !value.is_empty())
+        && let Some(resolved) = crate::platform::fs::runnable(Path::new(&comspec))
+    {
+        return resolved;
+    }
+    if let Some(root) = var("SystemRoot")
+        .filter(|value| !value.is_empty())
+        .or_else(|| var("WINDIR").filter(|value| !value.is_empty()))
+    {
+        let candidate = PathBuf::from(root).join(r"System32\cmd.exe");
+        if let Some(resolved) = crate::platform::fs::runnable(&candidate) {
+            return resolved;
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32\cmd.exe")
+}
+
+fn popup_argv(launcher: &Path, endpoint: &Endpoint, mode: &str) -> Value {
+    #[cfg(windows)]
+    if launcher
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    {
+        let shell = windows_command_shell(|name| std::env::var_os(name));
+        return json!([
+            shell,
+            "/d",
+            "/c",
+            launcher,
+            "--endpoint",
+            endpoint.key,
+            "ui",
+            "run",
+            mode
+        ]);
+    }
+    json!([launcher, "--endpoint", endpoint.key, "ui", "run", mode])
+}
+
 fn popup_with(
     actions: &dyn Actions,
     popup: &PopupSpec,
     endpoint: &Endpoint,
     launcher: &Path,
 ) -> Result<Applied, MuxError> {
-    use std::os::unix::fs::PermissionsExt;
-    if !launcher
-        .metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    {
-        return Err(MuxError::Unavailable(
-            "Namedrop's launcher is missing or not executable".into(),
-        ));
-    }
+    let launcher = validate_launcher(launcher)?;
     let target = &popup.target;
     wire::local_terminal(target.id.as_str())?;
     local_layout_id(target.tab.as_str())?;
@@ -220,7 +341,7 @@ fn popup_with(
     // One popup at a time: the mod reads one request file, and a second mod.open toggles it closed.
     let _turn = popup_turn(&popup.state_dir, actions)?;
     let terminal = actions.core("terminal.run", json!({
-        "argv":[launcher, "--endpoint", endpoint.key, "ui", "run", mode],
+        "argv":popup_argv(&launcher, endpoint, mode),
         "cwd":target.cwd, "no_parent":true, "rm":true,
         "labels":{"namedrop.popup":"true", (super::popups::SOCKET_LABEL):directory.join("herdr-app.sock")}, "size":{"cols":80,"rows":24},
         "env":{"NAMEDROP_TARGET_WORKSPACE":target.space.as_str(), "NAMEDROP_TARGET_PANE":target.id.as_str(),
@@ -280,13 +401,19 @@ struct PopupTurn(std::fs::File);
 
 impl Drop for PopupTurn {
     fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        }
+        #[cfg(windows)]
+        {
+            let _ = self.0.unlock();
+        }
     }
 }
 
 fn popup_turn(state: &Path, actions: &(impl Actions + ?Sized)) -> Result<PopupTurn, MuxError> {
-    use std::os::fd::AsRawFd;
     let unavailable = |error: std::io::Error| MuxError::Unavailable(error.to_string());
     let directory = std::path::absolute(state).map_err(unavailable)?.join("hc");
     std::fs::create_dir_all(&directory).map_err(unavailable)?;
@@ -299,29 +426,49 @@ fn popup_turn(state: &Path, actions: &(impl Actions + ?Sized)) -> Result<PopupTu
     // A holder normally finishes within about 7 s (two 3 s view waits); a hung app's
     // two 5 s mod.open calls can stretch that to about 16 s.
     let deadline = actions.now() + Duration::from_secs(20);
-    while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = std::io::Error::last_os_error();
-        if ![
-            Some(libc::EWOULDBLOCK),
-            Some(libc::EAGAIN),
-            Some(libc::EINTR),
-        ]
-        .contains(&error.raw_os_error())
-        {
-            return Err(unavailable(error));
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        while unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if ![
+                Some(libc::EWOULDBLOCK),
+                Some(libc::EAGAIN),
+                Some(libc::EINTR),
+            ]
+            .contains(&error.raw_os_error())
+            {
+                return Err(unavailable(error));
+            }
+            if actions.now() >= deadline {
+                return Err(MuxError::Unavailable(
+                    "Another Namedrop screen is still opening in the Herdr app.".into(),
+                ));
+            }
+            actions.sleep(Duration::from_millis(50));
         }
-        if actions.now() >= deadline {
-            return Err(MuxError::Unavailable(
-                "Another Namedrop screen is still opening in the Herdr app.".into(),
-            ));
+    }
+    #[cfg(windows)]
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if actions.now() >= deadline {
+                    return Err(MuxError::Unavailable(
+                        "Another Namedrop screen is still opening in the Herdr app.".into(),
+                    ));
+                }
+                actions.sleep(Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(unavailable(error)),
         }
-        actions.sleep(Duration::from_millis(50));
     }
     Ok(PopupTurn(file))
 }
 
 fn write_popup_request(state: &Path, terminal: &str, socket: &Path) -> std::io::Result<()> {
-    use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+    use crate::platform::fs::OpenOptionsExt;
+    use std::{fs, io::Write};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let directory = std::path::absolute(state)?.join("hc");
     fs::create_dir_all(&directory)?;
@@ -335,18 +482,43 @@ fn write_popup_request(state: &Path, terminal: &str, socket: &Path) -> std::io::
         .create_new(true)
         .mode(0o600)
         .open(&temporary)?;
+    let destination = directory.join("popup-request.json");
     let written = (|| {
         file.write_all(
             json!({"terminal":terminal,"socket":socket})
                 .to_string()
                 .as_bytes(),
         )?;
-        fs::rename(&temporary, directory.join("popup-request.json"))
+        drop(file);
+        rename_popup_request(&temporary, &destination)
     })();
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+fn rename_popup_request(temporary: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::rename(temporary, destination)
+    }
+    #[cfg(windows)]
+    {
+        let start = Instant::now();
+        loop {
+            match std::fs::rename(temporary, destination) {
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(5 | 32))
+                        && !destination.is_dir()
+                        && start.elapsed() < Duration::from_millis(200) =>
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    }
 }
 
 fn new_pane(reply: &Value, cwd: &str) -> Result<NewPane, MuxError> {
@@ -457,6 +629,26 @@ mod tests {
                 .unwrap_or(Ok(json!({})))
         }
     }
+    fn fake_app_home() -> PathBuf {
+        #[cfg(unix)]
+        {
+            PathBuf::from("/tmp/nd-fake-app")
+        }
+        #[cfg(windows)]
+        {
+            PathBuf::from(r"C:\nd-fake-app")
+        }
+    }
+    fn test_launcher() -> PathBuf {
+        #[cfg(unix)]
+        {
+            PathBuf::from("/bin/sh")
+        }
+        #[cfg(windows)]
+        {
+            windows_command_shell(|name| std::env::var_os(name))
+        }
+    }
     impl Actions for Fake {
         fn has_view(
             &self,
@@ -489,7 +681,7 @@ mod tests {
             self.request(method, params)
         }
         fn app_home(&self) -> Result<PathBuf, MuxError> {
-            Ok(PathBuf::from("/tmp/nd-fake-app"))
+            Ok(fake_app_home())
         }
         fn app_at(&self, directory: &Path, method: &str, params: Value) -> Result<Value, MuxError> {
             if method == "mod.open" {
@@ -662,6 +854,9 @@ mod tests {
     }
     #[test]
     fn all_popup_screens_launch_without_parent_or_caller_and_open_an_overlay() {
+        let launcher = test_launcher();
+        let app_home = fake_app_home();
+        let expected_socket = app_home.join("herdr-app.sock");
         for (screen, mode) in [
             (PopupScreen::Name, "name"),
             (PopupScreen::Manage, "manage"),
@@ -679,17 +874,14 @@ mod tests {
                     &fake,
                     &popup(screen, &fake.state_dir),
                     &Endpoint::parse("hc:core"),
-                    Path::new("/bin/sh")
+                    &launcher
                 )
                 .unwrap(),
                 Applied::Opened(json!({"ok":true}))
             );
             assert_eq!(
                 fake.view_calls.borrow().as_slice(),
-                &[(
-                    PathBuf::from("/tmp/nd-fake-app/herdr-app.sock"),
-                    "t2".into()
-                )]
+                &[(expected_socket.clone(), "t2".into())]
             );
             assert_eq!(
                 fake.now(),
@@ -700,7 +892,8 @@ mod tests {
             assert_eq!(calls[0].0, "terminal.run");
             assert_eq!(calls[0].1["rm"], true);
             assert_eq!(
-                calls[0].1["labels"]["namedrop.popup_socket"], "/tmp/nd-fake-app/herdr-app.sock",
+                calls[0].1["labels"]["namedrop.popup_socket"],
+                json!(&expected_socket),
                 "janitor must address the window used by the dialog"
             );
             assert_eq!(calls[0].1["no_parent"], true);
@@ -708,7 +901,7 @@ mod tests {
             assert!(calls[0].1.get("parent").is_none());
             assert_eq!(
                 calls[0].1["argv"],
-                json!(["/bin/sh", "--endpoint", "hc:core", "ui", "run", mode])
+                json!([&launcher, "--endpoint", "hc:core", "ui", "run", mode])
             );
             assert_eq!(
                 calls[0].1["env"],
@@ -720,12 +913,14 @@ mod tests {
             );
             assert_eq!(
                 fake.app_directories.borrow().as_slice(),
-                [Path::new("/tmp/nd-fake-app")]
+                [app_home.as_path()]
             );
         }
     }
     #[test]
     fn popup_retries_once_after_three_seconds_and_requires_its_exact_view() {
+        let launcher = test_launcher();
+        let expected_socket = fake_app_home().join("herdr-app.sock");
         for probe_errors in [false, true] {
             let fake = Fake::default();
             let start = fake.now();
@@ -746,7 +941,7 @@ mod tests {
                     &fake,
                     &popup(PopupScreen::Name, &fake.state_dir),
                     &Endpoint::parse("hc:core"),
-                    Path::new("/bin/sh")
+                    &launcher
                 )
                 .unwrap(),
                 Applied::Opened(json!({"ok":true,"attempt":2}))
@@ -765,16 +960,14 @@ mod tests {
                 fake.view_calls
                     .borrow()
                     .iter()
-                    .all(|(socket, terminal)| socket
-                        == Path::new("/tmp/nd-fake-app/herdr-app.sock")
-                        && terminal == "t2")
+                    .all(|(socket, terminal)| socket == &expected_socket && terminal == "t2")
             );
         }
     }
 
     #[test]
     fn a_popup_waits_its_turn_and_gives_up_without_starting_a_terminal() {
-        use std::os::fd::AsRawFd;
+        let launcher = test_launcher();
         let fake = Fake::default();
         let hc = fake.state_dir.join("hc");
         std::fs::create_dir_all(&hc).unwrap();
@@ -784,13 +977,13 @@ mod tests {
             .write(true)
             .open(hc.join("popup.lock"))
             .unwrap();
-        assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+        held.lock().unwrap();
         let start = fake.now();
         let error = popup_with(
             &fake,
             &popup(PopupScreen::Name, &fake.state_dir),
             &Endpoint::parse("hc:core"),
-            Path::new("/bin/sh"),
+            &launcher,
         )
         .unwrap_err();
         assert!(error.to_string().contains("still opening"), "{error}");
@@ -805,7 +998,7 @@ mod tests {
                 &fake,
                 &popup(PopupScreen::Name, &fake.state_dir),
                 &Endpoint::parse("hc:core"),
-                Path::new("/bin/sh"),
+                &launcher,
             )
             .is_ok()
         );
@@ -813,6 +1006,7 @@ mod tests {
 
     #[test]
     fn a_core_error_while_probing_keeps_waiting_for_the_view() {
+        let launcher = test_launcher();
         let fake = Fake::default();
         fake.core_error.set(true);
         fake.replies
@@ -826,7 +1020,7 @@ mod tests {
                 &fake,
                 &popup(PopupScreen::Name, &fake.state_dir),
                 &Endpoint::parse("hc:core"),
-                Path::new("/bin/sh"),
+                &launcher,
             )
             .is_ok()
         );
@@ -834,6 +1028,7 @@ mod tests {
 
     #[test]
     fn popup_whose_screen_ends_before_its_view_fails_at_once() {
+        let launcher = test_launcher();
         let fake = Fake::default();
         let start = fake.now();
         fake.ended.set(true);
@@ -847,7 +1042,7 @@ mod tests {
             &fake,
             &popup(PopupScreen::Name, &fake.state_dir),
             &Endpoint::parse("hc:core"),
-            Path::new("/bin/sh"),
+            &launcher,
         )
         .unwrap_err();
         assert!(
@@ -867,6 +1062,7 @@ mod tests {
 
     #[test]
     fn popup_without_a_view_after_both_attempts_is_killed_and_reports_failure() {
+        let launcher = test_launcher();
         let fake = Fake::default();
         let start = fake.now();
         fake.replies
@@ -877,7 +1073,7 @@ mod tests {
             &fake,
             &popup(PopupScreen::Name, &fake.state_dir),
             &Endpoint::parse("hc:core"),
-            Path::new("/bin/sh"),
+            &launcher,
         )
         .unwrap_err();
         assert!(matches!(error, MuxError::Unavailable(ref message)
@@ -897,6 +1093,7 @@ mod tests {
 
     #[test]
     fn confirmation_probes_receive_only_the_remaining_deadline_budget() {
+        let launcher = test_launcher();
         let fake = Fake::default();
         let start = fake.now();
         fake.probe_delay.set(Duration::from_secs(2));
@@ -909,7 +1106,7 @@ mod tests {
                 &fake,
                 &popup(PopupScreen::Name, &fake.state_dir),
                 &Endpoint::parse("hc:core"),
-                Path::new("/bin/sh")
+                &launcher
             )
             .is_err()
         );
@@ -928,15 +1125,15 @@ mod tests {
     #[test]
     fn popup_request_replaces_the_complete_file_without_truncating_old_readers() {
         let fake = Fake::default();
-        let socket = Path::new("/tmp/nd-fake-app/herdr-app.sock");
-        write_popup_request(&fake.state_dir, "old", socket).unwrap();
+        let socket = fake_app_home().join("herdr-app.sock");
+        write_popup_request(&fake.state_dir, "old", &socket).unwrap();
         let request = fake.state_dir.join("hc/popup-request.json");
         let previous = fake.state_dir.join("previous.json");
         std::fs::hard_link(&request, &previous).unwrap();
-        write_popup_request(&fake.state_dir, "t2", socket).unwrap();
+        write_popup_request(&fake.state_dir, "t2", &socket).unwrap();
         let read = |path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(read(request), json!({"terminal":"t2","socket":socket}));
-        assert_eq!(read(previous), json!({"terminal":"old","socket":socket}));
+        assert_eq!(read(request), json!({"terminal":"t2","socket":&socket}));
+        assert_eq!(read(previous), json!({"terminal":"old","socket":&socket}));
         assert_eq!(
             std::fs::read_dir(fake.state_dir.join("hc"))
                 .unwrap()
@@ -947,6 +1144,7 @@ mod tests {
 
     #[test]
     fn unwritable_state_starts_nothing_and_a_request_rename_failure_kills_before_open() {
+        let launcher = test_launcher();
         for rename_failure in [false, true] {
             let fake = Fake::default();
             let hc = fake.state_dir.join("hc");
@@ -967,7 +1165,7 @@ mod tests {
                     &fake,
                     &popup(PopupScreen::Name, &fake.state_dir),
                     &Endpoint::parse("hc:core"),
-                    Path::new("/bin/sh")
+                    &launcher
                 )
                 .is_err()
             );
@@ -990,6 +1188,7 @@ mod tests {
 
     #[test]
     fn failed_overlay_kills_its_helper_and_invalid_targets_start_nothing() {
+        let launcher = test_launcher();
         let fake = Fake::default();
         fake.replies.borrow_mut().extend([
             Ok(json!({"address":"t2"})),
@@ -1000,7 +1199,7 @@ mod tests {
                 &fake,
                 &popup(PopupScreen::Name, &fake.state_dir),
                 &Endpoint::parse("hc:core"),
-                Path::new("/bin/sh")
+                &launcher
             )
             .is_err()
         );
@@ -1012,15 +1211,7 @@ mod tests {
         let fake = Fake::default();
         let mut spec = popup(PopupScreen::Name, &fake.state_dir);
         spec.target.tab = TabId::new("");
-        assert!(
-            popup_with(
-                &fake,
-                &spec,
-                &Endpoint::parse("hc:core"),
-                Path::new("/bin/sh")
-            )
-            .is_err()
-        );
+        assert!(popup_with(&fake, &spec, &Endpoint::parse("hc:core"), &launcher).is_err());
         assert!(
             popup_with(
                 &fake,
@@ -1088,5 +1279,184 @@ mod tests {
         );
         assert_eq!(fake.calls.borrow()[0].1["no_parent"], true);
         assert_eq!(fake.calls.borrow()[1].0, "mod.open");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn app_home_uses_home_and_falls_back_to_userprofile_on_windows() {
+        use std::ffi::OsString;
+        let lookup = |entries: &[(&str, &str)]| {
+            let entries: Vec<(String, OsString)> = entries
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
+                .collect();
+            move |name: &str| {
+                entries
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            }
+        };
+
+        assert_eq!(
+            app_home_with(lookup(&[("HERDR_APP_HOME", r"C:\custom\herdr-app")])).unwrap(),
+            PathBuf::from(r"C:\custom\herdr-app")
+        );
+        assert_eq!(
+            app_home_with(lookup(&[
+                ("HOME", r"C:\Users\home"),
+                ("USERPROFILE", r"C:\Users\profile"),
+            ]))
+            .unwrap(),
+            PathBuf::from(r"C:\Users\home\.config\herdr-app")
+        );
+        assert_eq!(
+            app_home_with(lookup(&[
+                ("HOME", ""),
+                ("USERPROFILE", r"C:\Users\profile"),
+            ]))
+            .unwrap(),
+            PathBuf::from(r"C:\Users\profile\.config\herdr-app")
+        );
+        assert_eq!(
+            app_home_with(lookup(&[("USERPROFILE", r"C:\Users\profile")])).unwrap(),
+            PathBuf::from(r"C:\Users\profile\.config\herdr-app")
+        );
+        assert_eq!(
+            app_home_with(lookup(&[
+                ("USERPROFILE", r"C:\Users\profile"),
+                ("XDG_CONFIG_HOME", r"C:\cfg"),
+            ]))
+            .unwrap(),
+            PathBuf::from(r"C:\cfg\herdr-app")
+        );
+        assert!(app_home_with(lookup(&[])).is_err());
+        assert!(app_home_with(lookup(&[("HERDR_APP_HOME", r"relative\app")])).is_err());
+        assert!(app_home_with(lookup(&[("HERDR_APP_HOME", r"\\server\share\app")])).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cmd_launcher_wraps_with_command_shell_and_rejects_non_runnable() {
+        let fake = Fake::default();
+        std::fs::create_dir_all(&fake.state_dir).unwrap();
+        let txt = fake.state_dir.join("not-runnable.txt");
+        std::fs::write(&txt, "text").unwrap();
+        assert!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                &txt,
+            )
+            .is_err()
+        );
+        assert!(fake.calls.borrow().is_empty());
+
+        let cmd = fake.state_dir.join("namedrop.cmd");
+        std::fs::write(&cmd, "@echo off\r\n").unwrap();
+        fake.replies
+            .borrow_mut()
+            .extend([Ok(json!({"address":"t2"})), Ok(json!({"ok":true}))]);
+        assert_eq!(
+            popup_with(
+                &fake,
+                &popup(PopupScreen::Name, &fake.state_dir),
+                &Endpoint::parse("hc:core"),
+                &cmd,
+            )
+            .unwrap(),
+            Applied::Opened(json!({"ok":true}))
+        );
+        let shell = windows_command_shell(|name| std::env::var_os(name));
+        assert_eq!(
+            fake.calls.borrow()[0].1["argv"],
+            json!([
+                shell,
+                "/d",
+                "/c",
+                &cmd,
+                "--endpoint",
+                "hc:core",
+                "ui",
+                "run",
+                "name"
+            ])
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_app_control_sends_do_command_over_af_unix_and_maps_errors() {
+        use std::io::{BufRead, BufReader, Write};
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!("nd-app-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let sock = dir.0.join("herdr-app.sock");
+        let listener = super::super::popups::app_windows::TestUnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            for reply in [
+                r#"{"ok":true,"tab":"tb1"}"#,
+                r#"{"error":"tab not found"}"#,
+                "not-json",
+            ] {
+                let (mut peer, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(peer.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(req["do"], "tab.rename");
+                assert_eq!(req["args"], json!({"id":"tb1","name":"renamed"}));
+                writeln!(peer, "{reply}").unwrap();
+            }
+        });
+        let core_pipe = Path::new(r"\\.\pipe\herdr-core-unused");
+        assert_eq!(
+            app(
+                core_pipe,
+                &dir.0,
+                "tab.rename",
+                json!({"id":"tb1","name":"renamed"})
+            )
+            .unwrap(),
+            json!({"ok":true,"tab":"tb1"})
+        );
+        assert_eq!(
+            app(
+                core_pipe,
+                &dir.0,
+                "tab.rename",
+                json!({"id":"tb1","name":"renamed"})
+            )
+            .unwrap_err(),
+            MuxError::Unavailable("tab not found".into())
+        );
+        assert!(matches!(
+            app(
+                core_pipe,
+                &dir.0,
+                "tab.rename",
+                json!({"id":"tb1","name":"renamed"})
+            ),
+            Err(MuxError::Protocol(_))
+        ));
+        server.join().unwrap();
+        std::fs::remove_file(&sock).unwrap();
+        assert!(matches!(
+            app(
+                core_pipe,
+                &dir.0,
+                "tab.rename",
+                json!({"id":"tb1","name":"renamed"})
+            ),
+            Err(MuxError::Unavailable(_))
+        ));
     }
 }

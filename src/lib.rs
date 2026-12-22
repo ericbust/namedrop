@@ -36,6 +36,8 @@ mod message;
 #[doc(hidden)]
 pub mod mux;
 mod pane_effects;
+#[doc(hidden)]
+pub mod platform;
 mod pointer;
 mod relay;
 pub use relay::{accept as relay_accept, run_worker as relay_worker};
@@ -329,6 +331,24 @@ pub fn test_process_incarnation(pid: u32) -> Option<String> {
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use hook::codex_app_server_hook_output as test_codex_app_server_hook_output;
+
+/// Windows test binaries can inherit a real Codex daemon even with a private HOME.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn test_expected_server_notice() -> Option<serde_json::Value> {
+    #[cfg(windows)]
+    if terminal::ancestor_pids(std::process::id())
+        .filter_map(terminal::process_executable)
+        .any(|exe| {
+            exe.ancestors()
+                .skip(1)
+                .any(|dir| dir.ends_with("packages/app-server-daemon/releases"))
+        })
+    {
+        return Some(hook::codex_app_server_hook_output(mux::MuxKind::Herdr));
+    }
+    None
+}
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use integration::registration_prompt as test_registration_prompt;

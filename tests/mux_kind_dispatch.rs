@@ -4,7 +4,7 @@ mod binary;
 #[test]
 fn host_kind_branches_are_exhaustive() {
     let output = binary::command("python3")
-        .args(["-B", "-I", "-c", "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/mux_kind_guard.py', run_name='__main__'); runpy.run_path('tests/mux_kind_guard_regression.py', run_name='__main__')"])
+        .args(["-B", "-I", "-X", "utf8", "-c", "import runpy, sys; sys.path.insert(0, 'tests'); runpy.run_path('tests/mux_kind_guard.py', run_name='__main__'); runpy.run_path('tests/mux_kind_guard_regression.py', run_name='__main__')"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("run the host-kind source guard");
@@ -129,7 +129,7 @@ fn compiler_rejects_host_equality_and_membership() {
 }
 
 fn toolchain_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
+    let home = std::env::home_dir().expect("original toolchain home");
     let mut command = binary::command(program);
     for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
         command.env(
@@ -143,7 +143,7 @@ fn toolchain_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Comm
 #[test]
 fn compiler_commands_pin_toolchain_homes() {
     let command = toolchain_command(env!("CARGO"));
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("original HOME"));
+    let home = std::env::home_dir().expect("original toolchain home");
     for (variable, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
         let expected = std::env::var_os(variable).unwrap_or_else(|| home.join(directory).into());
         let actual = command.get_envs().find(|(name, _)| *name == variable);

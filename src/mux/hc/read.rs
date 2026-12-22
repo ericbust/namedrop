@@ -456,6 +456,7 @@ impl MuxRead for HcMux {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::mux::fake::FakeMux;

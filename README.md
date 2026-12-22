@@ -102,6 +102,8 @@ Namedrop runs inside a terminal that hosts your agents' panes. Pick the one you 
 
 In Herdr and Rex, Namedrop runs on macOS on Apple silicon and on Linux with glibc, with Claude Code, Codex, or both. Herdr app support has been tested only on macOS on Apple silicon. Each guide lists what else you need.
 
+**Windows support is in beta for Herdr and Rex.** See [Namedrop on Windows](docs/windows.md) for local x86_64 builds, offline installation, and current limitations.
+
 **Rex support is beta and under active development.** Namedrop 1.12.0 is the first release that includes it. Rex Server is itself a preview, so a new Rex preview can change behavior that Namedrop relies on. [Compatibility](docs/compatibility.md#rex-beta) lists the Rex versions that were tested, and [Limits of Rex support](docs/rex-reference.md#limits-of-rex-support) lists what doesn't work on Rex yet.
 
 You can use more than one of them on one machine. They share one Namedrop, as [Use Herdr and Rex on one machine](docs/rex.md#use-herdr-and-rex-on-one-machine) and [Use Namedrop already installed in Herdr](docs/herdr-app.md#use-namedrop-already-installed-in-herdr) describe.

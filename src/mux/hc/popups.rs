@@ -1,13 +1,20 @@
+#[cfg(windows)]
+#[path = "app_windows.rs"]
+pub(super) mod app_windows;
+
 use super::rpc;
 use crate::mux::{Budget, MuxError};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::mpsc::{self, SyncSender},
     time::{Duration, Instant},
+};
+#[cfg(unix)]
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
 };
 
 pub(crate) const INTERVAL: Duration = Duration::from_millis(250);
@@ -28,6 +35,10 @@ impl Popup {
         }
         let socket = PathBuf::from(terminal.labels.get(SOCKET_LABEL)?);
         if !socket.is_absolute() || socket.file_name()? != "herdr-app.sock" {
+            return None;
+        }
+        #[cfg(windows)]
+        if !app_windows::is_local_socket_path(&socket) {
             return None;
         }
         Some(Self {
@@ -145,6 +156,7 @@ impl Janitor {
     }
 }
 
+#[cfg(unix)]
 pub(super) fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
     let mut peer =
         UnixStream::connect(socket).map_err(|error| MuxError::Unavailable(error.to_string()))?;
@@ -168,6 +180,12 @@ pub(super) fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> 
     view_reply(&line, terminal)
 }
 
+#[cfg(windows)]
+pub(super) fn has_view(socket: &Path, terminal: &str) -> Result<bool, MuxError> {
+    has_view_with_timeout(socket, terminal, Duration::from_secs(2))
+}
+
+#[cfg(unix)]
 pub(super) fn has_view_with_timeout(
     socket: &Path,
     terminal: &str,
@@ -226,6 +244,22 @@ pub(super) fn has_view_with_timeout(
     view_reply(line, terminal)
 }
 
+#[cfg(windows)]
+pub(super) fn has_view_with_timeout(
+    socket: &Path,
+    terminal: &str,
+    timeout: Duration,
+) -> Result<bool, MuxError> {
+    // The app resolves a view before scrolling. Zero lines leaves its viewport untouched.
+    // Control callers receive a refusal without displaying an error toast.
+    let request = format!(
+        "{}\n",
+        json!({"do":"terminal.scroll","args":{"terminal":terminal,"lines":0}})
+    );
+    let line = app_windows::request_line(socket, &request, timeout, 64 * 1024)?;
+    view_reply(&line, terminal)
+}
+
 fn view_reply(line: &str, terminal: &str) -> Result<bool, MuxError> {
     let reply: Value = serde_json::from_str(line).map_err(|e| MuxError::Protocol(e.to_string()))?;
     if reply["ok"] == true {
@@ -251,12 +285,29 @@ fn view_reply(line: &str, terminal: &str) -> Result<bool, MuxError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::{
+        cell::RefCell,
+        io::{BufRead, BufReader, Write},
+    };
+
+    #[cfg(unix)]
+    type TestListener = std::os::unix::net::UnixListener;
+    #[cfg(windows)]
+    type TestListener = app_windows::TestUnixListener;
+
+    fn bind_test_listener(path: &Path) -> TestListener {
+        let _ = std::fs::remove_file(path);
+        TestListener::bind(path).unwrap()
+    }
 
     fn popup() -> Popup {
+        #[cfg(unix)]
+        let socket = "/tmp/nd-fake-app/herdr-app.sock".into();
+        #[cfg(windows)]
+        let socket = r"C:\nd-fake-app\herdr-app.sock".into();
         Popup {
             terminal: "t1".into(),
-            socket: "/tmp/nd-fake-app/herdr-app.sock".into(),
+            socket,
         }
     }
 
@@ -273,6 +324,15 @@ mod tests {
         for path in ["relative/herdr-app.sock", "", "/tmp/some-other.sock"] {
             terminal.labels.insert(SOCKET_LABEL.into(), path.into());
             assert!(Popup::from_terminal(&terminal).is_none());
+        }
+        #[cfg(windows)]
+        for path in [
+            r"\\server\share\herdr-app.sock",
+            r"\\.\pipe\herdr-app.sock",
+            "/tmp/nd-fake-app/herdr-app.sock",
+        ] {
+            terminal.labels.insert(SOCKET_LABEL.into(), path.into());
+            assert!(Popup::from_terminal(&terminal).is_none(), "{path}");
         }
         terminal.labels.insert(
             SOCKET_LABEL.into(),
@@ -391,8 +451,8 @@ mod tests {
         std::fs::create_dir_all(root.join("other")).unwrap();
         let peek_path = root.join("peek/herdr-app.sock");
         let other_path = root.join("other/herdr-app.sock");
-        let peek = std::os::unix::net::UnixListener::bind(&peek_path).unwrap();
-        let other = std::os::unix::net::UnixListener::bind(&other_path).unwrap();
+        let peek = bind_test_listener(&peek_path);
+        let other = bind_test_listener(&other_path);
         other.set_nonblocking(true).unwrap();
         let thread = std::thread::spawn(move || {
             for _ in 0..2 {
@@ -429,6 +489,7 @@ mod tests {
             other.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+        drop(other);
         thread.join().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -475,7 +536,7 @@ mod tests {
     fn confirmation_probe_deadline_bounds_a_slow_partial_reply() {
         let path =
             std::env::temp_dir().join(format!("nd-hc-view-deadline-{}.sock", std::process::id()));
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = bind_test_listener(&path);
         let thread = std::thread::spawn(move || {
             let (mut peer, _) = listener.accept().unwrap();
             let mut request = String::new();
@@ -506,7 +567,7 @@ mod tests {
     #[test]
     fn view_probe_uses_the_existing_app_socket_without_input_or_notifications() {
         let path = std::env::temp_dir().join(format!("nd-hc-view-{}.sock", std::process::id()));
-        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listener = bind_test_listener(&path);
         let thread = std::thread::spawn(move || {
             for reply in [
                 json!({"ok":true}),

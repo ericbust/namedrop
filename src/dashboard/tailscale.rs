@@ -132,8 +132,7 @@ fn write(files: &ServerFiles, ownership: &Ownership) -> Result<(), String> {
 }
 
 fn sync_directory(files: &ServerFiles) -> Result<(), String> {
-    File::open(files.state().join("dashboard"))
-        .and_then(|directory| directory.sync_all())
+    crate::platform::fs::sync_directory(files.state().join("dashboard"))
         .map_err(|error| format!("could not persist Channels Tailscale state: {error}"))
 }
 
@@ -149,7 +148,7 @@ struct Cli<'a>(&'a std::ffi::OsStr);
 
 impl Cli<'_> {
     fn run(&self, args: &[&str]) -> Result<String, String> {
-        use std::os::unix::process::CommandExt;
+        use crate::platform::process::CommandExt;
         let mut child = Command::new(self.0)
             .args(args)
             .process_group(0)
@@ -183,7 +182,7 @@ impl Cli<'_> {
             }
         };
         if status.is_err() {
-            let _ = unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+            crate::platform::kill_group(&child);
             let _ = child.wait();
         }
         let output = stdout
@@ -580,10 +579,7 @@ fn backend_fault(state: &Path, port: u16, server_pid: u32) -> Option<(String, Re
     .is_ok();
     // Either a start was refused the port, or the server that had it is gone
     // and something else answers there now.
-    let server_gone = libc::pid_t::try_from(server_pid).is_ok_and(|pid| {
-        let signalled = unsafe { libc::kill(pid, 0) };
-        signalled != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-    });
+    let server_gone = crate::platform::liveness(server_pid) == crate::platform::Liveness::Gone;
     let taken = server_gone
         || super::server_files::BindFailure::read(state).is_some_and(|f| f.port == port);
     match (listening, taken) {
@@ -678,7 +674,8 @@ fn diagnose_with(state: &Path, cli: &Cli<'_>) -> Option<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+    use crate::platform::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     const DNS: &str = "device.tail123.ts.net";
 
@@ -993,7 +990,7 @@ mod tests {
         };
         let fixture = Fixture::new(own_config(&owned));
         let server = super::super::server_files::ServerInfo {
-            pid: 1,
+            pid: std::process::id(),
             port: owned.backend_port,
             instance: "test".into(),
             started_at_ms: 0,

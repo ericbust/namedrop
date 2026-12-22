@@ -128,6 +128,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "requires Unix pseudo-terminals")]
     fn generated_notes_are_noops_in_real_interactive_shells() {
         use std::io::Write;
         use std::process::{Command, Stdio};

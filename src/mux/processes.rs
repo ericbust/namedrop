@@ -19,7 +19,9 @@ pub(crate) enum LocalRead {
 pub(crate) struct LocalProc {
     /// `<pid>@<start>`, which a reused pid never repeats.
     pub incarnation: Incarnation,
-    pub group: u32,
+    /// Unix process group ID, or `None` on systems without Unix process group
+    /// semantics (such as Windows).
+    pub group: Option<u32>,
 }
 
 pub(crate) trait LocalProcesses: Send + Sync {
@@ -68,10 +70,30 @@ pub(crate) fn is_shell(executable: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            matches!(
-                name,
-                "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "busybox"
-            )
+            #[cfg(windows)]
+            {
+                let lower = name.to_ascii_lowercase();
+                let stem = lower.strip_suffix(".exe").unwrap_or(lower.as_str());
+                matches!(
+                    stem,
+                    "sh" | "bash"
+                        | "zsh"
+                        | "dash"
+                        | "ksh"
+                        | "fish"
+                        | "busybox"
+                        | "cmd"
+                        | "powershell"
+                        | "pwsh"
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                matches!(
+                    name,
+                    "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "busybox"
+                )
+            }
         })
 }
 
@@ -111,7 +133,7 @@ mod platform {
                 let start = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
                 LocalRead::Alive(LocalProc {
                     incarnation: Incarnation(format!("{pid}@{start}")),
-                    group: info.pbi_pgid,
+                    group: Some(info.pbi_pgid),
                 })
             }
             None if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) => {
@@ -224,7 +246,7 @@ mod platform {
             Ok(stat) => match boot_id() {
                 Some(boot) => LocalRead::Alive(LocalProc {
                     incarnation: Incarnation(format!("{pid}@{boot}:{}", stat.start_ticks)),
-                    group: stat.group,
+                    group: Some(stat.group),
                 }),
                 None => LocalRead::Unreadable,
             },
@@ -261,9 +283,40 @@ mod platform {
     }
 }
 
+#[cfg(windows)]
+mod platform {
+    use super::{LocalProc, LocalRead};
+    use crate::{mux::Incarnation, platform::ProcessStart};
+
+    pub(super) fn read(pid: u32) -> LocalRead {
+        match crate::platform::live_process_started(pid) {
+            ProcessStart::Alive(created) => LocalRead::Alive(LocalProc {
+                incarnation: Incarnation(format!("{pid}@{created}")),
+                group: None,
+            }),
+            ProcessStart::Gone => LocalRead::Gone,
+            ProcessStart::Unreadable => LocalRead::Unreadable,
+        }
+    }
+
+    pub(super) fn parent(pid: u32) -> Option<u32> {
+        crate::platform::verified_parent(pid)
+    }
+
+    /// Windows has no Unix process group semantics, so group listing stays
+    /// unsupported.
+    pub(super) fn group(_group: u32) -> Option<Vec<u32>> {
+        None
+    }
+
+    pub(super) fn executable(pid: u32) -> Option<std::path::PathBuf> {
+        crate::platform::process_executable(pid)
+    }
+}
+
 /// Other systems are read by calls this code does not make, so no process
 /// there reads as alive, and no Rex block there is typed into.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod platform {
     use super::LocalRead;
 
@@ -289,7 +342,7 @@ mod tests;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn opens(pid: u32, path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    use crate::platform::fs::MetadataExt;
     #[repr(C)]
     struct FileInfo {
         flags: u32,
@@ -351,6 +404,7 @@ pub(crate) fn opens(pid: u32, path: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn opens(pid: u32, path: &Path) -> bool {
     std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
         fds.flatten()

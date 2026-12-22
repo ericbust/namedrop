@@ -1,3 +1,4 @@
+use namedrop::platform::fs::OpenOptionsExt;
 use namedrop::{
     Clock, SystemClock,
     cli::RuntimeOptions,
@@ -9,7 +10,6 @@ use serde_json::Value;
 use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -127,6 +127,12 @@ pub fn run(state: &Path, inherited: &dyn Inherited) {
     // settle's.
     let mut command = Command::new(executable);
     namedrop::daemon::scrub(&mut command, namedrop::daemon::Starter::StopHook);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Suppress the helper console without leaving the hook's process group.
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     let Ok(mut child) = command
         .args(["hook", "stop-worker", "--state-directory"])
         .arg(state)
@@ -286,7 +292,7 @@ fn stop_hook_outcome(path: &Path, from: u64) -> Option<StopOutcome> {
         let mut bytes = Vec::new();
         fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(namedrop::platform::fs::O_NOFOLLOW | namedrop::platform::fs::O_NONBLOCK)
             .open(path)
             .and_then(|mut file| {
                 file.seek(SeekFrom::Start(from))?;
@@ -429,7 +435,7 @@ impl StopInput {
         }
         let mut file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(namedrop::platform::fs::O_NOFOLLOW | namedrop::platform::fs::O_NONBLOCK)
             .open(path)
             .ok()?;
         let metadata = file.metadata().ok()?;
@@ -602,6 +608,9 @@ mod tests {
 
     #[test]
     fn transcript_reads_are_bounded_and_reject_symlinks() {
+        if !namedrop::platform::testing::can_symlink() {
+            return;
+        }
         let root = env::temp_dir().join(format!("namedrop-stop-tail-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let transcript = root.join("transcript.jsonl");
@@ -626,7 +635,7 @@ mod tests {
         input.session_id = "other-session".into();
         assert_eq!(input.final_text(None).text, "");
         let link = root.join("link");
-        std::os::unix::fs::symlink(&transcript, &link).unwrap();
+        namedrop::platform::fs::symlink(&transcript, &link).unwrap();
         input.transcript_path = Some(link);
         assert_eq!(input.final_text(None).text, "");
         fs::remove_dir_all(root).unwrap();

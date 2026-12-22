@@ -753,7 +753,7 @@ fn coordinator_callback_adds_two_workers_with_separate_checkout_context() {
     for (index, writer) in ["writer-one", "writer-two"].into_iter().enumerate() {
         let checkout = f.root.join(format!("{writer}-checkout"));
         f.git(&["worktree", "add", "-qb", writer, checkout.to_str().unwrap()]);
-        let checkout = checkout.canonicalize().unwrap();
+        let checkout = namedrop::platform::fs::canonicalize(&checkout).unwrap();
         let evidence = format!("{writer} checkout evidence");
         fs::write(checkout.join("notes.txt"), format!("{evidence}\n")).unwrap();
         f.register_worker(writer);

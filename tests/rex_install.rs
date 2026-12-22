@@ -6,7 +6,6 @@ mod executable;
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -53,7 +52,7 @@ fn retirement_precedes_every_dispatch_form_and_all_cached_hook_forms() {
         f.0.join("host"),
         format!("#!/bin/sh\ntouch '{}'\nexit 1\n", called.display()),
     );
-    fs::set_permissions(f.0.join("host"), fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&f.0.join("host"), 0o700).unwrap();
     for reason in ["removed", "herdr_handoff"] {
         let marker = json!({"reason":reason,"successor":if reason == "removed" {Value::Null} else {json!("/new-herdr")},"at":"2026-11-15T00:00:00Z"});
         fs::write(state.join("runtime/retired.json"), marker.to_string()).unwrap();
@@ -170,6 +169,7 @@ fn retirement_precedes_every_dispatch_form_and_all_cached_hook_forms() {
 
 #[cfg(feature = "test-support")]
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn takeover_resumes_predecessors_and_doctor_reads_liveness_without_the_old_store() {
     use namedrop::{
         AgentConfigDirectories, Clock, LifecycleRuntime, ProcessIds, SystemClock,
@@ -182,11 +182,7 @@ fn takeover_resumes_predecessors_and_doctor_reads_liveness_without_the_old_store
     fs::create_dir_all(old.join("runtime")).unwrap();
     fs::write(old.join("runtime/owner"), "standalone\n").unwrap();
     executable::write_executable(old.join("runtime/namedrop"), "#!/bin/sh\nexit 0\n");
-    fs::set_permissions(
-        old.join("runtime/namedrop"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    namedrop::platform::fs::set_mode(&old.join("runtime/namedrop"), 0o700).unwrap();
     fs::create_dir_all(home.join(".config/namedrop")).unwrap();
     fs::write(
         home.join(".config/namedrop/state-directory"),
@@ -373,6 +369,9 @@ fn takeover_resumes_predecessors_and_doctor_reads_liveness_without_the_old_store
 #[cfg(feature = "test-support")]
 #[test]
 fn a_module_the_refresh_cannot_write_is_reported_alone_and_leaves_both_packages() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     use namedrop::{
         AgentConfigDirectories, LifecycleRuntime, ProcessIds, SystemClock,
         execute_lifecycle_operation, mux::fake::FakeMux,
@@ -405,13 +404,13 @@ fn a_module_the_refresh_cannot_write_is_reported_alone_and_leaves_both_packages(
                 "symlink" => {
                     let target = f.0.join("dotfiles-namedrop.lua");
                     fs::write(&target, format!("{}\n", namedrop::rex_ui::MANAGED_LINE)).unwrap();
-                    std::os::unix::fs::symlink(&target, &linked).unwrap();
+                    namedrop::platform::fs::symlink(&target, &linked).unwrap();
                     record(linked.to_str().unwrap());
                 }
                 "unparsable" => fs::write(&registration, "{not json").unwrap(),
                 "unreadable" => {
                     record(linked.to_str().unwrap());
-                    fs::set_permissions(&registration, fs::Permissions::from_mode(0o000)).unwrap();
+                    namedrop::platform::fs::set_mode(&registration, 0o000).unwrap();
                 }
                 "missing-folder" => record(f.0.join("gone/namedrop.lua").to_str().unwrap()),
                 _ => record("namedrop.lua"),
@@ -460,7 +459,7 @@ fn a_module_the_refresh_cannot_write_is_reported_alone_and_leaves_both_packages(
             );
             assert_eq!(fs::read_to_string(&config).unwrap(), "-- person's config\n");
             if shape == "unreadable" {
-                fs::set_permissions(&registration, fs::Permissions::from_mode(0o600)).unwrap();
+                namedrop::platform::fs::set_mode(&registration, 0o600).unwrap();
             }
         }
     }
@@ -472,6 +471,9 @@ fn a_module_the_refresh_cannot_write_is_reported_alone_and_leaves_both_packages(
 #[cfg(feature = "test-support")]
 #[test]
 fn a_handoff_that_cannot_rewrite_the_module_stays_unsealed_and_succeeds() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     use namedrop::{
         AgentConfigDirectories, LifecycleRuntime, ProcessIds, SystemClock,
         execute_lifecycle_operation, mux::fake::FakeMux,
@@ -483,11 +485,7 @@ fn a_handoff_that_cannot_rewrite_the_module_stays_unsealed_and_succeeds() {
     fs::create_dir_all(old.join("runtime")).unwrap();
     fs::write(old.join("runtime/owner"), "standalone\n").unwrap();
     executable::write_executable(old.join("runtime/namedrop"), "#!/bin/sh\nexit 0\n");
-    fs::set_permissions(
-        old.join("runtime/namedrop"),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    namedrop::platform::fs::set_mode(&old.join("runtime/namedrop"), 0o700).unwrap();
     fs::create_dir_all(home.join(".config/namedrop")).unwrap();
     fs::write(
         home.join(".config/namedrop/state-directory"),
@@ -498,7 +496,7 @@ fn a_handoff_that_cannot_rewrite_the_module_stays_unsealed_and_succeeds() {
     fs::write(&target, format!("{}\n", namedrop::rex_ui::MANAGED_LINE)).unwrap();
     let module = f.0.join("cfg/namedrop.lua");
     fs::create_dir_all(module.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(&target, &module).unwrap();
+    namedrop::platform::fs::symlink(&target, &module).unwrap();
     let registration = home.join(".config/namedrop/rex.json");
     // No server: a step 6 that ran would seal at once without a Rex call.
     fs::write(
@@ -547,6 +545,7 @@ fn a_handoff_that_cannot_rewrite_the_module_stays_unsealed_and_succeeds() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn installer_round_trips_guarded_config_and_rolls_back_rpc_errors() {
     let output = binary::command("python3")
         .args([
@@ -565,6 +564,7 @@ fn installer_round_trips_guarded_config_and_rolls_back_rpc_errors() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_binding_hook_queued_behind_the_handoff_gate_stays_quiet() {
     use std::{io::Write, time::Duration};
     let f = Fixture::new();
@@ -626,6 +626,7 @@ fn a_binding_hook_queued_behind_the_handoff_gate_stays_quiet() {
 /// retired, while the subagent hook, the Stop hook and the Stop worker take
 /// no gate at all (the U7 review's F7).
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn helpers_wait_for_the_gate_and_end_quietly_while_three_hooks_take_none() {
     use std::{
         process::{Child, Stdio},

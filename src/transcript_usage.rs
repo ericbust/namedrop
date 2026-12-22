@@ -1,8 +1,8 @@
 //! How large an agent's context is now, from the latest usage its own host
 //! wrote to the session transcript.
 
+use crate::platform::fs::{FileExt, OpenOptionsExt};
 use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -124,7 +124,7 @@ fn uuid_v7_unix_ms(session: &str) -> Option<u64> {
 
 /// Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
 /// civil_from_days).
-fn civil_date(days: u64) -> (u64, u64, u64) {
+pub(crate) fn civil_date(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
     let doe = z % 146_097;
@@ -145,7 +145,11 @@ fn open_transcript(path: &Path) -> Option<File> {
     }
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .custom_flags(
+            crate::platform::fs::O_NOFOLLOW
+                | crate::platform::fs::O_NONBLOCK
+                | crate::platform::fs::O_CLOEXEC,
+        )
         .open(path)
         .ok()?;
     file.metadata().ok()?.is_file().then_some(file)
@@ -488,6 +492,9 @@ mod tests {
 
     #[test]
     fn usage_far_from_the_end_is_found_and_past_the_cap_is_not() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let root =
             std::env::temp_dir().join(format!("namedrop-transcript-usage-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
@@ -529,7 +536,7 @@ mod tests {
             None
         );
 
-        std::os::unix::fs::symlink(&path, root.join("link.jsonl")).unwrap();
+        crate::platform::fs::symlink(&path, root.join("link.jsonl")).unwrap();
         assert!(open_transcript(&root.join("link.jsonl")).is_none());
         assert!(open_transcript(&root).is_none());
         assert!(open_transcript(Path::new("relative.jsonl")).is_none());

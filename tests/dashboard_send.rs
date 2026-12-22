@@ -1134,6 +1134,7 @@ fn conflicting_operator_pane_receives_ordinary_alias_send_without_silent_settlem
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn synchronous_terminal_completion_keeps_the_queued_successor_retryable() {
     use namedrop::{
         LifecycleRuntime,
@@ -1261,12 +1262,12 @@ fn terminal_retry_excludes_stale_and_disabled_heads() {
 mod http {
     use super::*;
     use namedrop::dashboard::snapshot::SpaceKey;
+    use namedrop::platform::fs::PermissionsExt;
     use serde_json::Value;
     use std::{
         fs,
         io::{self, BufRead, BufReader, Read, Write},
         net::{Shutdown, TcpStream},
-        os::unix::fs::PermissionsExt,
         path::Path,
         process::{Child, Stdio},
         thread,
@@ -1329,7 +1330,7 @@ mod http {
     #[cfg(target_os = "linux")]
     #[test]
     fn refusal_response_is_complete_before_connection_reset() {
-        use std::{net::TcpListener, os::fd::AsRawFd};
+        use std::net::TcpListener;
 
         let response = b"HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 27\r\nConnection: close\r\n\r\nRequest body is too large.\n";
         for length in [response.len(), response.len() - 1, 0] {
@@ -1340,22 +1341,7 @@ mod http {
                 .unwrap();
             let (mut peer, _) = listener.accept().unwrap();
             peer.write_all(&response[..length]).unwrap();
-            let linger = libc::linger {
-                l_onoff: 1,
-                l_linger: 0,
-            };
-            assert_eq!(
-                unsafe {
-                    libc::setsockopt(
-                        peer.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        libc::SO_LINGER,
-                        (&linger as *const libc::linger).cast(),
-                        std::mem::size_of_val(&linger) as libc::socklen_t,
-                    )
-                },
-                0
-            );
+            namedrop::platform::testing::reset_on_close(&peer);
             drop(peer);
             let result = assert_refusal_response(
                 &mut stream,
@@ -1643,9 +1629,7 @@ else:
                         .split(|byte| *byte == 0)
                         .any(|entry| entry == state.as_bytes())
                 {
-                    unsafe {
-                        libc::kill(pid, libc::SIGKILL);
-                    }
+                    namedrop::platform::kill(pid as u32);
                 }
             }
         }
@@ -1674,8 +1658,8 @@ else:
             .collect::<String>();
         let entries = f.state.join("dashboard/entry");
         fs::create_dir_all(&entries).unwrap();
-        fs::set_permissions(&entries, fs::Permissions::from_mode(0o700)).unwrap();
-        use std::os::unix::fs::OpenOptionsExt;
+        namedrop::platform::fs::set_mode(&entries, 0o700).unwrap();
+        use namedrop::platform::fs::OpenOptionsExt;
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1717,6 +1701,10 @@ else:
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "intermittent on Windows: the server can close with request bytes unread, and Windows then resets the connection before the response is read"
+    )]
     fn unrelated_cookies_do_not_block_pages_or_operator_posts() {
         let f = Fixture::new();
         f.register_all();
@@ -1816,6 +1804,7 @@ else:
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn early_refusal_stops_draining_a_body_larger_than_two_mib() {
         let f = Fixture::new();
         f.register_all();
@@ -1856,6 +1845,7 @@ else:
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn early_refusal_stops_draining_a_trickling_body() {
         let f = Fixture::new();
         f.register_all();
@@ -2128,11 +2118,11 @@ else:
     }
 
     fn hold_pane_lock(f: &Fixture, pane: &str) -> fs::File {
+        use namedrop::platform::fs::OpenOptionsExt;
         use sha2::{Digest, Sha256};
-        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
         let directory = f.state.join("pane-effects");
         fs::create_dir_all(&directory).unwrap();
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        namedrop::platform::fs::set_mode(&directory, 0o700).unwrap();
         let key = namedrop::lower_hex(&Sha256::digest(
             serde_json::to_vec(&("socket-a", pane)).unwrap(),
         ));
@@ -2144,10 +2134,7 @@ else:
             .mode(0o600)
             .open(directory.join(format!("{key}.lock")))
             .unwrap();
-        assert_eq!(
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        lock.try_lock().unwrap();
         lock
     }
 
@@ -2316,8 +2303,8 @@ else:
 
     #[test]
     fn grace_deadline_retries_a_contended_successor_without_another_event() {
+        use namedrop::platform::fs::OpenOptionsExt;
         use sha2::{Digest, Sha256};
-        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
         use std::sync::atomic::Ordering;
         use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2349,10 +2336,7 @@ else:
             .mode(0o600)
             .open(f.state.join("pane-effects").join(format!("{key}.lock")))
             .unwrap();
-        assert_eq!(
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        lock.try_lock().unwrap();
         let key = SpaceKey::of(&StateNamespace::for_space("socket-a", "w1"));
         let response = server.post(
             &format!("/w/{}/messages", key.as_str()),
@@ -2386,13 +2370,14 @@ else:
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn unsafe_pane_effects_directory_fails_with_a_durable_diagnostic() {
         for agent_sender in [false, true] {
             let f = Fixture::new();
             f.register_all();
             let directory = f.state.join("pane-effects");
             fs::create_dir_all(&directory).unwrap();
-            fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
+            namedrop::platform::fs::set_mode(&directory, 0o777).unwrap();
             let server = Server::start(&f, None);
             let key = SpaceKey::of(&StateNamespace::for_space("socket-a", "w1"));
             if agent_sender {
@@ -2445,26 +2430,31 @@ else:
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn terminal_fast_pair_settles_without_an_unrelated_drain() {
         terminal_posts_finish(&["true", "true"], "w1");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn terminal_long_then_short_settles_without_an_unrelated_drain() {
         terminal_posts_finish(&["sleep 1", "true"], "w1");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn terminal_burst_settles_once_per_request_in_bounded_time() {
         terminal_posts_finish(&["true"; 8], "w1");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn terminal_forwarded_only_queue_starts_a_watcher() {
         terminal_posts_finish(&["true", "true"], "w2");
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn terminal_forwarded_queue_progresses_while_the_source_shell_stays_busy() {
         let f = Fixture::new();
         f.add_terminal("w1", "local", "pane-local");
@@ -2504,6 +2494,7 @@ else:
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn terminal_wake_hook_starts_forwarded_workers_before_waiting_for_the_source() {
         use std::sync::atomic::Ordering;
 
@@ -2655,7 +2646,6 @@ else:
 
     #[test]
     fn disconnected_post_still_drains_home_and_forwarded_workspaces() {
-        use std::os::fd::AsRawFd;
         let f = Fixture::new();
         f.register_all();
         let server = Server::start(&f, None);
@@ -2677,22 +2667,7 @@ else:
         wait_until("Herdr discovery before commit", || {
             f.root.join("http-discovery-started").exists()
         });
-        let linger = libc::linger {
-            l_onoff: 1,
-            l_linger: 0,
-        };
-        assert_eq!(
-            unsafe {
-                libc::setsockopt(
-                    stream.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_LINGER,
-                    (&linger as *const libc::linger).cast(),
-                    std::mem::size_of_val(&linger) as libc::socklen_t,
-                )
-            },
-            0
-        );
+        namedrop::platform::testing::reset_on_close(&stream);
         drop(stream);
         drop(gate);
         wait_for_submitted(&f, 2);
@@ -2951,6 +2926,7 @@ else:
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff\xfe\x80 pixels";
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn an_image_sent_from_channels_reaches_the_agent_as_a_path_and_the_thread_as_an_image() {
         use sha2::{Digest, Sha256};
         let f = Fixture::new();

@@ -13,7 +13,6 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{
@@ -24,6 +23,66 @@ use std::{
 };
 
 static STOP: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static STOP_WAKE: std::sync::OnceLock<Option<crate::platform::net::WakeEvent>> =
+    std::sync::OnceLock::new();
+
+struct StopSignal {
+    #[cfg(windows)]
+    wake: Option<&'static crate::platform::net::WakeEvent>,
+}
+
+impl StopSignal {
+    fn install() -> Self {
+        #[cfg(windows)]
+        let wake = STOP_WAKE
+            .get_or_init(|| crate::platform::net::WakeEvent::new().ok())
+            .as_ref();
+        extern "C" fn stop(_: libc::c_int) {
+            STOP.store(true, Ordering::Relaxed);
+            #[cfg(windows)]
+            if let Some(Some(wake)) = STOP_WAKE.get() {
+                wake.signal();
+            }
+        }
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            // SAFETY: the handler only stores an atomic flag (and signals a
+            // manual-reset event on Windows).
+            unsafe {
+                libc::signal(
+                    signal,
+                    stop as extern "C" fn(libc::c_int) as libc::sighandler_t,
+                );
+            }
+        }
+        Self {
+            #[cfg(windows)]
+            wake,
+        }
+    }
+
+    fn interruptible<R>(&self, operation: impl FnOnce() -> R) -> R {
+        #[cfg(windows)]
+        {
+            crate::platform::net::with_cancel_event(&STOP, self.wake, operation)
+        }
+        #[cfg(unix)]
+        {
+            operation()
+        }
+    }
+
+    fn sleep(&self, duration: Duration) {
+        #[cfg(windows)]
+        if let Some(wake) = self.wake {
+            if !STOP.load(Ordering::Relaxed) {
+                let _ = wake.wait(duration);
+            }
+            return;
+        }
+        std::thread::sleep(duration);
+    }
+}
 fn scope(endpoint: &Endpoint) -> String {
     crate::lower_hex(&Sha256::digest(endpoint.key.as_bytes()))
 }
@@ -43,6 +102,7 @@ struct Lock {
 }
 impl Lock {
     fn take(state: &Path, endpoint: &Endpoint) -> io::Result<Option<Self>> {
+        use crate::platform::fs::OpenOptionsExt;
         let path = lock_path(state, endpoint);
         fs::create_dir_all(path.parent().expect("bridge directory"))?;
         let file = fs::OpenOptions::new()
@@ -55,6 +115,14 @@ impl Lock {
         Ok(file.try_lock().is_ok().then_some(Self { file, path }))
     }
     fn held(&self) -> bool {
+        #[cfg(windows)]
+        return fs::File::open(&self.path)
+            .and_then(|current| crate::platform::fs::same_file(&current, &self.file))
+            .unwrap_or(false);
+
+        #[cfg(unix)]
+        use crate::platform::fs::MetadataExt;
+        #[cfg(unix)]
         match (fs::metadata(&self.path), self.file.metadata()) {
             (Ok(path), Ok(file)) => (path.dev(), path.ino()) == (file.dev(), file.ino()),
             _ => false,
@@ -64,6 +132,10 @@ impl Lock {
 
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(35);
 const STARTUP_GRACE: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const STARTUP_WAIT: Duration = Duration::from_secs(1);
+#[cfg(windows)]
+const STARTUP_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Heartbeat {
@@ -78,8 +150,40 @@ fn heartbeat(state: &Path, endpoint: &Endpoint, connected: bool) -> io::Result<(
     let path = heartbeat_path(state, endpoint);
     let staged = path.with_extension(format!("{}.tmp", value.pid));
     fs::write(&staged, serde_json::to_vec(&value)?)?;
-    fs::rename(&staged, &path)
+    replace_file(&staged, &path)
 }
+
+#[cfg(unix)]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let mut last = None;
+    for attempt in 0..5 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) =>
+            {
+                last = Some(error);
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            Err(error) => {
+                let _ = fs::remove_file(from);
+                return Err(error);
+            }
+        }
+    }
+    let _ = fs::remove_file(from);
+    Err(last.expect("rename retry recorded an error"))
+}
+
 pub fn alive(state: &Path, endpoint: &Endpoint) -> bool {
     let path = heartbeat_path(state, endpoint);
     let Ok(contents) = fs::read(&path) else {
@@ -88,11 +192,9 @@ pub fn alive(state: &Path, endpoint: &Endpoint) -> bool {
     let Ok(heartbeat) = serde_json::from_slice::<Heartbeat>(&contents) else {
         return false;
     };
-    if heartbeat.pid == 0 || heartbeat.pid > i32::MAX as u32 {
-        return false;
-    }
-    // SAFETY: signal zero only checks whether the recorded process exists.
-    if unsafe { libc::kill(heartbeat.pid as i32, 0) } != 0 {
+    if heartbeat.pid == 0
+        || crate::platform::liveness(heartbeat.pid) != crate::platform::Liveness::Alive
+    {
         return false;
     }
     fs::metadata(path)
@@ -134,6 +236,7 @@ pub fn ensure(state: &Path, mux: &dyn crate::mux::Mux) -> Result<bool, String> {
         .resolved_socket()
         .ok_or("Herdr app connection has no socket")?
         .to_owned();
+    #[cfg(unix)]
     if !path.exists() {
         return Err("Herdr app core socket is missing".into());
     }
@@ -161,7 +264,15 @@ pub fn ensure(state: &Path, mux: &dyn crate::mux::Mux) -> Result<bool, String> {
 }
 
 fn wait_for_startup(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(1);
+    wait_for_startup_within(state, endpoint, STARTUP_WAIT)
+}
+
+fn wait_for_startup_within(
+    state: &Path,
+    endpoint: &Endpoint,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
     loop {
         if alive(state, endpoint) {
             return Ok(());
@@ -199,7 +310,7 @@ fn flush(
     }
     let spaces = if gate.is_ok() {
         if let Ok(Some(mut command)) = crate::installed_runtime::replacement(state) {
-            use std::os::unix::process::CommandExt;
+            use crate::platform::process::CommandExt;
             eprintln!(
                 "{}",
                 command
@@ -249,13 +360,22 @@ fn wait_deadline(
     popup_due: Instant,
     popups: &[crate::mux::hc::popups::Popup],
 ) -> Instant {
+    wait_deadline_for(pending, last_received, popup_due, !popups.is_empty())
+}
+
+fn wait_deadline_for(
+    pending: Option<Instant>,
+    last_received: Instant,
+    popup_due: Instant,
+    has_popups: bool,
+) -> Instant {
     let deadline = pending
         .unwrap_or(last_received + HEARTBEAT_TIMEOUT)
         .min(last_received + HEARTBEAT_TIMEOUT);
-    if popups.is_empty() {
-        deadline
-    } else {
+    if has_popups {
         deadline.min(popup_due)
+    } else {
+        deadline
     }
 }
 
@@ -281,18 +401,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
     };
     heartbeat(state, endpoint, false).map_err(|e| e.to_string())?;
     let mut stream = HcEvents::open(socket.clone(), endpoint).map_err(|e| e.to_string())?;
-    extern "C" fn stop(_: libc::c_int) {
-        STOP.store(true, Ordering::Relaxed);
-    }
-    for signal in [libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: the handler only stores an atomic flag.
-        unsafe {
-            libc::signal(
-                signal,
-                stop as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            );
-        }
-    }
+    let stop_signal = StopSignal::install();
     let workers = crate::rex_bridge::Workers::inherited();
     let mut pending = Pending::default();
     pending.resync_every_space(Instant::now());
@@ -309,7 +418,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
         && crate::installed_runtime::retirement::check(state, false).is_ok()
     {
         if !connected {
-            match HcEvents::open(socket.clone(), endpoint) {
+            match stop_signal.interruptible(|| HcEvents::open(socket.clone(), endpoint)) {
                 Ok(next) => {
                     stream = next;
                     connected = true;
@@ -323,14 +432,22 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
                     {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(250));
+                    stop_signal.sleep(Duration::from_millis(250));
                     continue;
                 }
             }
         }
         let deadline = wait_deadline(pending.due(), last_received, popup_due, &stream.popups());
         let wait = deadline.saturating_duration_since(Instant::now());
-        match stream.next(wait, &STOP) {
+        // Windows lock files can be replaced while the original handle stays
+        // open. Recheck ownership even when the core is otherwise idle.
+        #[cfg(windows)]
+        let wait = wait.min(Duration::from_secs(1));
+        let next = stop_signal.interruptible(|| stream.next(wait, &STOP));
+        if !lock.held() {
+            break;
+        }
+        match next {
             Ok(events) => {
                 if let Some(events) = events {
                     if opened.elapsed() >= Duration::from_secs(5) {
@@ -355,7 +472,7 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
                 if failing.is_some_and(|since| since.elapsed() >= Duration::from_secs(120)) {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                stop_signal.sleep(Duration::from_millis(250));
             }
         }
         if connected && last_received.elapsed() >= HEARTBEAT_TIMEOUT {
@@ -383,14 +500,40 @@ fn serve(state: &Path, endpoint: &Endpoint) -> Result<(), String> {
     }
     if lock.held() {
         flush(state, endpoint, &mut pending, &lock, &workers);
+        let _ = fs::remove_file(heartbeat_path(state, endpoint));
     }
-    let _ = fs::remove_file(heartbeat_path(state, endpoint));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_deadline_respects_popup_pending_and_heartbeat_bounds() {
+        let base = Instant::now();
+        let now = base + Duration::from_secs(1);
+        let popup_due = now + crate::mux::hc::popups::INTERVAL;
+        assert_eq!(wait_deadline_for(None, now, popup_due, true), popup_due);
+        assert_eq!(
+            wait_deadline_for(None, now, popup_due, false),
+            now + HEARTBEAT_TIMEOUT,
+            "an empty popup set must wait for the core heartbeat"
+        );
+        let queued = now + Duration::from_secs(1);
+        assert_eq!(
+            wait_deadline_for(Some(queued), now, popup_due, false),
+            queued
+        );
+        assert_eq!(
+            wait_deadline_for(None, now, base, false),
+            now + HEARTBEAT_TIMEOUT,
+            "a stale popup deadline must not spin the idle bridge"
+        );
+        assert_eq!(wait_deadline_for(None, now, popup_due, true), popup_due);
+    }
+
+    #[cfg(unix)] // fixture uses a Unix popup socket path
     #[test]
     fn popup_polling_stops_when_no_popups_are_tracked() {
         let now = Instant::now();
@@ -417,6 +560,7 @@ mod tests {
         assert_eq!(wait_deadline(None, now, popup_due, &popup), popup_due);
     }
 
+    #[cfg(unix)] // binds a Unix socket; Windows Herdr app uses named pipes
     #[test]
     fn ensure_uses_the_connected_socket_after_endpoint_canonicalization() {
         use std::io::{BufRead, BufReader, Write};
@@ -465,9 +609,179 @@ mod tests {
         server.join().unwrap();
         fs::remove_dir_all(state).unwrap();
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn ensure_uses_the_connected_named_pipe_after_endpoint_canonicalization() {
+        use std::{
+            ffi::OsStr,
+            io::{BufRead, BufReader, Write},
+            os::windows::{
+                ffi::OsStrExt,
+                io::{AsRawHandle, FromRawHandle},
+            },
+        };
+        use windows_sys::Win32::{
+            Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE},
+            Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+            System::Pipes::{
+                ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE, PIPE_WAIT,
+            },
+        };
+
+        fn create_pipe(name: &str) -> fs::File {
+            let wide: Vec<u16> = OsStr::new(name).encode_wide().chain([0]).collect();
+            // SAFETY: `wide` is NUL-terminated and requests a local byte-mode pipe
+            // that rejects remote clients and supports two sequential instances.
+            let raw = unsafe {
+                CreateNamedPipeW(
+                    wide.as_ptr(),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    2,
+                    4096,
+                    4096,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert_ne!(
+                raw,
+                INVALID_HANDLE_VALUE,
+                "CreateNamedPipeW failed: {}",
+                io::Error::last_os_error()
+            );
+            // SAFETY: `CreateNamedPipeW` returned a fresh handle owned only here.
+            unsafe { fs::File::from_raw_handle(raw) }
+        }
+
+        fn accept_pipe(pipe: &fs::File) {
+            // SAFETY: `pipe` is a live server named-pipe handle waiting for one client.
+            let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) };
+            if connected == 0 {
+                let err = io::Error::last_os_error();
+                assert_eq!(
+                    err.raw_os_error(),
+                    Some(ERROR_PIPE_CONNECTED as i32),
+                    "ConnectNamedPipe failed: {err}"
+                );
+            }
+        }
+
+        let state = std::env::temp_dir().join(format!("nd-e-ensure-win-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let pipe = format!(r"\\.\pipe\namedrop-hc-ensure-{}", std::process::id());
+        let first = create_pipe(&pipe);
+        let pipe_name = pipe.clone();
+        let (done, receive) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut peers = Vec::new();
+            let mut next = Some(first);
+            for index in 0..2 {
+                let mut peer = next.take().unwrap();
+                accept_pipe(&peer);
+                let mut line = String::new();
+                BufReader::new(&peer).read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["method"], "server.status");
+                if index == 0 {
+                    // Create the second instance after client 1 connects and before
+                    // replying so client 2 never races pipe creation.
+                    next = Some(create_pipe(&pipe_name));
+                }
+                writeln!(
+                    peer,
+                    "{}",
+                    serde_json::json!({
+                        "jsonrpc":"2.0", "id":request["id"],
+                        "result":{"core":{"id":"resolved-core"},"pid":std::process::id()}
+                    })
+                )
+                .unwrap();
+                peers.push(peer);
+            }
+            receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        let endpoint = Endpoint::parse("hc:resolved-core");
+        let mux = crate::mux::connect(
+            &state,
+            &Endpoint::parse(&format!("hc:{pipe}")),
+            Budget::ADAPTER_DEFAULT,
+            Arc::default(),
+        )
+        .unwrap();
+        assert!(mux.endpoint().unix_socket().is_none());
+        assert_eq!(mux.resolved_socket(), Some(Path::new(&pipe)));
+        let lock = Lock::take(&state, &endpoint).unwrap().unwrap();
+        assert!(!ensure(&state, mux.as_ref()).unwrap());
+        done.send(()).unwrap();
+        server.join().unwrap();
+        drop(lock);
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn named_pipe_endpoint_skips_filesystem_existence_check() {
+        let state = std::env::temp_dir().join(format!("nd-e-pipe-win-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let pipe = format!(r"\\.\pipe\namedrop-hc-missing-{}", std::process::id());
+        let endpoint = Endpoint::parse(&format!("hc:{pipe}"));
+        assert_eq!(endpoint.unix_socket(), Some(Path::new(&pipe)));
+        assert_eq!(selected_socket(&endpoint).unwrap(), PathBuf::from(&pipe));
+        let mux = crate::mux::fake::FakeMux::world()
+            .endpoint(&endpoint.key)
+            .build();
+        let error = ensure(&state, &mux).unwrap_err();
+        assert_ne!(
+            error, "Herdr app core socket is missing",
+            "Windows must dial the named pipe instead of checking Path::exists"
+        );
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn replacing_the_lock_file_ends_ownership() {
+        let state = std::env::temp_dir().join(format!("nd-e-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let endpoint = Endpoint::parse("hc:lock-replace");
+        let lock = Lock::take(&state, &endpoint).unwrap().unwrap();
+        assert!(lock.held());
+        assert!(Lock::take(&state, &endpoint).unwrap().is_none());
+        fs::rename(&lock.path, lock.path.with_extension("old")).unwrap();
+        let replacement = Lock::take(&state, &endpoint).unwrap().unwrap();
+        assert!(!lock.held());
+        assert!(replacement.held());
+        drop(lock);
+        drop(replacement);
+        fs::remove_dir_all(state).unwrap();
+    }
+
+    #[test]
+    fn alive_rejects_missing_pid_and_startup_wait_times_out() {
+        let state = std::env::temp_dir().join(format!("nd-e-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let endpoint = Endpoint::parse("hc:missing");
+        fs::create_dir_all(state.join("hc-bridge")).unwrap();
+        let path = heartbeat_path(&state, &endpoint);
+        fs::write(&path, format!(r#"{{"pid":{},"connected":true}}"#, u32::MAX)).unwrap();
+        assert!(!alive(&state, &endpoint));
+        fs::write(&path, b"not-json").unwrap();
+        assert!(!alive(&state, &endpoint));
+        assert_eq!(
+            wait_for_startup_within(&state, &endpoint, Duration::from_millis(30)).unwrap_err(),
+            "Herdr app bridge did not become ready"
+        );
+        fs::remove_dir_all(state).unwrap();
+    }
+
     #[test]
     fn startup_wait_allows_doctor_to_observe_the_childs_first_heartbeat() {
-        let state = PathBuf::from(format!("/tmp/nd-e-ready-{}", std::process::id()));
+        let state = std::env::temp_dir().join(format!("nd-e-ready-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
         let endpoint = Endpoint::parse("hc:ready");
         fs::create_dir_all(state.join("hc-bridge")).unwrap();
         let child_state = state.clone();
@@ -484,7 +798,8 @@ mod tests {
     }
     #[test]
     fn doctor_reads_fresh_live_pid_without_contending_for_startup_lock() {
-        let state = PathBuf::from(format!("/tmp/nd-e-alive-{}", std::process::id()));
+        let state = std::env::temp_dir().join(format!("nd-e-alive-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
         let endpoint = Endpoint::parse("hc:one");
         let other = Endpoint::parse("hc:two");
         fs::create_dir_all(state.join("hc-bridge")).unwrap();
@@ -498,7 +813,9 @@ mod tests {
         assert!(!alive(&state, &other));
         let path = heartbeat_path(&state, &endpoint);
         let age = |seconds| {
-            fs::File::open(&path)
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
                 .unwrap()
                 .set_times(
                     fs::FileTimes::new()

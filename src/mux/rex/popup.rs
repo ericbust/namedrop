@@ -1,6 +1,5 @@
 use super::*;
 use crate::mux::{PopupScreen, PopupSpec, SessionClaim};
-use std::os::unix::fs::PermissionsExt;
 
 impl<W: Wire> RexMux<W> {
     pub(super) fn open_popup(
@@ -8,15 +7,16 @@ impl<W: Wire> RexMux<W> {
         popup: &PopupSpec,
         launcher: &Path,
     ) -> Result<Applied, MuxError> {
-        if !launcher
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        {
+        let Some(launcher) = crate::platform::fs::runnable(launcher) else {
+            #[cfg(windows)]
+            let repair = "Repair Namedrop with Namedrop Setup or reinstall the Windows ZIP.";
+            #[cfg(not(windows))]
+            let repair = "Run sh scripts/install.sh again.";
             return Err(MuxError::Unavailable(format!(
-                "Namedrop's launcher {} is missing. Run sh scripts/install.sh again.",
+                "Namedrop's launcher {} is missing. {repair}",
                 launcher.display()
             )));
-        }
+        };
         let target = &popup.target;
         let (title, from) = words(popup.screen);
         // A layer floats over a window, and a detached pane is in none.
@@ -57,15 +57,13 @@ impl<W: Wire> RexMux<W> {
             PopupScreen::Status => json!({"x": 0.15, "y": 0.15, "w": 0.7, "h": 0.7}),
             _ => json!({"x": 0.2, "y": 0.2, "w": 0.6, "h": 0.6}),
         };
+        let options = popup_options(popup, &self.endpoint, &launcher);
         let request = json!({
             "session_id": target.space.as_str(),
             "window_id": target.tab.as_str(),
             "bounds": bounds,
             "focus": true,
-            "layout": {"block": {"flavor": "com.superlogical.terminal.shell", "options": {
-                "shell": "none", "login": false,
-                "command": popup_argv(popup, &self.endpoint, launcher),
-            }}},
+            "layout": {"block": {"flavor": "com.superlogical.terminal.shell", "options": options}},
         });
         call.request("session.new_layer", request, Gone::Pane)
             .map(Applied::Opened)
@@ -87,7 +85,7 @@ fn words(screen: PopupScreen) -> (&'static str, &'static str) {
     }
 }
 
-fn popup_argv(popup: &PopupSpec, endpoint: &Endpoint, launcher: &Path) -> Vec<String> {
+fn popup_options(popup: &PopupSpec, endpoint: &Endpoint, launcher: &Path) -> Value {
     let target = &popup.target;
     let session = match target.agent.as_ref().map(|a| &a.session) {
         Some(SessionClaim::Reported(session)) => session.as_str(),
@@ -100,7 +98,22 @@ fn popup_argv(popup: &PopupSpec, endpoint: &Endpoint, launcher: &Path) -> Vec<St
         PopupScreen::Status => "status",
         PopupScreen::Tour => "tour",
     };
-    vec![
+    // Windows Rex passes environment variables directly to the ConPTY child.
+    // No shell, quoting or external env executable is needed.
+    #[cfg(windows)]
+    let options = json!({
+        "shell": "none", "login": false,
+        "command": [launcher, "--endpoint", endpoint.key, "ui", "run", mode],
+        "env": {
+            "NAMEDROP_TARGET_WORKSPACE": target.space.as_str(),
+            "NAMEDROP_TARGET_PANE": target.id.as_str(),
+            "NAMEDROP_TARGET_TERMINAL": target.terminal.as_str(),
+            "NAMEDROP_TARGET_SESSION": session,
+            "NAMEDROP_STATE_DIR": popup.state_dir,
+        }
+    });
+    #[cfg(not(windows))]
+    let argv: Vec<String> = vec![
         "/usr/bin/env".into(),
         format!("NAMEDROP_TARGET_WORKSPACE={}", target.space.as_str()),
         format!("NAMEDROP_TARGET_PANE={}", target.id.as_str()),
@@ -113,15 +126,23 @@ fn popup_argv(popup: &PopupSpec, endpoint: &Endpoint, launcher: &Path) -> Vec<St
         "ui".into(),
         "run".into(),
         mode.into(),
-    ]
+    ];
+    #[cfg(not(windows))]
+    let options = json!({"shell": "none", "login": false, "command": argv});
+    options
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{Local, Script, State, fixture, one_block, rex};
+    use super::super::tests::{Local, SOCKET, Script, State, fixture, one_block, rex};
     use super::*;
     use crate::mux::{AgentIdentity, AgentKind, AgentState, TerminalId};
     use clap::Parser;
+
+    fn popup_argv(spec: &PopupSpec, endpoint: &Endpoint, launcher: &Path) -> Vec<String> {
+        let options = popup_options(spec, endpoint, launcher);
+        serde_json::from_value(options["command"].clone()).unwrap()
+    }
 
     fn popup(screen: PopupScreen, state: &State) -> PopupSpec {
         PopupSpec {
@@ -144,14 +165,18 @@ mod tests {
                 reports_session: true,
             },
             state_dir: state.0.join("state with spaces"),
-            socket: "rex:/tmp/r.sock".into(),
+            socket: format!("rex:{SOCKET}"),
         }
     }
 
     fn launcher(state: &State) -> PathBuf {
-        let path = state.0.join("launcher with spaces");
+        let path = state.0.join(if cfg!(windows) {
+            "launcher with spaces.exe"
+        } else {
+            "launcher with spaces"
+        });
         crate::executable::write_executable(&path, "#!/bin/sh\nexit 0\n");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::platform::fs::set_mode(&path, 0o700).unwrap();
         path
     }
 
@@ -196,12 +221,21 @@ mod tests {
                 format!("NAMEDROP_STATE_DIR={}", spec.state_dir.display()),
                 launcher.display().to_string(),
                 "--endpoint".into(),
-                "rex:/tmp/r.sock".into(),
+                format!("rex:{SOCKET}"),
                 "ui".into(),
                 "run".into(),
                 mode.into(),
             ];
-            let argv = expected_argv.clone();
+            #[cfg(windows)]
+            let expected_argv = expected_argv[6..].to_vec();
+            let mut options = json!({"shell":"none", "login":false, "command":expected_argv});
+            if cfg!(windows) {
+                options["env"] = json!({
+                    "NAMEDROP_TARGET_WORKSPACE":"session:s", "NAMEDROP_TARGET_PANE":"block:b",
+                    "NAMEDROP_TARGET_TERMINAL":"terminal:original", "NAMEDROP_TARGET_SESSION":"agent-session",
+                    "NAMEDROP_STATE_DIR":spec.state_dir,
+                });
+            }
             let base = one_block(fixture("idle-login"));
             let script = Script::new(move |request, events| {
                 if request.short() == "session.new_layer" {
@@ -209,9 +243,7 @@ mod tests {
                         request.payload,
                         json!({
                             "session_id":"session:s", "window_id":"window:w", "bounds":bounds,
-                        "focus":true, "layout":{"block":{"flavor":"com.superlogical.terminal.shell","options":{
-                                "shell":"none", "login":false, "command":argv,
-                            }}},
+                        "focus":true, "layout":{"block":{"flavor":"com.superlogical.terminal.shell","options":options}},
                         })
                     );
                     Ok(json!({"block_id":"layer:b"}))
@@ -230,14 +262,9 @@ mod tests {
             );
             let argv = popup_argv(&spec, &mux.endpoint, &launcher);
             assert_eq!(argv, expected_argv);
-            let env = argv[1..6]
-                .iter()
-                .map(|s| s.split_once('=').unwrap())
-                .collect::<std::collections::BTreeMap<_, _>>();
-            assert_eq!(env.len(), 5);
-            assert_eq!(env["NAMEDROP_TARGET_TERMINAL"], "terminal:original");
-            let cli = crate::cli::Cli::try_parse_from(&argv[6..]).unwrap();
-            assert_eq!(cli.runtime.endpoint.as_deref(), Some("rex:/tmp/r.sock"));
+            let start = if cfg!(windows) { 0 } else { 6 };
+            let cli = crate::cli::Cli::try_parse_from(&argv[start..]).unwrap();
+            assert_eq!(cli.runtime.endpoint, Some(format!("rex:{SOCKET}")));
             assert!(matches!(cli.naming_ui(), Some((false, _))));
         }
     }
@@ -249,21 +276,16 @@ mod tests {
         spec.target.agent.as_mut().unwrap().session = SessionClaim::Unreported {
             incarnation: crate::mux::Incarnation("123@456".into()),
         };
-        let argv = popup_argv(
-            &spec,
-            &Endpoint::parse(&spec.socket),
-            Path::new("/launcher"),
-        );
-        assert_eq!(argv[4], "NAMEDROP_TARGET_SESSION=");
+        let endpoint = Endpoint::parse(&spec.socket);
+        let launcher = Path::new("/launcher");
+        let options = popup_options(&spec, &endpoint, launcher);
+        if cfg!(windows) {
+            assert_eq!(options["env"]["NAMEDROP_TARGET_SESSION"], "");
+        } else {
+            assert_eq!(options["command"][4], "NAMEDROP_TARGET_SESSION=");
+        }
         spec.target.agent = None;
-        assert_eq!(
-            popup_argv(
-                &spec,
-                &Endpoint::parse(&spec.socket),
-                Path::new("/launcher")
-            ),
-            argv
-        );
+        assert_eq!(popup_options(&spec, &endpoint, launcher), options);
     }
 
     fn opened_layer(mux: &RexMux<Script>) -> bool {
@@ -383,8 +405,15 @@ mod tests {
     #[test]
     fn missing_nonexecutable_and_nonfile_launchers_send_no_requests() {
         let state = State::new();
+        #[cfg(not(windows))]
         let file = launcher(&state);
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(windows)]
+        let file = {
+            let path = state.0.join("not-executable.txt");
+            std::fs::write(&path, "data").unwrap();
+            path
+        };
+        crate::platform::fs::set_mode(&file, 0o600).unwrap();
         for path in [state.0.join("missing"), file, state.0.clone()] {
             let mux = rex(one_block(fixture("idle-login")), &state, Local::default());
             assert_eq!(
@@ -392,8 +421,13 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 format!(
-                    "Namedrop's launcher {} is missing. Run sh scripts/install.sh again.",
-                    path.display()
+                    "Namedrop's launcher {} is missing. {}",
+                    path.display(),
+                    if cfg!(windows) {
+                        "Repair Namedrop with Namedrop Setup or reinstall the Windows ZIP."
+                    } else {
+                        "Run sh scripts/install.sh again."
+                    }
                 )
             );
             assert!(mux.wire.calls().is_empty());

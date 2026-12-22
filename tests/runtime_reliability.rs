@@ -14,7 +14,6 @@ use namedrop::{
 use std::{
     fs,
     io::Read,
-    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -340,7 +339,7 @@ impl Fixture {
         namedrop::install_integration_package(
             &self.root.join("home"),
             namedrop::AgentRuntime::ClaudeCode,
-            &fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
+            &namedrop::platform::fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
             &self.state(),
         )
         .unwrap();
@@ -671,6 +670,10 @@ fn a_waiting_mailbox_wake_lets_an_update_take_the_command_gate() {
 /// current directory first, so once it was removed each event failed the same
 /// way forever.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn a_status_worker_whose_starting_directory_is_removed_still_reconciles() {
     for neutral in [false, true] {
         let fixture = Fixture::new();
@@ -728,6 +731,10 @@ fn a_status_worker_reconciles_nothing_while_an_update_holds_the_gate() {
 /// pane: the hook's `NAMEDROP_PANE_ID`, whose shell is not this process's
 /// ancestor here, never reaches the worker.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn the_status_hook_s_worker_reconciles_its_space_under_neutral_names() {
     let fixture = Fixture::new();
     fixture.initialize();
@@ -758,6 +765,9 @@ fn the_status_hook_s_worker_reconciles_its_space_under_neutral_names() {
 /// hands its queue to the selected runtime instead of reconciling on old code.
 #[test]
 fn a_status_worker_from_a_replaced_runtime_hands_its_queue_to_the_selected_one() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let fixture = Fixture::new();
     fixture.initialize();
     let runtime = fixture.state().join("runtime");
@@ -767,7 +777,7 @@ fn a_status_worker_from_a_replaced_runtime_hands_its_queue_to_the_selected_one()
         &launcher,
         "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$NAMEDROP_TEST_FIXTURE/handed-over\"\n",
     );
-    std::os::unix::fs::symlink(&launcher, runtime.join("current/namedrop")).unwrap();
+    namedrop::platform::fs::symlink(&launcher, runtime.join("current/namedrop")).unwrap();
     let marker = fixture.queue_status("after-update");
     let mut worker = fixture.worker();
     worker.finish();
@@ -780,11 +790,12 @@ fn a_status_worker_from_a_replaced_runtime_hands_its_queue_to_the_selected_one()
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn unreadable_event_is_quarantined_without_blocking_later_events() {
     let fixture = Fixture::new();
     fixture.initialize();
     let marker = fixture.queue_status("a-unreadable");
-    fs::set_permissions(&marker, fs::Permissions::from_mode(0o000)).unwrap();
+    namedrop::platform::fs::set_mode(&marker, 0o000).unwrap();
     let later = fixture.queue_status("b-readable");
     let mut worker = fixture.worker();
     worker.finish();
@@ -888,6 +899,7 @@ fn timeout_overrides_are_bounded_and_cannot_disable_command_execution() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_exit_codes_match_the_json_health_report() {
     let fixture = Fixture::new();
     let check = |args: &[&str], expected_code, expected_status| {
@@ -983,6 +995,10 @@ fn temporary_prompt_rejections_are_retried_without_a_second_status_event() {
 /// requeued attempt must stay the head and dispatch before the message behind
 /// it, while a held one must step aside without being resent.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn blocked_recipients_requeue_while_uncertain_prompt_results_stay_held() {
     for (code, requeues) in [
         ("agent_busy", true),
@@ -1361,6 +1377,10 @@ fn a_second_disposition_on_an_answered_attempt_is_rejected_and_changes_nothing()
 /// outlook sentence, and a replay flag only when the send was a replay.
 /// `--json` prints the full result, dispatch state included, for scripts.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows renames and removes no file that is still open"
+)]
 fn settle_results_print_the_agent_view_and_json_prints_the_full_result() {
     let fixture = Fixture::new();
     fixture.initialize();
@@ -1797,6 +1817,7 @@ fn eventless_backoff_serves_new_markers_at_the_retry_cap() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn eventless_backoff_serves_other_recipients_grace_at_the_retry_cap() {
     let fixture = Fixture::new();
     let namespace = fixture.namespace();
@@ -1922,8 +1943,8 @@ fn eventless_backoff_serves_other_recipients_grace_at_the_retry_cap() {
 
 #[test]
 fn eventless_rejections_keep_pane_lock_deferrals_on_the_short_retry() {
+    use namedrop::platform::fs::OpenOptionsExt;
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::OpenOptionsExt;
 
     let fixture = Fixture::new();
     let namespace = fixture.namespace();

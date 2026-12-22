@@ -237,6 +237,7 @@ mod tests {
     fn tailscale_wins_then_the_test_override_then_the_setting_then_ten_minutes() {
         let files = files("order");
         let state = files.state();
+        let idle_file = state.join("dashboard").join(FILE);
         let minutes = |n: u64| Some(Duration::from_secs(n * 60));
 
         let default = policy(state, false, None);
@@ -266,7 +267,7 @@ mod tests {
         assert_eq!((never.limit, never.source), (None, Source::Setting));
 
         for unusable in ["soon", "+5", "05", ""] {
-            fs::write(state.join("dashboard/idle"), unusable).unwrap();
+            fs::write(&idle_file, unusable).unwrap();
             let unreadable = policy(state, false, None);
             assert_eq!(
                 (unreadable.limit, unreadable.source),
@@ -275,7 +276,8 @@ mod tests {
             );
             let reason = saved(state).unwrap_err();
             assert!(
-                reason.contains("dashboard/idle") && reason.contains(&format!("{unusable:?}")),
+                reason.contains(&idle_file.display().to_string())
+                    && reason.contains(&format!("{unusable:?}")),
                 "{reason}"
             );
         }
@@ -283,14 +285,14 @@ mod tests {
             policy(state, false, None).sentence(),
             "The saved idle setting cannot be read, so the server stops 10 minutes after the last tab closes."
         );
-        fs::write(state.join("dashboard/idle"), "30\n").unwrap();
+        fs::write(&idle_file, "30\n").unwrap();
         assert_eq!(
             saved(state),
             Ok(Some(Stop::AfterMinutes(NonZeroU32::new(30).unwrap()))),
             "a hand-written file may end with a line break"
         );
-        fs::remove_file(state.join("dashboard/idle")).unwrap();
-        fs::create_dir(state.join("dashboard/idle")).unwrap();
+        fs::remove_file(&idle_file).unwrap();
+        fs::create_dir(&idle_file).unwrap();
         assert!(saved(state).unwrap_err().contains("could not read"));
         let _ = fs::remove_dir_all(state);
     }

@@ -101,7 +101,7 @@ These have not been tested on Rex:
 - The Rex app's own command palette and keys on Rex builds other than preview.23.
 - With real agents: `#label` and `#all` mentions to another Rex session, groups, reminders, tracked coordination, pinned context and freshness checks, and the content of Agent status.
 - A restart of the Rex app, as opposed to its server.
-- Windows, which is out of scope.
+- Windows with signed-in agents. Local Windows fixtures have exercised Rex with stand-ins and tested Herdr Desktop and TUI. [Namedrop on Windows](windows.md) gives its status.
 
 ### Herdr inside Rex
 

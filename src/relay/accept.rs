@@ -336,7 +336,7 @@ fn deliver(
 /// accept that cannot take it within `LOCK_WITHIN` answers `retry`, before
 /// the bridge's own deadline.
 fn serial(state: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::platform::fs::OpenOptionsExt;
     let directory = state.join("relay");
     super::create_relay_dir(&directory)?;
     let lock = std::fs::OpenOptions::new()

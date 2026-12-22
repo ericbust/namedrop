@@ -82,6 +82,7 @@ fn claude_start_names_the_type_and_never_reads_meta_that_appears_later() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn claude_stop_reads_the_description_from_the_sibling_meta_file() {
     let stop = fixture("claude_stop_foreground");
     let files = FakeFiles::default().with(
@@ -252,13 +253,16 @@ fn subagent_text_strips_control_and_invisible_characters_and_caps_length() {
 
 #[test]
 fn disk_files_read_bounded_regular_files_only() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let directory = std::env::temp_dir().join(format!("namedrop-subagent-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let file = directory.join("rollout.jsonl");
     std::fs::write(&file, "first\nsecond\n").unwrap();
     let link = directory.join("link.jsonl");
     let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink(&file, &link).unwrap();
+    namedrop::platform::fs::symlink(&file, &link).unwrap();
     let big = directory.join("big.json");
     std::fs::write(&big, "y".repeat(HOST_FILE_CAP + 1)).unwrap();
 

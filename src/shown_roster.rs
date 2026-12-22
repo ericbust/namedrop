@@ -6,15 +6,12 @@
 //! hides.
 
 use crate::persona::{NO_OTHER_WORKSPACES, Roster, RosterParts};
+use crate::platform::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::Read,
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt},
-    },
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -177,7 +174,7 @@ impl std::ops::Deref for Locked {
 
 impl Drop for Locked {
     fn drop(&mut self) {
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        let _ = self.0.unlock();
     }
 }
 
@@ -195,17 +192,17 @@ fn lock(path: &Path, mode: Lock) -> Option<Locked> {
         .create(mode == Lock::Record)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let operation = match mode {
-        Lock::Record => libc::LOCK_EX | libc::LOCK_NB,
-        Lock::Forget => libc::LOCK_EX,
+    let locked = match mode {
+        Lock::Record => file.try_lock().is_ok(),
+        Lock::Forget => file.lock().is_ok(),
     };
-    (unsafe { libc::flock(file.as_raw_fd(), operation) } == 0).then_some(Locked(file))
+    locked.then_some(Locked(file))
 }
 
 fn read(file: &File) -> Shown {

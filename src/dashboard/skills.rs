@@ -1,11 +1,11 @@
 use super::snapshot::SafeText;
+use crate::platform::fs::OpenOptionsExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, Read},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -56,10 +56,10 @@ impl DiscoveryContext {
             return None;
         }
         let home = PathBuf::from(std::env::var_os("HOME")?);
-        let canonical = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
+        let canonical = |path: PathBuf| crate::platform::fs::canonicalize(&path).unwrap_or(path);
         Some(Self {
             runtime,
-            cwd: fs::canonicalize(cwd).ok()?,
+            cwd: crate::platform::fs::canonicalize(cwd).ok()?,
             claude: canonical(
                 std::env::var_os("CLAUDE_CONFIG_DIR")
                     .map_or_else(|| home.join(".claude"), PathBuf::from),
@@ -141,7 +141,7 @@ impl Scan {
             return Vec::new();
         }
         self.directories += 1;
-        let Ok(canonical) = fs::canonicalize(path) else {
+        let Ok(canonical) = crate::platform::fs::canonicalize(path) else {
             return Vec::new();
         };
         if !self.visited.insert(canonical) {
@@ -276,7 +276,7 @@ struct Header {
 fn regular(path: &Path) -> Option<std::fs::File> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NONBLOCK)
         .open(path)
         .ok()?;
     file.metadata().ok()?.is_file().then_some(file)
@@ -416,11 +416,12 @@ fn plugin_tree(scan: &mut Scan, root: &Path, name: &str, manifest: &Path, runtim
             .collect(),
         _ => vec!["skills"],
     };
-    let canonical_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let canonical_root =
+        crate::platform::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     for path in paths {
         let path = root.join(path);
         let path = if runtime == SkillRuntime::Codex
-            && fs::canonicalize(&path).is_ok_and(|path| path == canonical_root)
+            && crate::platform::fs::canonicalize(&path).is_ok_and(|path| path == canonical_root)
         {
             root.join("skills")
         } else {
@@ -534,10 +535,8 @@ fn codex_plugins(context: &DiscoveryContext, scan: &mut Scan) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        os::unix::fs::symlink,
-        sync::atomic::{AtomicU64, Ordering},
-    };
+    use crate::platform::fs::symlink;
+    use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
     struct Fixture(PathBuf);
@@ -588,6 +587,9 @@ mod tests {
 
     #[test]
     fn runtimes_load_only_their_roots_with_project_and_system_skills() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         f.skill("claude-config/skills/claude", "claude-only");
         f.skill("codex-home/skills/codex", "codex-only");
@@ -771,6 +773,9 @@ mod tests {
 
     #[test]
     fn symlink_cycles_and_nonregular_skill_files_do_not_block_discovery() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         f.skill("codex-home/skills/good", "good");
         symlink(
@@ -779,14 +784,18 @@ mod tests {
         )
         .unwrap();
         fs::create_dir_all(f.0.join("codex-home/skills/pipe")).unwrap();
-        let pipe = std::ffi::CString::new(
-            f.0.join("codex-home/skills/pipe/SKILL.md")
-                .as_os_str()
-                .as_encoded_bytes(),
-        )
-        .unwrap();
-        // SAFETY: pipe is a valid, NUL-terminated fixture path.
-        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        // Windows has no FIFOs, so there the skill file is only missing.
+        #[cfg(unix)]
+        {
+            let pipe = std::ffi::CString::new(
+                f.0.join("codex-home/skills/pipe/SKILL.md")
+                    .as_os_str()
+                    .as_encoded_bytes(),
+            )
+            .unwrap();
+            // SAFETY: pipe is a valid, NUL-terminated fixture path.
+            assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        }
         assert_eq!(names(&discover(&f.context(SkillRuntime::Codex))), ["good"]);
     }
 

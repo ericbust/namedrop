@@ -1,9 +1,12 @@
 //! Herdr app installation. No installer operation starts a core or app.
 pub mod install;
+#[cfg(any(windows, test))]
+pub(crate) mod windows;
 pub use install::run_install;
 
-use std::{ffi::OsString, fs, os::unix::fs::PermissionsExt, path::PathBuf};
+use std::{ffi::OsString, fs, path::PathBuf};
 
+#[cfg(unix)]
 pub(crate) fn app_candidates(get: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     candidates.extend(
@@ -28,18 +31,45 @@ pub(crate) fn app_candidates(get: impl Fn(&str) -> Option<OsString>) -> Vec<Path
 }
 
 pub(crate) fn app_binary(get: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    app_candidates(get).into_iter().find(|path| {
-        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    #[cfg(windows)]
+    {
+        windows::app_binary(get)
+    }
+    #[cfg(not(windows))]
+    {
+        use crate::platform::fs::PermissionsExt;
+        app_candidates(get).into_iter().find(|path| {
+            fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    }
 }
 
 const SHORTCUT_REPAIR: &str = "Run namedrop hc install --input-json '{\"confirmed\":true}'.";
 
 pub(crate) fn shortcuts(home: Option<&std::path::Path>) -> serde_json::Value {
+    shortcuts_with(home, |name| std::env::var_os(name))
+}
+
+pub(crate) fn shortcuts_with(
+    home: Option<&std::path::Path>,
+    get: impl Fn(&str) -> Option<OsString>,
+) -> serde_json::Value {
+    #[cfg(windows)]
+    let resolved_home = home
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| windows::home_dir(&get));
+    #[cfg(windows)]
+    let home = resolved_home.as_deref();
     let inspected = home
-        .ok_or_else(|| "No HOME is available".to_owned())
+        .ok_or_else(|| {
+            if cfg!(windows) {
+                "No HOME or USERPROFILE is available".to_owned()
+            } else {
+                "No HOME is available".to_owned()
+            }
+        })
         .and_then(|home| {
-            let app = install::app_home_from(home, |name| std::env::var_os(name))?;
+            let app = install::app_home_from(home, &get)?;
             shortcut_report(&app)
         });
     match inspected {
@@ -51,10 +81,12 @@ pub(crate) fn shortcuts(home: Option<&std::path::Path>) -> serde_json::Value {
 }
 
 fn shortcut_report(app: &std::path::Path) -> Result<serde_json::Value, String> {
-    let module = app.join("mods/namedrop-name");
+    let module = app.join("mods").join("namedrop-name");
     if install::launcher_actions().iter().any(|(action, _)| {
-        let directory = app.join(format!("mods/namedrop-{action}"));
-        !directory.join("main.js").is_file() || !directory.join("mod.json").is_file()
+        let directory = app.join("mods").join(format!("namedrop-{action}"));
+        !fs::symlink_metadata(&directory).is_ok_and(|m| m.is_dir())
+            || !fs::symlink_metadata(directory.join("main.js")).is_ok_and(|m| m.is_file())
+            || !fs::symlink_metadata(directory.join("mod.json")).is_ok_and(|m| m.is_file())
     }) {
         return Ok(serde_json::json!({"status":"hc_no_module", "repair":SHORTCUT_REPAIR}));
     }
@@ -142,5 +174,12 @@ mod shortcut_tests {
         fs::remove_file(app.join("mods/namedrop-name/main.js")).unwrap();
         assert_eq!(shortcut_report(&app).unwrap()["status"], "hc_no_module");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_home_reports_unavailable_shortcuts_with_repair() {
+        let report = shortcuts_with(None, |_| None);
+        assert_eq!(report["status"], "unavailable");
+        assert_eq!(report["repair"], SHORTCUT_REPAIR);
     }
 }

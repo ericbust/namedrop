@@ -1736,6 +1736,7 @@ fn blocked_status_does_not_link_an_attempt_from_a_previous_session_or_binding() 
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_terminal_mention_keeps_its_request_link_beyond_the_frame_window() {
     let fixture = xws::Fixture::with_activated(1);
     fixture.register_all_activated(1);
@@ -1991,6 +1992,7 @@ fn multiple_recipient_attention_keeps_one_card_per_recipient() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn terminal_runs_keep_their_own_request_messages() {
     let fixture = xws::Fixture::with_activated(1);
     fixture.register_all_activated(1);

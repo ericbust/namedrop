@@ -1,6 +1,7 @@
 use super::*;
 use crate::mux::{Budget, MuxKind, rex::control::tests::Server};
 use serde_json::json;
+use std::os::unix::net::UnixStream;
 use std::{
     io::{self as stdio},
     os::unix::net::UnixListener,

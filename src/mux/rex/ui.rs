@@ -83,7 +83,7 @@ fn same_file(loaded: Option<&str>, registered: Option<&str>) -> bool {
     };
     loaded == registered
         || matches!(
-            (std::fs::canonicalize(loaded), std::fs::canonicalize(registered)),
+            (crate::platform::fs::canonicalize(loaded), crate::platform::fs::canonicalize(registered)),
             (Ok(a), Ok(b)) if a == b
         )
 }
@@ -182,6 +182,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn ui_query_proves_locality_and_runs_only_about() {
         let script = Script::new(|request, _| match request.method.as_str() {
             "server.status" => Ok(status(PEER)),
@@ -210,6 +211,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn ui_readback_requires_all_identity_fields_and_eleven_actions() {
         assert_eq!(
             readback(&record(), &keymap(), Ok(about()))["confirmed"],
@@ -236,7 +238,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nd-u6-spelling-{}", std::process::id()));
         std::fs::create_dir_all(root.join("real/runtime")).unwrap();
         std::fs::write(root.join("real/runtime/namedrop"), "").unwrap();
-        std::os::unix::fs::symlink(root.join("real"), root.join("alias")).unwrap();
+        crate::platform::fs::symlink(root.join("real"), root.join("alias")).unwrap();
         let mut spelled = record();
         spelled["launcher"] = json!(root.join("real/runtime/namedrop"));
         spelled["state"] = json!(root.join("real"));

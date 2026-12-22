@@ -7,8 +7,8 @@ use crate::AGENT_SESSION_MARKERS;
 use crate::SpaceId;
 use crate::locator::{Locator, Name};
 use crate::mux::Endpoint;
+use crate::platform::process::CommandExt;
 use std::{
-    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
 };
@@ -363,6 +363,7 @@ pub(crate) mod tests {
     /// stderr, and sees neither the Rex claim it inherited nor a pane, only
     /// its scope.
     #[test]
+    #[cfg(unix)] // a /bin/sh script records its Unix process group
     fn a_daemon_runs_in_its_own_group_with_null_stdio_and_without_the_rex_claim() {
         struct Removed(std::path::PathBuf);
         impl Drop for Removed {
@@ -496,6 +497,21 @@ pub(crate) mod tests {
             "terminal.rs",
             "Command::new(\"/bin/sh\")",
             Spawn::Other("a terminal recipient's command, as a person sent it"),
+        ),
+        (
+            "windows_tab.rs",
+            "Command::new(python)",
+            Spawn::Other("the installed Windows updater"),
+        ),
+        (
+            "update_check.rs",
+            "Command::new(root.join(\"python/python.exe\"))",
+            Spawn::Other("the setup installation's private update interpreter"),
+        ),
+        (
+            "update_check.rs",
+            "Command::new(\"python\")",
+            Spawn::Other("the Windows ZIP update check"),
         ),
         (
             "update_check.rs",
@@ -661,12 +677,7 @@ pub(crate) mod tests {
                         .iter()
                         .any(|test| file == test || file.starts_with(test))
             })
-            .map(|(file, text)| {
-                (
-                    file.strip_prefix(src).unwrap().to_str().unwrap().to_owned(),
-                    text,
-                )
-            })
+            .map(|(file, text)| (crate::mux::herdr::boundary::relative(&file, src), text))
             .collect()
     }
 

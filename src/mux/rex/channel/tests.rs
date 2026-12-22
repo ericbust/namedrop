@@ -126,6 +126,43 @@ fn claude() -> AgentIdentity {
     }
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "run through tests/rex_windows_live.py with its private Rex server"]
+fn windows_live_prompt() {
+    use crate::mux::{Budget, Endpoint, processes::ThisMachine, rex::Socket};
+    let path = std::path::PathBuf::from(std::env::var_os("NAMEDROP_REX_LIVE").unwrap());
+    assert!(crate::platform::net::local_pipe(&path));
+    let state = std::path::PathBuf::from(std::env::var_os("NAMEDROP_STATE_DIR").unwrap());
+    let endpoint = Endpoint::parse(&format!("rex:{}", path.display()));
+    let rex = RexMux::new(
+        Socket::new(path, Budget::ADAPTER_DEFAULT, Arc::default()),
+        endpoint,
+        &state,
+        Arc::new(ThisMachine),
+    );
+    let pane = PaneId::new(std::env::var("NAMEDROP_TEST_BLOCK").unwrap());
+    let app = std::env::var("NAMEDROP_TEST_RUNTIME").unwrap();
+    let runtime = AgentRuntime::parse(&app).unwrap();
+    let send = |session: &str, text: &str| {
+        let expect = AgentIdentity {
+            kind: AgentKind::Known(runtime),
+            label: Some(app.clone()),
+            session: SessionClaim::Reported(AgentSessionId::new(session)),
+        };
+        rex.send(
+            &pane,
+            InputKind::Prompt(PromptRequest {
+                expect: &expect,
+                text,
+            }),
+        )
+    };
+    let wrong = send("different-session", "must not arrive");
+    assert!(matches!(wrong, InputOutcome::Declined(..)), "{wrong:?}");
+    assert_eq!(send("session-1", "hello\nworld"), InputOutcome::Delivered);
+}
+
 fn prompt(rex: &RexMux<Script>, text: &str) -> InputOutcome {
     let expect = claude();
     rex.send(
@@ -417,7 +454,7 @@ fn restarted(pid: u32, group: u32) -> LocalRead {
 fn restarted_in(pid: u32, start: u64, group: u32) -> LocalRead {
     LocalRead::Alive(crate::mux::processes::LocalProc {
         incarnation: crate::mux::Incarnation(format!("{pid}@{start}")),
-        group,
+        group: Some(group),
     })
 }
 
@@ -460,6 +497,7 @@ fn a_connection_too_short_to_confirm_declines_before_it_connects() {
 /// it, so it declines their prompts before Namedrop dials. The 5 s each
 /// request gets when the variable is unset does not count.
 #[test]
+#[cfg(unix)] // binds a Unix socket
 fn only_a_set_rex_timeout_counts_in_the_confirm_check() {
     use crate::mux::{
         Budget, Endpoint,
@@ -1090,4 +1128,138 @@ fn an_unknown_status_or_working_beside_a_settled_one_still_holds_without_an_ente
         prompt(&after.rex, "hello"),
         InputOutcome::Ambiguous("the program in pane block:b changed after the prompt".into())
     );
+}
+
+#[test]
+fn without_process_groups_direct_foreground_delivers_and_holds_on_exit_or_restart() {
+    let direct_gate = |after: Option<LocalRead>| {
+        let state = State::new();
+        let mut fixture = fixture("stale-before");
+        fixture["process"]["foreground"]["name"] = json!("claude.exe");
+        fixture["process"]["foreground"]["path"] =
+            json!(r"C:\Users\me\AppData\Local\Programs\claude\claude.exe");
+        fixture["program_status"]["records"][0]["owner"]["name"] = json!("claude.exe");
+        state.bind(&binding("75361@75361000", "75361@75361000", "claude-code"));
+        let local = Arc::new(Local::default());
+        local.alive_without_group(75361, 75_361_000);
+        local.runs(
+            75361,
+            r"C:\Users\me\AppData\Local\Programs\claude\claude.exe",
+        );
+        let script = {
+            let local = Arc::clone(&local);
+            gate(fixture, move |step, _, _| {
+                if step == Step::Reread
+                    && let Some(read) = &after
+                {
+                    local.set(75361, read.clone());
+                }
+                None
+            })
+        };
+        let rex = rex_shared(script, &state, local);
+        Gate { _state: state, rex }
+    };
+
+    let ok = direct_gate(None);
+    assert_eq!(prompt(&ok.rex, "hello"), InputOutcome::Delivered);
+
+    for (why, after) in [
+        ("exited", LocalRead::Gone),
+        ("unreadable", LocalRead::Unreadable),
+        (
+            "restarted with new creation time",
+            LocalRead::Alive(crate::mux::processes::LocalProc {
+                incarnation: crate::mux::Incarnation("75361@999".into()),
+                group: None,
+            }),
+        ),
+    ] {
+        let held = direct_gate(Some(after));
+        assert!(
+            matches!(prompt(&held.rex, "hello"), InputOutcome::Ambiguous(reason)
+                if reason.contains("no longer the one the facts admitted")),
+            "{why}"
+        );
+        assert_eq!(typed(&held.rex), ["block.event paste hello"], "{why}");
+    }
+}
+
+#[test]
+fn without_process_groups_descendant_shell_and_unknown_processes_take_no_prompt() {
+    // 1. Descendant behind a non-shell launcher fails closed before any input.
+    let state = State::new();
+    let mut fixture_wrap = fixture("wrapper-before");
+    fixture_wrap["process"]["foreground"]["name"] = json!("node.exe");
+    fixture_wrap["process"]["foreground"]["path"] = json!(r"C:\Program Files\nodejs\node.exe");
+    fixture_wrap["program_status"]["records"][0]["owner"]["name"] = json!("node.exe");
+    state.bind(&binding("70962@70962000", "70969@70969000", "claude-code"));
+    let local = Arc::new(Local::default());
+    local.alive_without_group(70962, 70_962_000);
+    local.alive_without_group(70969, 70_969_000);
+    local.runs(70962, r"C:\Program Files\nodejs\node.exe");
+    local.runs(70969, r"C:\Users\me\claude.exe");
+    let rex_descendant = rex_shared(gate(fixture_wrap, quiet), &state, local);
+    assert!(matches!(
+        prompt(&rex_descendant, "hello"),
+        InputOutcome::Declined(Retry::OnEvent, _)
+    ));
+    assert!(typed(&rex_descendant).is_empty());
+
+    // 2. Shell foreground fails closed even with a forged record and binding.
+    let state = State::new();
+    let mut shell_fixture = fixture("stale-before");
+    let (shell_name, shell_path) = if cfg!(windows) {
+        ("cmd.exe", r"C:\Windows\System32\cmd.exe")
+    } else {
+        ("bash", "/bin/bash")
+    };
+    shell_fixture["process"]["foreground"]["name"] = json!(shell_name);
+    shell_fixture["process"]["foreground"]["path"] = json!(shell_path);
+    shell_fixture["program_status"]["records"][0]["owner"]["name"] = json!(shell_name);
+    state.bind(&binding("75361@75361000", "75361@75361000", "claude-code"));
+    let local = Arc::new(Local::default());
+    local.alive_without_group(75361, 75_361_000);
+    local.runs(75361, shell_path);
+    let rex_shell = rex_shared(gate(shell_fixture, quiet), &state, local);
+    assert!(matches!(
+        prompt(&rex_shell, "hello"),
+        InputOutcome::Declined(Retry::OnEvent, _)
+    ));
+    assert!(typed(&rex_shell).is_empty());
+
+    // 3. Unknown process with neither Rex path nor local executable fails closed.
+    let state = State::new();
+    let mut unknown_fixture = fixture("stale-before");
+    unknown_fixture["process"]["foreground"]["name"] = json!("mystery.exe");
+    unknown_fixture["process"]["foreground"]["path"] = Value::Null;
+    unknown_fixture["program_status"]["records"][0]["owner"]["name"] = json!("mystery.exe");
+    state.bind(&binding("75361@75361000", "75361@75361000", "claude-code"));
+    let local = Arc::new(Local::default());
+    local.alive_without_group(75361, 75_361_000);
+    let rex_unknown = rex_shared(gate(unknown_fixture, quiet), &state, local);
+    assert!(matches!(
+        prompt(&rex_unknown, "hello"),
+        InputOutcome::Declined(Retry::OnEvent, _)
+    ));
+    assert!(typed(&rex_unknown).is_empty());
+
+    // A reported path alone cannot identify a local process. A different
+    // executable at the same PID must not receive even the paste.
+    for image in [None, Some("other.exe")] {
+        let state = State::new();
+        let mut direct = fixture("stale-before");
+        direct["process"]["foreground"]["name"] = json!("claude.exe");
+        direct["process"]["foreground"]["path"] = json!("claude.exe");
+        direct["program_status"]["records"][0]["owner"]["name"] = json!("claude.exe");
+        state.bind(&binding("75361@75361000", "75361@75361000", "claude-code"));
+        let local = Arc::new(Local::default());
+        local.alive_without_group(75361, 75_361_000);
+        if let Some(path) = image {
+            local.runs(75361, path);
+        }
+        let rex = rex_shared(gate(direct, quiet), &state, local);
+        assert!(matches!(prompt(&rex, "hello"), InputOutcome::Declined(..)));
+        assert!(typed(&rex).is_empty());
+    }
 }

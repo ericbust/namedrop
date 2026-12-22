@@ -45,9 +45,7 @@ const IMITATING_BODY: &str = concat!(
 /// The path this test process is running from, which is what every agent-facing
 /// executable path must name regardless of the Worktree it was emitted for.
 fn running_executable() -> String {
-    std::env::current_exe()
-        .unwrap()
-        .canonicalize()
+    namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap())
         .unwrap()
         .to_string_lossy()
         .into_owned()
@@ -347,11 +345,8 @@ fn address(id: &str, alias: &str) -> PaneAddressDraft {
 
 #[test]
 fn a_contended_pane_defers_only_its_mailbox_until_the_next_drain() {
+    use namedrop::platform::fs::{DirBuilderExt, OpenOptionsExt};
     use sha2::{Digest, Sha256};
-    use std::os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, OpenOptionsExt},
-    };
 
     let directory = TestDirectory::new();
     let namespace = StateNamespace::for_space("socket-a", "workspace-1");
@@ -474,10 +469,7 @@ fn a_contended_pane_defers_only_its_mailbox_until_the_next_drain() {
         .mode(0o600)
         .open(effects_directory.join(format!("{key}.lock")))
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(gate.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    gate.try_lock().unwrap();
     let mailbox_state = || {
         rusqlite::Connection::open(directory.path().join("namedrop.sqlite3"))
             .unwrap()
