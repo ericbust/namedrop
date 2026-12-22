@@ -1330,7 +1330,19 @@ fn finish_for(
     kind: namedrop::mux::MuxKind,
 ) -> ExitCode {
     match result {
-        Ok(data) => {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        Ok(mut data) => {
+            // On macOS and Linux scripts/runtime.py, which runs these
+            // commands, adds the Codex plugin.
+            #[cfg(windows)]
+            if matches!(operation, "install" | "hc.install" | "activate") {
+                let directories = namedrop::InheritedDirectories::from_environment();
+                namedrop::finish_codex_setup(
+                    &mut data,
+                    directories.home(),
+                    directories.agent_config(),
+                );
+            }
             // Workspace activation can succeed while a shared integration has
             // a conflict, and shortcut repair can add some keys while another
             // is taken. Keep the complete report, but fail the command.
@@ -1449,8 +1461,12 @@ fn activation_complete(data: &serde_json::Value) -> bool {
 }
 
 fn rex_activate(runtime: &Runtime<'_>) -> Result<serde_json::Value, String> {
-    let report =
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut report =
         execute_lifecycle_operation("activate", serde_json::json!({"confirmed":true}), runtime)?;
+    // Before Doctor opens, which reports a missing Codex plugin.
+    #[cfg(windows)]
+    namedrop::finish_codex_setup(&mut report, runtime.home_directory, runtime.agent_config);
     if report["tour"]["shown"] != true {
         naming_ui::launch_in_runtime(runtime, namedrop::cli::UiMode::Doctor)?;
     }

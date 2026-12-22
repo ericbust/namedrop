@@ -90,6 +90,8 @@ pub use hook::{
     MESSAGE_SENT, execute_codex_app_server_hook, execute_session_start_hook,
     execute_user_prompt_submit_hook,
 };
+#[cfg(windows)]
+pub use install::codex_plugin::finish_codex_setup;
 pub use install::{
     AgentConfigDirectories, InheritedDirectories, install_integration_package, package_directory,
 };

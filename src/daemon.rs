@@ -430,6 +430,11 @@ pub(crate) mod tests {
     /// or `daemon::scrub`; the exceptions keep their identity on purpose.
     const SPAWNS: &[(&str, &str, Spawn)] = &[
         (
+            "install/codex_plugin.rs",
+            "Command::new(codex)",
+            Spawn::Other("Codex's plugin commands"),
+        ),
+        (
             "mux/hc/act.rs",
             "Command::new(binary)",
             Spawn::Other(

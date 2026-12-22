@@ -16,6 +16,8 @@ use std::{
 use toml_edit::{DocumentMut, Item};
 
 mod claude_permissions;
+#[cfg(windows)]
+pub(crate) mod codex_plugin;
 pub(crate) mod codex_sandbox;
 mod command;
 pub(crate) mod transaction;
