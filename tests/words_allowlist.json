@@ -2472,7 +2472,7 @@
       "file": "src/platform/windows.rs",
       "reason": "The Herdr named-pipe connection, which only the Herdr adapter opens.",
       "literals": [
-        [795, "expected a local Herdr path"]
+        [821, "expected a local Herdr path"]
       ]
     },
     {

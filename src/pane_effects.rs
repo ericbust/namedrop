@@ -242,7 +242,7 @@ fn checked(file: File, directory: bool, pane: &str) -> io::Result<File> {
         || if directory {
             !metadata.is_dir()
         } else {
-            !metadata.is_file() || metadata.nlink() != 1
+            !metadata.is_file() || crate::platform::fs::link_count(&file)? != 1
         }
     {
         return Err(io::Error::other(PrivateLockError(pane.into())));
@@ -867,12 +867,11 @@ mod tests {
 
     #[test]
     fn retry_diagnostics_refuse_unsafe_files_without_changing_acquisition() {
-        if !crate::platform::testing::can_symlink() {
-            return;
-        }
         for unsafe_file in ["symlink", "hardlink", "public", "directory"] {
             // Windows has no Unix permission bits (docs/windows.md).
-            if cfg!(windows) && unsafe_file == "public" {
+            if cfg!(windows) && unsafe_file == "public"
+                || unsafe_file == "symlink" && !crate::platform::testing::can_symlink()
+            {
                 continue;
             }
             let state = State::new();

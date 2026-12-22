@@ -664,10 +664,10 @@ fn server_reuse_requires_the_same_canonical_ui_setting() {
             assert!(!output.status.success());
             let diagnostic = String::from_utf8_lossy(&output.stdout);
             assert!(
-                diagnostic.contains(if custom_first {
-                    a.to_str().unwrap()
+                diagnostic.contains(&if custom_first {
+                    in_json(&a)
                 } else {
-                    "embedded"
+                    "embedded".to_owned()
                 }),
                 "{diagnostic}"
             );
@@ -867,10 +867,11 @@ fn the_started_server_keeps_no_descriptor_its_caller_leaked() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn upgrade_handoff_keeps_directory_port_and_browser_session() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     let opened = dashboard.open(Some(&ui));
@@ -913,10 +914,11 @@ fn upgrade_handoff_keeps_directory_port_and_browser_session() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn launcher_started_server_hands_off_after_current_switches() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let runtime = dashboard.state().join("runtime");
     let old = runtime.join("releases").join("a".repeat(64));
@@ -1114,6 +1116,13 @@ fn old_embedded_metadata_defaults_to_embedded_and_stale_metadata_does_not_choose
     assert_eq!(stale.get("/", true).body, INDEX_HTML);
 }
 
+/// The real path as JSON output spells it, with a Windows path's `\` escaped.
+fn in_json(path: &Path) -> String {
+    let path = namedrop::platform::fs::canonicalize(path).unwrap();
+    let quoted = serde_json::to_string(&path).unwrap();
+    quoted.trim_matches('"').to_owned()
+}
+
 fn select_doctor_runtime(dashboard: &Dashboard, executable: &Path) -> PathBuf {
     let runtime = dashboard.state().join("runtime");
     let release = executable.parent().unwrap();
@@ -1154,10 +1163,11 @@ fn record_previous_doctor_server(dashboard: &Dashboard, pid: u32, port: u16) -> 
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_ignores_a_restarting_server() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1197,10 +1207,11 @@ fn doctor_channels_runtime_ignores_a_restarting_server() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_ignores_a_record_with_a_dead_pid_and_unheld_lock() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let mut exited = binary::command("true").spawn().unwrap();
     assert!(exited.wait().unwrap().success());
@@ -1216,10 +1227,11 @@ fn doctor_channels_runtime_ignores_a_record_with_a_dead_pid_and_unheld_lock() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_times_out_waiting_for_a_server_that_does_not_answer() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let _unheld = record_previous_doctor_server(
@@ -1241,10 +1253,11 @@ fn doctor_channels_runtime_times_out_waiting_for_a_server_that_does_not_answer()
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_warns_after_current_switches() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let running = select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
     dashboard.open(None);
@@ -1277,10 +1290,11 @@ fn doctor_channels_runtime_warns_after_current_switches() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_accepts_the_current_server() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let installed = select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
     dashboard.open(None);
@@ -1300,10 +1314,11 @@ fn doctor_channels_runtime_accepts_the_current_server() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_ignores_an_absent_server() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let installed = select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
     let directory = dashboard.state().join("dashboard");
@@ -1335,10 +1350,11 @@ fn doctor_channels_runtime_ignores_an_absent_server() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_handles_old_server_records() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
     dashboard.open(None);
@@ -1430,10 +1446,11 @@ fn selected_startup_fixture(dashboard: &Dashboard, startup: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_forward_handoff_refuses_a_competing_embedded_ui() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     let opened = dashboard.open(Some(&ui));
@@ -1477,7 +1494,7 @@ fn fix_forward_handoff_refuses_a_competing_embedded_ui() {
             "embedded caller took over the custom UI: {output:?}"
         );
         let diagnostic = String::from_utf8_lossy(&output.stdout);
-        assert!(diagnostic.contains(ui.to_str().unwrap()), "{diagnostic}");
+        assert!(diagnostic.contains(&in_json(&ui)), "{diagnostic}");
         assert!(diagnostic.contains("restarting"), "{diagnostic}");
         assert!(diagnostic.contains("retry"), "{diagnostic}");
         thread::sleep(Duration::from_millis(200));
@@ -1485,7 +1502,7 @@ fn fix_forward_handoff_refuses_a_competing_embedded_ui() {
     let output = dashboard.command(None).output().unwrap();
     assert!(!output.status.success(), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stdout);
-    assert!(diagnostic.contains(ui.to_str().unwrap()), "{diagnostic}");
+    assert!(diagnostic.contains(&in_json(&ui)), "{diagnostic}");
     let successor = eventually(|| {
         let info = dashboard.info();
         (info["instance"] != first["instance"]).then_some(info)
@@ -1577,7 +1594,7 @@ fn fix_two_unsearchable_ui_directory_fails_fast_with_its_path() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(diagnostic.contains(ui.to_str().unwrap()), "{diagnostic}");
+    assert!(diagnostic.contains(&in_json(&ui)), "{diagnostic}");
     assert!(start.elapsed() < Duration::from_secs(2));
     assert!(!dashboard.state().join("dashboard/server.json").exists());
 }
@@ -1641,10 +1658,11 @@ fn fix_two_handoff_to_a_release_without_claim_support_stays_running() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_two_handoff_mismatch_says_restarting_instead_of_a_retiring_pid() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     let opened = dashboard.open(Some(&ui));
@@ -1680,10 +1698,11 @@ fn fix_two_handoff_mismatch_says_restarting_instead_of_a_retiring_pid() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_two_handoff_resolves_and_probes_the_release_after_acquiring_the_runtime_gate() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     let opened = dashboard.open(Some(&ui));
@@ -1738,10 +1757,11 @@ fn fix_two_handoff_resolves_and_probes_the_release_after_acquiring_the_runtime_g
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_two_probe_failure_does_not_fall_back_to_a_legacy_spawn() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
     let _events = fix_two_subscribe(&dashboard, &opened);
@@ -1812,10 +1832,11 @@ os.execv({target},[{target}]+sys.argv[1:])
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_legacy_stub_rolls_back_embedded_and_custom_ui() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     for custom in [true, false] {
         let dashboard = Dashboard::new();
         let ui = dashboard.ui("dist");
@@ -1874,10 +1895,11 @@ fn fix_three_legacy_stub_rolls_back_embedded_and_custom_ui() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_inherited_successor_can_release_its_claim_for_a_legacy_rollback() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     let opened = dashboard.open(Some(&ui));
@@ -1925,10 +1947,11 @@ fn fix_three_inherited_successor_can_release_its_claim_for_a_legacy_rollback() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_failed_successor_stdout_and_stderr_are_logged() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
     let _events = fix_two_subscribe(&dashboard, &opened);
@@ -1989,10 +2012,11 @@ fn fix_three_real_pre_nd2_rollback_drops_custom_ui() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_package_switch_during_probe_starts_the_probed_executable() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
     let first = dashboard.info();
@@ -2084,10 +2108,11 @@ os.execv({target},[{target}]+sys.argv[1:])
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_current_successor_stays_pinned_when_its_probe_changes_current() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
     let first = dashboard.info();
@@ -2364,10 +2389,11 @@ fn inherited_claim_survives_parent_close_and_is_released_after_crash() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn failed_handoff_stops_launcher_helpers_and_releases_the_claim() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     dashboard.open(Some(&ui));
@@ -2419,10 +2445,11 @@ fn failed_handoff_stops_launcher_helpers_and_releases_the_claim() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_current_handoff_keeps_server_log_lines_prefixed() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
     let first = dashboard.info();
@@ -2452,10 +2479,11 @@ fn fix_four_current_handoff_keeps_server_log_lines_prefixed() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_b_same_ui_waits_for_a_ready_successor_url() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     for custom in [false, true] {
         let dashboard = Dashboard::new();
         let ui = dashboard.ui("dist");
@@ -2524,10 +2552,11 @@ fn fix_four_b_same_ui_waits_for_a_ready_successor_url() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_b_same_ui_times_out_without_a_url_during_a_long_handoff() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     for custom in [false, true] {
         let dashboard = Dashboard::new();
         let ui = dashboard.ui("dist");
@@ -2574,10 +2603,11 @@ fn fix_four_b_same_ui_times_out_without_a_url_during_a_long_handoff() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_b_custom_ui_waits_then_refuses_an_embedded_legacy_successor() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
     let opened = dashboard.open(Some(&ui));
@@ -2665,10 +2695,11 @@ fn fix_four_b_custom_ui_waits_then_refuses_an_embedded_legacy_successor() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_runtime_update_locks_are_available_during_slow_successor_startup() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
     let _events = fix_two_subscribe(&dashboard, &opened);

@@ -23,6 +23,11 @@ pub mod fs {
         Ok((left.dev(), left.ino()) == (right.dev(), right.ino()))
     }
 
+    /// How many names the open file has.
+    pub(crate) fn link_count(file: &fs::File) -> io::Result<u64> {
+        Ok(file.metadata()?.nlink())
+    }
+
     /// Sets the path's permission bits to `mode`.
     pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
         fs::set_permissions(path, fs::Permissions::from_mode(mode))

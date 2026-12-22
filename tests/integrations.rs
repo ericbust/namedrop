@@ -3933,7 +3933,7 @@ fn a_symbolic_link_target_is_refused_without_following_it() {
         let error = install_integration_package(
             directory.home(),
             AgentRuntime::ClaudeCode,
-            Path::new("/test/namedrop"),
+            &directory.path().join("namedrop"),
             directory.path(),
         )
         .unwrap_err();

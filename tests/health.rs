@@ -1567,7 +1567,10 @@ fn doctor_keeps_secret_shaped_paths_and_setup_commands_exact() {
         .unwrap_or_else(|| panic!("missing hook setup diagnostic: {report:?}"));
     let expected_step = format!(
         "codex plugin marketplace add '{}' --json",
-        home.join(".agents/skills/namedrop").display()
+        home.join(".agents")
+            .join("skills")
+            .join("namedrop")
+            .display()
     );
     assert!(
         hook.diagnostic["steps"]

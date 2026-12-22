@@ -3514,7 +3514,7 @@ fn a_removed_or_replaced_checkout_refuses_evidence_without_reading_the_space_ins
         assert_eq!(stored["checkout"]["reason"], reason);
         assert_eq!(
             stored["checkout"]["root"],
-            canonical(&directory.root).clone() + "/worker"
+            canonical(&directory.root) + std::path::MAIN_SEPARATOR_STR + "worker"
         );
         let inspected = execute_context_operation(
             "context.inspect",

@@ -2189,6 +2189,31 @@ mod tests {
         );
     }
 
+    /// How each form of `GetFinalPathNameByHandleW` answers for `path`: `None`
+    /// when it works, or its error.
+    fn final_path_errors(path: &Path) -> Result<Vec<(u32, Option<i32>)>, String> {
+        use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+        let handle = open_non_reparse(path, 0, true, false)?;
+        // Normalized DOS, GUID, NT and bare names, then the opened DOS and NT names.
+        Ok([0, 1, 2, 4, 8, 10]
+            .into_iter()
+            .map(|flags| {
+                let mut name = [0u16; 1024];
+                // SAFETY: `handle` is open and `name` is writable for its length.
+                let length = unsafe {
+                    GetFinalPathNameByHandleW(
+                        handle.as_raw_handle(),
+                        name.as_mut_ptr(),
+                        name.len() as u32,
+                        flags,
+                    )
+                };
+                let error = (length == 0).then(io::Error::last_os_error);
+                (flags, error.and_then(|error| error.raw_os_error()))
+            })
+            .collect())
+    }
+
     #[test]
     fn real_appcontainer_enforces_read_write_and_exec_boundaries() {
         const CANARY_ENV: &str = "WIN_SANDBOX_CANARY_ACTIVE";
@@ -2230,10 +2255,19 @@ mod tests {
             // 3. Allowed CODEX_HOME canonicalization, runtime dirs, and auth refresh.
             match crate::platform::fs::canonicalize(&home) {
                 Ok(real) => assert_eq!(real, home),
-                Err(error) => panic!(
-                    "{home:?} has no real path here: {error}; metadata {:?}, listing {:?}",
-                    fs::metadata(&home).map(|meta| meta.is_dir()),
-                    fs::read_dir(&home).map(|entries| entries.count())
+                // Windows Server refuses an AppContainer the drive letter of a
+                // volume, so only the names without one work (docs/windows.md).
+                Err(error) => assert_eq!(
+                    final_path_errors(&home).unwrap(),
+                    [
+                        (0, Some(5)),
+                        (1, Some(5)),
+                        (2, None),
+                        (4, None),
+                        (8, Some(5)),
+                        (10, None)
+                    ],
+                    "{home:?} has no real path here: {error}"
                 ),
             }
             assert_eq!(

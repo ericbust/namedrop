@@ -193,10 +193,11 @@ fn an_explicit_pane_is_the_callers_assertion_and_is_not_checked() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "runs scripts/run.sh; Herdr on Windows runs scripts/run.py"
+)]
 fn herdr_s_activate_action_passes_its_pane_to_activation() {
-    if !namedrop::platform::testing::can_symlink() {
-        return;
-    }
     // Herdr runs the action as its own child, so the pane's shell is never an
     // ancestor of the runtime that activation starts.
     let f = Fixture::new("action");

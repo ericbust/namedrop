@@ -53,6 +53,29 @@ pub mod fs {
         Ok((id.VolumeSerialNumber, id.FileId.Identifier))
     }
 
+    /// How many names the open file has. `MetadataExt::nlink` can't tell.
+    pub(crate) fn link_count(file: &fs::File) -> io::Result<u64> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+        };
+
+        let mut info = FILE_STANDARD_INFO::default();
+        // SAFETY: the handle stays open and the destination matches FileStandardInfo.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.NumberOfLinks.into())
+    }
+
     /// Opens a link itself, not what it names. Callers then check that what
     /// they opened is a regular file or directory, which a link is not. Its
     /// bit is above the `libc` access and creation flags, which
@@ -161,6 +184,7 @@ pub mod fs {
             kind | permissions
         }
 
+        /// Always 1; `link_count` reads the real number from an open file.
         fn nlink(&self) -> u64 {
             1
         }
@@ -269,10 +293,12 @@ pub mod fs {
 
     /// Makes a symbolic link to a file or a directory, as `original` is.
     pub fn symlink(original: impl AsRef<Path>, link: impl AsRef<Path>) -> io::Result<()> {
-        let (original, link) = (original.as_ref(), link.as_ref());
+        let link = link.as_ref();
+        // Windows can't follow a link whose target contains `/`.
+        let original: std::path::PathBuf = original.as_ref().components().collect();
         let resolved = link
             .parent()
-            .map_or(original.to_path_buf(), |parent| parent.join(original));
+            .map_or(original.clone(), |parent| parent.join(&original));
         if resolved.is_dir() {
             std::os::windows::fs::symlink_dir(original, link)
         } else {

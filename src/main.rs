@@ -2275,6 +2275,9 @@ fn prune_rejected_markers(directory: &Path) -> io::Result<()> {
     for (_, path, is_directory) in rejected.into_iter().skip(REJECTED_MARKER_RETENTION) {
         let _ = if is_directory {
             fs::remove_dir_all(&path)
+        } else if cfg!(windows) {
+            // Windows removes a link to a directory as an empty directory.
+            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
         } else {
             fs::remove_file(&path)
         };

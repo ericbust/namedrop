@@ -48,7 +48,7 @@ fn open(state: &Path, endpoint: &str, pane: &str, create: bool) -> io::Result<Fi
     if !meta.is_file()
         || meta.uid() != crate::platform::effective_uid()
         || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
+        || platform_fs::link_count(&file)? != 1
     {
         return Err(io::Error::other(
             "Doctor request file is not private to you",
