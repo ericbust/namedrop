@@ -2262,7 +2262,7 @@ fn replaced_ui_ancestor_symlinks_are_not_followed() {
     )
     .unwrap();
     dashboard.get("/", true).status(404);
-    fs::remove_file(dashboard.root().join("build")).unwrap();
+    namedrop::platform::testing::remove_directory_link(&dashboard.root().join("build")).unwrap();
     fs::create_dir_all(&ui).unwrap();
     fs::write(ui.join("index.html"), "new ancestor").unwrap();
     assert_eq!(dashboard.get("/", true).body, b"new ancestor");

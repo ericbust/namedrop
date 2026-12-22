@@ -1065,7 +1065,7 @@ mod tests {
         symlink(&outside, dir.join("tombstones")).unwrap();
         state.clean(RETENTION_MS + 1, ParentPresence::Absent);
         assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "keep");
-        fs::remove_file(dir.join("tombstones")).unwrap();
+        crate::platform::testing::remove_directory_link(&dir.join("tombstones")).unwrap();
         let saved = state.0.join("saved");
         fs::rename(&dir, &saved).unwrap();
         symlink(&saved, &dir).unwrap();

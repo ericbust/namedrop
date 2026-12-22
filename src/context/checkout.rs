@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(identity.root, fixture.worker);
         let stored =
             json!({ CheckoutBinding::FIELD: CheckoutBinding::Bound(identity.clone()).to_json() });
-        fs::remove_file(&alias).unwrap();
+        crate::platform::testing::remove_directory_link(&alias).unwrap();
         symlink(&fixture.main, &alias).unwrap();
         assert_eq!(revalidate(&identity), Ok(()));
         let access = resolve_saved_checkout(&stored, &space(Some(&alias)));

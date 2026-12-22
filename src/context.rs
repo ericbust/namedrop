@@ -2039,10 +2039,13 @@ mod pin_index_tests {
                     allocated = Some(directory.to_path_buf());
                     assert_ne!(directory, planted);
                     assert_eq!(index.file_name().unwrap(), "index");
-                    assert_eq!(
-                        fs::metadata(directory).unwrap().permissions().mode() & 0o777,
-                        0o700
-                    );
+                    // Windows has no Unix permission bits (docs/windows.md).
+                    if cfg!(unix) {
+                        assert_eq!(
+                            fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                            0o700
+                        );
+                    }
                     assert!(!index.exists());
                     fs::write(index, "temporary index").unwrap();
                     fs::write(index.with_extension("lock"), "temporary lock").unwrap();

@@ -108,7 +108,7 @@ fn compile(directory: &Path) -> PathBuf {
 #[test]
 fn the_worker_resolves_the_codex_executable_and_credential_home() {
     // By its real path, so the one link below is the only one Codex meets.
-    let root = namedrop::platform::fs::canonicalize(&env::temp_dir())
+    let root = namedrop::platform::fs::canonicalize(env::temp_dir())
         .unwrap()
         .join(format!("nd-codex-home-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

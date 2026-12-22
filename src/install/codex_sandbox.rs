@@ -872,7 +872,7 @@ mod tests {
             &state,
         )
         .unwrap();
-        let expected_state = physical.join("missing/state");
+        let expected_state = physical.join("missing").join("state");
         let expected = expected_state.join("deferred-commands");
         let config = Config::read(&home.join("config.toml")).unwrap();
         let roots = config.document["sandbox_workspace_write"]["writable_roots"]
@@ -890,14 +890,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(f.text(), first);
-        assert_eq!(
-            fs::metadata(home.join("config.toml"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o640
-        );
+        // Windows has no Unix permission bits (docs/windows.md).
+        if cfg!(unix) {
+            assert_eq!(
+                fs::metadata(home.join("config.toml"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
+        }
         assert_eq!(
             remove(&crate::installed_runtime::test_package_lease(), &state).unwrap(),
             1

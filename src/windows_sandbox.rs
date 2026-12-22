@@ -2228,7 +2228,14 @@ mod tests {
             }
 
             // 3. Allowed CODEX_HOME canonicalization, runtime dirs, and auth refresh.
-            assert_eq!(crate::platform::fs::canonicalize(&home).unwrap(), home);
+            match crate::platform::fs::canonicalize(&home) {
+                Ok(real) => assert_eq!(real, home),
+                Err(error) => panic!(
+                    "{home:?} has no real path here: {error}; metadata {:?}, listing {:?}",
+                    fs::metadata(&home).map(|meta| meta.is_dir()),
+                    fs::read_dir(&home).map(|entries| entries.count())
+                ),
+            }
             assert_eq!(
                 fs::read_to_string(home.join("auth.json")).unwrap(),
                 "{\"token\":\"old\"}"

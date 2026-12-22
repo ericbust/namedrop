@@ -616,10 +616,11 @@ mod tests {
         assert_eq!(owner(&state).unwrap(), Some(Owner::Herdr));
     }
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+    )]
     fn hc_owner_preserves_standalone_package_isolation_and_names_the_app() {
-        if !crate::platform::testing::can_symlink() {
-            return;
-        }
         let f = Fixture::new();
         let home = f.0.join("home");
         let app = f.owned("app", Some("standalone"));

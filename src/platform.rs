@@ -78,6 +78,15 @@ pub mod testing {
             allowed
         }
     }
+    /// Removes a symbolic link to a directory, which Windows removes as a
+    /// directory and Unix as a file.
+    pub fn remove_directory_link(link: &std::path::Path) -> std::io::Result<()> {
+        if cfg!(windows) {
+            std::fs::remove_dir(link)
+        } else {
+            std::fs::remove_file(link)
+        }
+    }
     /// Makes closing `stream` reset the connection rather than finish it, as
     /// a client that vanishes does: `SO_LINGER` with a zero timeout.
     pub fn reset_on_close(stream: &std::net::TcpStream) {

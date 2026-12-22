@@ -871,6 +871,10 @@ mod tests {
             return;
         }
         for unsafe_file in ["symlink", "hardlink", "public", "directory"] {
+            // Windows has no Unix permission bits (docs/windows.md).
+            if cfg!(windows) && unsafe_file == "public" {
+                continue;
+            }
             let state = State::new();
             let log = state.0.join("pane-effects-retries.log");
             let outside = state.0.join("untouched");

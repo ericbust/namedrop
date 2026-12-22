@@ -420,10 +420,13 @@ mod tests {
         record_attempt(&state, &namespace, "request", "call-1", attempt());
         assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
         fs::remove_file(&journal).unwrap();
-        fs::write(&journal, "untouched").unwrap();
-        crate::platform::fs::set_mode(&journal, 0o644).unwrap();
-        record_attempt(&state, &namespace, "request", "call-2", attempt());
-        assert_eq!(fs::read_to_string(&journal).unwrap(), "untouched");
+        // Windows has no Unix permission bits (docs/windows.md).
+        if cfg!(unix) {
+            fs::write(&journal, "untouched").unwrap();
+            crate::platform::fs::set_mode(&journal, 0o644).unwrap();
+            record_attempt(&state, &namespace, "request", "call-2", attempt());
+            assert_eq!(fs::read_to_string(&journal).unwrap(), "untouched");
+        }
         let mut receipt = serde_json::json!({"message_id":"post-1","channel":{"to":[]},"_channel_routing_note":{"reason":"statement","router":"claude-haiku-4-5","router_failed":false}});
         finish_post(&state, &namespace, &mut receipt);
         assert_eq!(receipt["channel"]["reason"], "statement");
