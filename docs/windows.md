@@ -1,13 +1,13 @@
-# Namedrop on Windows (beta, in development)
+# Namedrop on Windows (beta)
 
-Windows support is **beta** for [Herdr TUI](herdr.md), [Herdr Desktop](herdr-app.md) and [Rex](rex.md). The x86_64 ZIP supports local installation, background update checks and guided updates.
+Windows support is **beta** for [Herdr TUI](herdr.md), [Herdr Desktop](herdr-app.md) and [Rex](rex.md). Namedrop 1.15.0 is the first release that includes it, for x86_64 only. Each release has a setup wizard, **Namedrop-Setup.exe**, and a ZIP that supports local installation, background update checks and guided updates.
 
 ## Install with the Windows wizard
 
-For a Windows x64 build that includes **Namedrop-Setup.exe**, download the executable from a trusted release and double-click it. The wizard uses the Windows .NET Framework 4.8 desktop runtime. It includes a private Python interpreter and installs for your user under %LOCALAPPDATA%\Programs\Namedrop. You do not need Rust, administrator access or a separate Python installation.
+Download **Namedrop-Setup.exe** from the [latest release](https://github.com/ericbust/namedrop/releases/latest) and double-click it. The executable isn't code-signed yet, so Windows may warn you about it. Compare `Get-FileHash .\Namedrop-Setup.exe -Algorithm SHA256` with the release's `Namedrop-Setup.exe.sha256` to check that the download is intact. The wizard uses the Windows .NET Framework 4.8 desktop runtime. It includes a private Python interpreter and installs for your user under %LOCALAPPDATA%\Programs\Namedrop. You do not need Rust, administrator access or a separate Python installation.
 
 1. Start Rex or Herdr if you want to connect it now. Review the detected apps and select only the ones you want. Connecting an app can change Claude Code permissions and Codex rules and plugin settings. Leave all boxes clear to install just the files.
-2. Choose **Install Namedrop**. In Herdr, activate Namedrop in the intended local workspace. Start fresh Claude Code or Codex sessions after setup.
+2. Choose **Install Namedrop**. In Herdr, activate Namedrop in the intended local workspace. Start fresh Claude Code or Codex sessions after setup. Start Codex as `codex --no-daemon`, as [Compatibility](compatibility.md#codex-0162-and-later-the-shared-app-server) explains, and approve Namedrop's hooks in `/hooks` if Codex asks.
 3. Use **Settings → Apps → Installed apps → Namedrop** to modify or remove the installation. You can also rerun Setup to add connections or repair missing files. To upgrade, download and run the newer setup executable. Uninstall preserves your state.
 
 A ZIP install such as NamedropBeta is separate. Remove its host registrations before connecting the same apps to a second installation. The wizard does not migrate active sessions.
@@ -80,6 +80,12 @@ After reviewing the preview, run `& $exe --json install --input-json '{"confirme
 
 Before removing the binaries, use the same environment and run `& $exe --json install --remove --input-json '{"confirmed":true}'` to remove the registration. Namedrop preserves state and configuration lines you added yourself.
 
+## Codex plugin
+
+Registering with Rex or Herdr Desktop, and **Activate Namedrop** in every host, also add Namedrop's plugin to Codex when `codex` is on PATH. Namedrop runs `codex plugin marketplace add` for its local package and then `codex plugin add namedrop@namedrop`. It skips both when the plugin is current, and it never replaces a marketplace that has the same name and another source. It doesn't approve hooks for you, so review them in `/hooks` in a new Codex session.
+
+If this part fails, the rest of the installation stays in place, and `namedrop doctor` lists the commands to run as `ND-HOOK-001`. If you install Codex later, run **Activate Namedrop** again.
+
 ## Register with Herdr Desktop
 
 Use [Herdr Desktop for Windows](https://herdr.dev/download/) with its local herdr-core. The tested versions are Desktop 0.1.21 and core 0.1.23. Keep the installation directory in place because the launchers refer to its executable. Run these commands in PowerShell 7.3 or later with the chosen installation directory in `$dest`.
@@ -131,6 +137,7 @@ Windows has no Unix owners, permission bits, or directory handles that open path
 - **Stopping processes.** Windows has no signals, so asking a process to stop ends it at once. To stop a process and what it started, Namedrop ends each process that started after its parent and names it as its parent. Windows reuses process IDs, so that check keeps Namedrop from stopping a process that only names a reused ID.
 - **Process arguments.** Namedrop can identify a running Codex app server by its executable path under `packages/app-server-daemon/releases`. It checks the known process's command-line flags for an opt-out. If Windows denies the query or the arguments are unreadable, Namedrop treats the pane as potentially served by the shared server.
 - **Rex input.** Namedrop checks the foreground process ID, creation time and executable path against the bound agent before sending input. Windows lacks Unix foreground process groups, so a shell, an agent behind a launcher or an unverifiable process blocks delivery.
+- **Git Bash.** When Git Bash starts one of its own programs, such as `sh` or `timeout`, the program's parent process exits, so Windows can't say what started it. Namedrop then continues from the ancestors that the processes on the same console share, which is how the `namedrop` command finds its pane from Git Bash. An agent's session hook doesn't look past that gap for its agent, so a nested agent can't be mistaken for the one that started it.
 - **Rex callers.** The relay checks the SID of a local named-pipe caller against the Windows process token. A Unix UID or a display name cannot establish a Windows account.
 - **Installed runtime.** The Windows installer uses a dedicated binary directory. The Windows installer retires a running executable when replacing it. Existing processes may continue using the previous version until restarted.
 
