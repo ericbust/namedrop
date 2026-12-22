@@ -1594,7 +1594,7 @@ fn fix_two_unsearchable_ui_directory_fails_fast_with_its_path() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(diagnostic.contains(&in_json(&ui)), "{diagnostic}");
+    assert!(diagnostic.contains(ui.to_str().unwrap()), "{diagnostic}");
     assert!(start.elapsed() < Duration::from_secs(2));
     assert!(!dashboard.state().join("dashboard/server.json").exists());
 }
