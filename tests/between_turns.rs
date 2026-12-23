@@ -24,7 +24,7 @@ use namedrop::{
         },
     },
     recheck_drafts,
-    turn_phase::{TurnEdge, record, record_restored},
+    turn_phase::{TurnEdge, record, record_restored, record_transcript},
 };
 use serde_json::json;
 use std::{
@@ -35,6 +35,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(1);
@@ -75,6 +76,8 @@ struct Recipient {
     /// The screens the next batches of the delete key leave, first first.
     /// Once they are used up, `delete_empties` decides.
     after_delete: Arc<Mutex<VecDeque<String>>>,
+    /// How long a prompt that reached the pane takes to be confirmed.
+    confirm_ms: Arc<AtomicU64>,
 }
 
 /// Herdr's word for a key, as `agent send-keys` takes it.
@@ -138,17 +141,22 @@ impl Recipient {
             keys: Arc::default(),
             delete_empties: Arc::new(AtomicBool::new(true)),
             after_delete: Arc::default(),
+            confirm_ms: Arc::default(),
         };
-        let (prompts, keys, delete_empties, after_delete) = (
+        let (prompts, keys, delete_empties, after_delete, confirm_ms) = (
             Arc::clone(&recipient.prompts),
             Arc::clone(&recipient.keys),
             Arc::clone(&recipient.delete_empties),
             Arc::clone(&recipient.after_delete),
+            Arc::clone(&recipient.confirm_ms),
         );
         recipient
             .space
             .on_input(move |mux, attempt| match &attempt.input {
-                SentInput::Prompt(prompt) => prompts.lock().unwrap().push(prompt.clone()),
+                SentInput::Prompt(prompt) => {
+                    prompts.lock().unwrap().push(prompt.clone());
+                    std::thread::sleep(Duration::from_millis(confirm_ms.load(Ordering::Relaxed)));
+                }
                 SentInput::Keys { keys: pressed, .. } => {
                     keys.lock().unwrap().push(
                         pressed
@@ -931,6 +939,143 @@ fn the_recheck_stops_once_no_draft_holds_mail() {
 }
 
 const REX: &str = "rex:/tmp/nd-test-rex.sock";
+
+impl Fixture {
+    /// The transcript the Stop hook named, holding `entries` of the main
+    /// thread as type and time.
+    fn transcript(&self, entries: &[(&str, &str)]) {
+        let path = self.root.join("session-1.jsonl");
+        let lines: String = entries
+            .iter()
+            .map(|(kind, time)| {
+                let entry = json!({"type": kind, "isSidechain": false, "timestamp": time,
+                    "message": {"role": kind, "content": "<bash-input>echo hi</bash-input>"}});
+                format!("{entry}\n")
+            })
+            .collect();
+        fs::write(&path, lines).unwrap();
+        record_transcript(self.state(), self.endpoint, SESSION, &path);
+    }
+
+    /// How many delivery attempts the store holds, sent or not.
+    fn attempts(&self) -> u32 {
+        rusqlite::Connection::open(self.state().join("namedrop.sqlite3"))
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM delivery_attempts", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    }
+}
+
+/// Claude Code reports `working` to Rex too while its background commands run,
+/// so its Stop hook and its transcript say that the turn is over.
+#[test]
+fn a_claude_session_in_rex_takes_mail_between_turns_once_its_records_show_no_turn() {
+    let fixture = Fixture::on(REX, AgentRuntime::ClaudeCode, "working");
+    fixture.edge(TurnEdge::Prompt, 2_000);
+    fixture.edge(TurnEdge::Stop, 3_000);
+    // No transcript is known yet, as after an update.
+    assert_eq!(fixture.drain(), Vec::<String>::new());
+    // A `!` shell command started a turn, which no prompt hook sees.
+    let answer = ("assistant", "1970-01-01T00:00:02.900Z");
+    fixture.transcript(&[
+        answer,
+        ("system", "1970-01-01T00:00:03.100Z"),
+        ("user", "1970-01-01T00:00:03.500Z"),
+        ("system", "1970-01-01T00:00:03.600Z"),
+    ]);
+    assert_eq!(fixture.drain(), Vec::<String>::new());
+    // Mail that waits makes no attempt, so nothing piles up in its history.
+    assert_eq!(fixture.attempts(), 0);
+
+    fixture.transcript(&[answer, ("system", "1970-01-01T00:00:03.100Z")]);
+    let typed = fixture.drain();
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    assert!(typed[0].contains("Are the tests green?"), "{typed:?}");
+    assert_eq!(fixture.attempts(), 1);
+}
+
+/// Claude Code's transcript gets a `!` shell command only once it ends. While
+/// it runs, only the screen shows it.
+#[test]
+fn mail_in_rex_waits_while_the_screen_shows_a_running_shell_command() {
+    let fixture = Fixture::on(REX, AgentRuntime::ClaudeCode, "working");
+    fixture.edge(TurnEdge::Stop, 3_000);
+    fixture.transcript(&[("assistant", "1970-01-01T00:00:02.900Z")]);
+    let running = EMPTY_BOX.replace("auto mode on", "auto mode on · esc to interrupt");
+    assert_ne!(running, EMPTY_BOX);
+    fixture.screen(Some(&running));
+    assert_eq!(fixture.drain(), Vec::<String>::new());
+    assert_eq!(fixture.attempts(), 0);
+    fixture.screen(Some(EMPTY_BOX));
+    assert_eq!(fixture.drain().len(), 1);
+}
+
+/// Claude Code's prompt hook runs as soon as the prompt is in, before the
+/// delivery is confirmed: on Rex, the turn this hook records can be what
+/// confirms it. The agent must get the message's details all the same.
+#[test]
+fn the_prompt_hook_in_rex_waits_for_its_delivery_to_be_confirmed() {
+    let fixture = Fixture::on(REX, AgentRuntime::ClaudeCode, "working");
+    fixture.edge(TurnEdge::Stop, 3_000);
+    fixture.transcript(&[("assistant", "1970-01-01T00:00:02.900Z")]);
+    fixture.herdr.confirm_ms.store(300, Ordering::Relaxed);
+    let prompts = Arc::clone(&fixture.herdr.prompts);
+    let (state, home) = (fixture.root.clone(), fixture.home.clone());
+    let hook = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(10);
+        let prompt = loop {
+            if let Some(prompt) = prompts.lock().unwrap().first() {
+                break prompt.clone();
+            }
+            assert!(Instant::now() < until, "nothing was typed into the pane");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let pane = Recipient::new(REX, AgentRuntime::ClaudeCode, "working");
+        let input = json!({"hook_event_name": "UserPromptSubmit", "session_id": SESSION,
+            "prompt_id": "turn", "prompt": prompt});
+        namedrop::execute_user_prompt_submit_hook(
+            &input.to_string(),
+            &LifecycleRuntime {
+                state_directory: &state,
+                home_directory: Some(&home),
+                agent_config: namedrop::AgentConfigDirectories::default(),
+                cwd: Path::new("/repo"),
+                workspace_id: Some("workspace-1"),
+                current_pane_id: Some("pane-recipient"),
+                session_socket_id: REX,
+                mux: &*pane.space,
+                clock: &TestClock(AtomicU64::new(QUEUED_AT_MS)),
+                ids: &SequenceIds(AtomicU64::new(900)),
+            },
+        )
+    });
+    assert_eq!(fixture.drain().len(), 1);
+    let output = hook.join().unwrap().expect("the hook gave no context");
+    let context = output["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    assert!(
+        context.contains("this prompt matches an outstanding delivery"),
+        "{context}"
+    );
+}
+
+/// The Herdr app takes no prompt for a working agent, so its mail waits
+/// without an attempt that could only fail.
+#[test]
+fn mail_in_the_herdr_app_waits_for_a_working_agent_without_an_attempt() {
+    let fixture = Fixture::on(
+        "hc:/tmp/nd-test-hc.sock",
+        AgentRuntime::ClaudeCode,
+        "working",
+    );
+    fixture.edge(TurnEdge::Stop, 3_000);
+    fixture.transcript(&[("assistant", "1970-01-01T00:00:02.900Z")]);
+    assert_eq!(fixture.drain(), Vec::<String>::new());
+    assert_eq!(fixture.attempts(), 0);
+}
 
 /// On Rex, a screen fault is no proof that the box is empty: the read
 /// failed, or the screen held an escape sequence the box reader would

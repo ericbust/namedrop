@@ -830,6 +830,7 @@ where
     let request = crate::mux::PromptRequest {
         expect: &expect,
         text: &prompt,
+        between_turns: None,
     };
     match effects.prompt(
         runtime.mux,

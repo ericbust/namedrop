@@ -993,7 +993,8 @@ fn antigravity_uses_the_native_agent_prompt() {
             &PaneId::new("p1"),
             InputKind::Prompt(PromptRequest {
                 expect: &expect,
-                text: "Namedrop pointer"
+                text: "Namedrop pointer",
+                between_turns: None,
             })
         ),
         InputOutcome::Delivered
@@ -1009,6 +1010,7 @@ fn input_runs_today_s_command_for_each_kind() {
     let request = PromptRequest {
         expect: &expect,
         text: "hello there",
+        between_turns: None,
     };
     for kind in [
         InputKind::Prompt(request),

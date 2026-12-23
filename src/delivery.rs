@@ -910,12 +910,24 @@ where
                 .find(|p| p.pane_id == second.pane_id)
                 .expect("live candidate checked");
             let expect = pane.agent.as_ref().expect("live candidate checked");
+            let turn = EndedTurn::read(
+                runtime.state_directory,
+                runtime.session_socket_id,
+                second.agent_session_id.as_str(),
+            )
+            .filter(|_| {
+                crate::integration::pane_agent_runtime(pane)
+                    == Some(crate::AgentRuntime::ClaudeCode)
+            });
             effects.prompt(
                 runtime.mux,
                 &owner,
                 crate::mux::PromptRequest {
                     expect,
                     text: &prompt,
+                    between_turns: turn
+                        .as_ref()
+                        .map(|turn| turn as &dyn crate::mux::TurnRecord),
                 },
             )
         };
@@ -1325,6 +1337,54 @@ enum Opening {
     Closed,
 }
 
+/// A Claude Code session's last turn, as its hooks recorded its end.
+#[derive(Debug)]
+struct EndedTurn<'a> {
+    state: &'a std::path::Path,
+    socket: &'a str,
+    session: &'a str,
+    stopped_at_ms: u64,
+}
+
+impl<'a> EndedTurn<'a> {
+    /// `None` while a turn runs, or when no hook recorded one.
+    fn read(state: &'a std::path::Path, socket: &'a str, session: &'a str) -> Option<Self> {
+        match crate::turn_phase::read(state, socket, session)? {
+            crate::turn_phase::TurnPhase::Stopped { at_ms } => Some(Self {
+                state,
+                socket,
+                session,
+                stopped_at_ms: at_ms,
+            }),
+            crate::turn_phase::TurnPhase::Prompted { .. } => None,
+        }
+    }
+}
+
+impl crate::mux::TurnRecord for EndedTurn<'_> {
+    fn ended(&self) -> bool {
+        Self::read(self.state, self.socket, self.session)
+            .is_some_and(|turn| turn.stopped_at_ms == self.stopped_at_ms)
+            && crate::turn_phase::quiet_since(
+                self.state,
+                self.socket,
+                self.session,
+                self.stopped_at_ms,
+            )
+    }
+
+    /// A later Stop counts too: the turn the prompt started may already be over.
+    fn started(&self) -> bool {
+        match crate::turn_phase::read(self.state, self.socket, self.session) {
+            Some(
+                crate::turn_phase::TurnPhase::Prompted { at_ms }
+                | crate::turn_phase::TurnPhase::Stopped { at_ms },
+            ) => at_ms > self.stopped_at_ms,
+            None => false,
+        }
+    }
+}
+
 fn opening(
     pane: &DiscoveredPane,
     phase: impl FnOnce() -> Option<crate::turn_phase::TurnPhase>,
@@ -1387,8 +1447,25 @@ where
     }
     let agent = agent?;
     let session = pane.agent_session_id().map(|session| session.as_str());
+    if opening == Opening::BetweenTurns
+        && !match runtime.mux.endpoint().kind {
+            crate::mux::MuxKind::Herdr => true,
+            // The session's own records must show that nothing started a turn.
+            crate::mux::MuxKind::Rex => session
+                .and_then(|session| {
+                    EndedTurn::read(runtime.state_directory, runtime.session_socket_id, session)
+                })
+                .is_some_and(|turn| crate::mux::TurnRecord::ended(&turn)),
+            // The Herdr app takes no prompt for a working agent.
+            crate::mux::MuxKind::Hc => false,
+        }
+    {
+        return Some(AgentWait::Status(pane.agent_status.clone()));
+    }
     match read_prompt_box(runtime, &pane.pane_id, agent, session) {
         PromptBox::Empty => None,
+        PromptBox::Running if opening == Opening::Settled => None,
+        PromptBox::Running => Some(AgentWait::Status(pane.agent_status.clone())),
         PromptBox::Draft => Some(AgentWait::Draft(agent)),
         PromptBox::Busy(status) => Some(AgentWait::ScreenBusy(agent, status)),
         PromptBox::Restored => Some(AgentWait::SentPrompt),
@@ -1445,6 +1522,11 @@ where
 enum PromptBox {
     Empty,
     Busy(AgentState),
+    /// The box is empty, and a Claude Code session in Rex offers to interrupt
+    /// what runs above it. A prompt typed now would wait in Claude Code's own
+    /// queue. This is the only sign of a running `!` shell command: no hook
+    /// sees it, and the transcript gets it once it ends.
+    Running,
     /// Text the person typed and has not sent, or a box they switched to shell
     /// mode.
     Draft,
@@ -1504,7 +1586,12 @@ where
         // the sent prompt.
         PromptBox::Empty => {
             crate::turn_phase::box_seen_empty(state, socket, session, runtime.clock.now_unix_ms());
-            held
+            match runtime.mux.endpoint().kind {
+                crate::mux::MuxKind::Rex if offers_interrupt(&screen) => PromptBox::Running,
+                crate::mux::MuxKind::Rex | crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Hc => {
+                    held
+                }
+            }
         }
         PromptBox::Draft
             if whole_box(&screen).is_some_and(|(typed, _)| {
@@ -1516,6 +1603,24 @@ where
         }
         held => held,
     }
+}
+
+/// Whether the lines Claude Code draws under its box offer Escape to interrupt.
+/// They do while a turn or a `!` shell command runs, and not while only
+/// background work does.
+fn offers_interrupt(screen: &str) -> bool {
+    let lines = cells(screen);
+    let under = lines
+        .iter()
+        .rposition(|line| starts_with(line, '\u{2500}'))
+        .map_or(0, |rule| rule + 1);
+    lines[under..]
+        .iter()
+        .flatten()
+        .map(|cell| cell.character)
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>()
+        .contains("esctointerrupt")
 }
 
 /// The end of the pane's screen as the multiplexer renders it.
@@ -2048,6 +2153,24 @@ mod prompt_box_tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn only_the_lines_under_the_box_offer_an_interrupt() {
+        assert!(!offers_interrupt(WAITING_EMPTY));
+        // Claude Code 2.1.356 while a `!` shell command runs, whole and
+        // wrapped in a narrow pane.
+        for footer in [
+            "auto mode on \u{b7} 1 shell \u{b7} esc to interrupt \u{b7} \u{2193} to manage",
+            "auto mode on \u{b7} 1 shell \u{b7} esc to\r\n  interrupt",
+        ] {
+            let running = WAITING_EMPTY.replace("auto mode on", footer);
+            assert_ne!(running, WAITING_EMPTY);
+            assert!(offers_interrupt(&running), "{footer}");
+        }
+        assert!(!offers_interrupt(&format!(
+            "press esc to interrupt\r\n{WAITING_EMPTY}"
+        )));
     }
 
     #[test]

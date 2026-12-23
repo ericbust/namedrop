@@ -1258,6 +1258,13 @@ fn long_waits(words: &mut Words, root: &Path) {
                 2_000,
             );
             namedrop::turn_phase::record(&f.state, ENDPOINT, "session-1", edge, 3_000);
+            let transcript = f.state.join("session-1.jsonl");
+            fs::write(
+                &transcript,
+                "{\"type\":\"assistant\",\"timestamp\":\"1970-01-01T00:00:02Z\"}\n",
+            )
+            .unwrap();
+            namedrop::turn_phase::record_transcript(&f.state, ENDPOINT, "session-1", &transcript);
         }
         if deliver {
             // Delivered: the prompt the pane got, and its attestation.

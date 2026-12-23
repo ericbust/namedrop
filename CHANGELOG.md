@@ -10,6 +10,12 @@ Each release is a section here, newest first. The GitHub release for a version u
 - Doctor explains agy's first-prompt requirement. `ND-SESSION-005` blocks remote and server modes that run outside the pane. `ND-SESSION-006` reports `AGY_ENABLE_SHARED_SERVER=1` at severity `info` and permits binding. `agy --sandbox` is supported.
 - Namedrop commands in agy run without permission prompts while Auto mode stays on. The command hook runs one supported literal Namedrop command outside the sandbox once, then replays its output inside the sandbox. Other commands follow agy's own permission policy.
 
+## [1.14.3] - 2026-12-23
+
+### Fixed
+
+- In Rex, a message to a Claude Code agent now arrives soon after its turn ends, even while commands or agents it started still run in the background. Before, Namedrop tried again and again without typing anything, and the message arrived only once that work finished. In the Herdr app, which takes no message while an agent reports that it is working, such a message now waits without those failed attempts. After you update, each open Claude Code session gets this from the end of its next turn.
+
 ## [1.14.0] - 2026-12-09
 
 Namedrop now runs in the Herdr app on herdr-core. Herdr app support is beta and under active development. In Herdr, and in Rex (beta), Namedrop works as in 1.13.0, apart from the changes listed below.

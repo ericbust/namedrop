@@ -36,6 +36,7 @@ fn prompt(mux: &FakeMux, pane: &str, expect: &AgentIdentity) -> InputOutcome {
     let request = PromptRequest {
         expect,
         text: "hello",
+        between_turns: None,
     };
     mux.send(&PaneId::new(pane), InputKind::Prompt(request))
 }
@@ -1993,6 +1994,7 @@ fn a_decider_answers_an_input_by_its_content_before_scripts_answers_and_the_gate
     let nudge = PromptRequest {
         expect: &identity,
         text: "Coordination nudge",
+        between_turns: None,
     };
     assert_eq!(
         mux.send(&author, InputKind::Prompt(nudge)),

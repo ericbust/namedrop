@@ -221,6 +221,14 @@ pub fn run_worker(state: &Path, inherited: &dyn Inherited) {
     // or the turn's next Stop.
     let ended = captured.input.is_claude() && outcome == Some(StopOutcome::Ended);
     if ended {
+        if let Some(transcript) = &captured.input.transcript_path {
+            namedrop::turn_phase::record_transcript(
+                state,
+                &captured.socket,
+                &captured.input.session_id,
+                transcript,
+            );
+        }
         namedrop::turn_phase::record(
             state,
             &captured.socket,

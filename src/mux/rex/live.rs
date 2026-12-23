@@ -299,6 +299,7 @@ fn a_prompt_reaches_a_scratch_claude_code_through_the_gate() {
         InputKind::Prompt(PromptRequest {
             expect: &expect,
             text: "Reply with exactly the word pong.\nNothing else.",
+            between_turns: None,
         }),
     );
     assert_eq!(outcome, InputOutcome::Delivered);

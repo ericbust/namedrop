@@ -1,7 +1,19 @@
-use super::{AgentIdentity, AgentState, InputOutcome, PaneId, PromptRequest, Retry};
+use super::{AgentIdentity, AgentState, InputOutcome, PaneId, PromptRequest, Retry, TurnRecord};
 use std::time::{Duration, Instant};
 
-pub const CONFIRM_WINDOW: Duration = Duration::from_secs(5);
+const CONFIRM_WINDOW: Duration = Duration::from_secs(5);
+
+/// The agent's own prompt hook makes the record that confirms a prompt between
+/// turns, and Claude Code gives that hook ten seconds.
+const RECORD_WINDOW: Duration = Duration::from_secs(10);
+
+/// The longest a prompt may take to be confirmed.
+pub fn confirm_window(request: &PromptRequest<'_>) -> Duration {
+    match request.between_turns {
+        Some(_) => RECORD_WINDOW,
+        None => CONFIRM_WINDOW,
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChannelError(pub String);
@@ -39,17 +51,24 @@ pub trait StatusTap {
 }
 
 /// Admits only the agent the caller verified, in a status that accepts a
-/// prompt. An agent that reports `working` is declined even between turns,
-/// because a change to `Working` after the paste could not confirm a prompt
-/// typed while the agent already reported `working`.
+/// prompt, or one that reports `working` while its own record says its turn
+/// ended.
 fn admits(
     agent: Option<&AgentIdentity>,
     state: Option<&AgentState>,
-    expect: &AgentIdentity,
+    request: &PromptRequest<'_>,
 ) -> bool {
+    let expect = request.expect;
     agent.is_some_and(|agent| agent.kind == expect.kind && agent.session == expect.session)
-        && state.is_some_and(AgentState::accepts_prompt)
+        && state.is_some_and(|state| {
+            state.accepts_prompt()
+                || (*state == AgentState::Working && request.between_turns.is_some())
+        })
 }
+
+/// How long one wait for a change lasts while the agent's record is what
+/// confirms the prompt.
+const RECORD_POLL: Duration = Duration::from_millis(100);
 
 pub fn emulate_prompt(
     channel: &impl RawChannel,
@@ -75,13 +94,24 @@ pub fn emulate_prompt(
             );
         }
     };
-    if !admits(agent.as_ref(), state.as_ref(), request.expect) {
+    if !admits(agent.as_ref(), state.as_ref(), request) {
         return InputOutcome::Declined(
             Retry::OnEvent,
             format!("pane {pane_name} cannot take a prompt now"),
         );
     }
-    match tap.next_change(Duration::ZERO) {
+    // An agent that already reports `working` says nothing by reporting it
+    // again, so its record admits the prompt and confirms it.
+    let record = request
+        .between_turns
+        .filter(|_| state == Some(AgentState::Working));
+    let change = loop {
+        match tap.next_change(Duration::ZERO) {
+            Ok(Some(TapChange::Status(AgentState::Working))) if record.is_some() => {}
+            change => break change,
+        }
+    };
+    match change {
         Err(ChannelError(error)) => {
             return InputOutcome::Declined(
                 Retry::AfterDelay,
@@ -102,22 +132,39 @@ pub fn emulate_prompt(
         }
         Ok(None) => {}
     }
+    if record.is_some_and(|record| !record.ended()) {
+        return InputOutcome::Declined(
+            Retry::OnEvent,
+            format!("the agent in pane {pane_name} started a turn before the prompt"),
+        );
+    }
     if let Err(ChannelError(error)) = channel.paste_submit(pane, request.text) {
         return InputOutcome::Ambiguous(format!(
             "the prompt may have reached pane {}: {error}",
             pane.as_str()
         ));
     }
-    let deadline = Instant::now() + CONFIRM_WINDOW;
+    let window = match record {
+        Some(_) => RECORD_WINDOW,
+        None => CONFIRM_WINDOW,
+    };
+    let deadline = Instant::now() + window;
     while let Some(within) = deadline.checked_duration_since(Instant::now()) {
+        if record.is_some_and(TurnRecord::started) {
+            return InputOutcome::Delivered;
+        }
+        let within = record.map_or(within, |_| within.min(RECORD_POLL));
         match tap.next_change(within) {
-            Ok(Some(TapChange::Status(AgentState::Working))) => return InputOutcome::Delivered,
+            Ok(Some(TapChange::Status(AgentState::Working))) if record.is_none() => {
+                return InputOutcome::Delivered;
+            }
             Ok(Some(TapChange::Program)) => {
                 return InputOutcome::Ambiguous(format!(
                     "the program in pane {pane_name} changed after the prompt"
                 ));
             }
             Ok(Some(TapChange::Status(_))) => {}
+            Ok(None) if record.is_some() => {}
             Ok(None) => break,
             Err(ChannelError(error)) => {
                 return InputOutcome::Ambiguous(format!(
@@ -126,10 +173,17 @@ pub fn emulate_prompt(
             }
         }
     }
+    if record.is_some_and(TurnRecord::started) {
+        return InputOutcome::Delivered;
+    }
     InputOutcome::Ambiguous(format!(
-        "pane {} did not report working within {}s of the prompt",
-        pane.as_str(),
-        CONFIRM_WINDOW.as_secs()
+        "pane {pane_name} did not {} within {}s of the prompt",
+        if record.is_some() {
+            "record a new turn"
+        } else {
+            "report working"
+        },
+        window.as_secs()
     ))
 }
 
@@ -152,6 +206,7 @@ mod tests {
         WatchLost,
     }
 
+    #[derive(Debug)]
     struct Pane {
         agent: Option<AgentIdentity>,
         state: Option<AgentState>,
@@ -276,8 +331,151 @@ mod tests {
         let request = PromptRequest {
             expect,
             text: "hello",
+            between_turns: None,
         };
         emulate_prompt(channel, &PaneId::new("pane-1"), &request)
+    }
+
+    /// A record whose turn is over until `runs`, and whose next turn starts
+    /// `records_after` the paste.
+    #[derive(Debug)]
+    struct Record {
+        pane: Rc<RefCell<Pane>>,
+        runs: bool,
+        /// How long after the paste its hook records the turn, if ever.
+        records_after: Option<Duration>,
+        pasted_at: std::cell::Cell<Option<Instant>>,
+    }
+
+    impl TurnRecord for Record {
+        fn ended(&self) -> bool {
+            !self.runs
+        }
+
+        fn started(&self) -> bool {
+            if self.pane.borrow().pasted.is_empty() {
+                return false;
+            }
+            let pasted_at = self.pasted_at.get().unwrap_or_else(Instant::now);
+            self.pasted_at.set(Some(pasted_at));
+            if self
+                .records_after
+                .is_some_and(|after| pasted_at.elapsed() >= after)
+            {
+                return true;
+            }
+            // The scripted tap answers at once, so the wait is here.
+            std::thread::sleep(Duration::from_millis(50));
+            false
+        }
+    }
+
+    fn prompt_between_turns(
+        channel: &Scripted,
+        expect: &AgentIdentity,
+        runs: bool,
+        records_after: Option<Duration>,
+    ) -> InputOutcome {
+        let record = Record {
+            pane: Rc::clone(&channel.pane),
+            runs,
+            records_after,
+            pasted_at: std::cell::Cell::default(),
+        };
+        let request = PromptRequest {
+            expect,
+            text: "hello",
+            between_turns: Some(&record),
+        };
+        emulate_prompt(channel, &PaneId::new("pane-1"), &request)
+    }
+
+    #[test]
+    fn an_agent_working_between_turns_takes_a_prompt_its_own_record_confirms() {
+        let agent = claude(reported("session-1"));
+        let mut busy = channel(
+            Some(agent.clone()),
+            Some("working"),
+            AfterPaste::StaysStaleWorking,
+        );
+        // Its background work reports `working` again before the paste.
+        busy.changes_after_facts = vec![TapChange::Status(AgentState::Working)];
+        assert_eq!(
+            prompt_between_turns(&busy, &agent, false, Some(Duration::ZERO)),
+            InputOutcome::Delivered
+        );
+        assert_eq!(pasted(&busy), ["hello"]);
+    }
+
+    #[test]
+    fn a_turn_that_started_before_the_paste_declines_the_prompt() {
+        let agent = claude(reported("session-1"));
+        let busy = channel(
+            Some(agent.clone()),
+            Some("working"),
+            AfterPaste::StartsWorking,
+        );
+        assert!(matches!(
+            prompt_between_turns(&busy, &agent, true, Some(Duration::ZERO)),
+            InputOutcome::Declined(Retry::OnEvent, _)
+        ));
+        assert!(pasted(&busy).is_empty());
+    }
+
+    #[test]
+    fn a_record_admits_only_the_expected_agent_and_only_while_it_works() {
+        let agent = claude(reported("session-1"));
+        for status in ["blocked", "unknown"] {
+            let asks = channel(Some(agent.clone()), Some(status), AfterPaste::StartsWorking);
+            assert!(matches!(
+                prompt_between_turns(&asks, &agent, false, Some(Duration::ZERO)),
+                InputOutcome::Declined(Retry::OnEvent, _)
+            ));
+            assert!(pasted(&asks).is_empty(), "{status}");
+        }
+        let other = channel(
+            Some(claude(reported("session-2"))),
+            Some("working"),
+            AfterPaste::StartsWorking,
+        );
+        assert!(matches!(
+            prompt_between_turns(&other, &agent, false, Some(Duration::ZERO)),
+            InputOutcome::Declined(Retry::OnEvent, _)
+        ));
+        assert!(pasted(&other).is_empty());
+    }
+
+    /// On a busy computer, Claude Code's prompt hook can take seconds to start.
+    #[test]
+    fn a_prompt_hook_that_runs_late_still_confirms_its_prompt() {
+        let agent = claude(reported("session-1"));
+        let busy = channel(
+            Some(agent.clone()),
+            Some("working"),
+            AfterPaste::StaysStaleWorking,
+        );
+        let late = CONFIRM_WINDOW + Duration::from_secs(1);
+        assert_eq!(
+            prompt_between_turns(&busy, &agent, false, Some(late)),
+            InputOutcome::Delivered
+        );
+    }
+
+    /// The agent reported `working` before the paste, so the same status after
+    /// it is no proof that the prompt started a turn.
+    #[test]
+    fn a_working_status_alone_cannot_confirm_a_prompt_between_turns() {
+        let agent = claude(reported("session-1"));
+        let busy = channel(
+            Some(agent.clone()),
+            Some("working"),
+            AfterPaste::StartsWorking,
+        );
+        assert!(matches!(
+            prompt_between_turns(&busy, &agent, false, None),
+            InputOutcome::Ambiguous(_)
+        ));
+        assert_eq!(pasted(&busy), ["hello"]);
     }
 
     fn pasted(channel: &Scripted) -> Vec<String> {

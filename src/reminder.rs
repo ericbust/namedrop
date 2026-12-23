@@ -176,7 +176,7 @@ fn duration_ms(value: &str) -> Result<u64, String> {
     Ok(ms)
 }
 
-fn timestamp_ms(value: &str) -> Result<u64, String> {
+pub(crate) fn timestamp_ms(value: &str) -> Result<u64, String> {
     let invalid = || "at and until must be RFC 3339 timestamps".to_owned();
     let bytes = value.as_bytes();
     if bytes.len() < 20

@@ -708,7 +708,7 @@ impl<W: Wire> RexMux<W> {
     }
 
     fn prompt(&self, pane: &PaneId, request: &PromptRequest<'_>) -> InputOutcome {
-        let needed = gate::CONFIRM_WINDOW + Duration::from_secs(1);
+        let needed = gate::confirm_window(request) + Duration::from_secs(1);
         match self.wire.timeout() {
             Err(error) => return InputOutcome::Declined(Retry::AfterDelay, error),
             Ok(timeout) if timeout < needed => {
