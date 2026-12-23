@@ -35,6 +35,9 @@ struct Seen {
     /// The process whose life the facts admitted: the bound agent, or the
     /// foreground when no binding names it.
     watched: Option<Watched>,
+    /// The facts said `working`, so the gate admits the prompt from the
+    /// agent's own turn record, and another `working` changes nothing.
+    working: bool,
     /// Events the channel read after the paste, which the tap reads next.
     pending: VecDeque<Event>,
 }
@@ -156,6 +159,7 @@ impl<'a, 'w> RawChannel for RexChannel<'a, 'w> {
         seen.boundary = boundary;
         seen.foreground = process.foreground.map(|foreground| foreground.pid);
         seen.watched = watched;
+        seen.working = agent.state == Some(AgentState::Working);
         Ok((identity, agent.state))
     }
 
@@ -204,7 +208,7 @@ impl<'a, 'w> RawChannel for RexChannel<'a, 'w> {
             let changed = seen.pending.iter().any(|event| {
                 event.seq > seen.boundary
                     && change(&event.payload, &block, seen.foreground)
-                        .is_some_and(|change| !still_settled(&change))
+                        .is_some_and(|change| !seen.unchanged(&change))
             });
             if changed {
                 return Err(ChannelError(format!(
@@ -238,12 +242,17 @@ fn watched(locality: &Locality, binding: Option<&Binding>) -> Option<Watched> {
     })
 }
 
-/// Codex 0.169.0 turns `done` into `idle` when it takes input, its own
-/// paste included (`app.rs` calls `acknowledge_program_status` on every key
-/// and non-empty paste), so a status that still takes a prompt says nothing
-/// about the paste or the Enter.
-fn still_settled(change: &TapChange) -> bool {
-    matches!(change, TapChange::Status(state) if state.accepts_prompt())
+impl Seen {
+    /// Whether `change` leaves the agent as the facts admitted it.
+    ///
+    /// Codex 0.169.0 turns `done` into `idle` when it takes input, its own
+    /// paste included (`app.rs` calls `acknowledge_program_status` on every key
+    /// and non-empty paste), so a status that still takes a prompt says nothing
+    /// about the paste or the Enter.
+    fn unchanged(&self, change: &TapChange) -> bool {
+        matches!(change, TapChange::Status(state) if state.accepts_prompt()
+            || (self.working && *state == AgentState::Working))
+    }
 }
 
 /// A change of the block's program or status in an event, as the tap reports
@@ -314,7 +323,7 @@ impl StatusTap for RexTap<'_> {
             match change(&event.payload, &self.block, seen.foreground) {
                 Some(change @ TapChange::Status(_))
                     if seen.entered.is_some_and(|entered| event.seq <= entered)
-                        && !still_settled(&change) =>
+                        && !seen.unchanged(&change) =>
                 {
                     return Ok(Some(TapChange::Program));
                 }

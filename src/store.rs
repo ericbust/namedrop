@@ -5080,6 +5080,28 @@ impl StateTransaction<'_> {
             .collect())
     }
 
+    /// Whether an attempt typed for this session is still to be confirmed.
+    pub(crate) fn dispatching_to_session(
+        &self,
+        session_socket_id: &str,
+        agent_session_id: &str,
+    ) -> Result<bool, StoreError> {
+        self.transaction
+            .query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM delivery_attempts a
+                     JOIN delivery_attempt_state s USING (
+                         session_socket_id, worktree_id, attempt_id, address_id
+                     )
+                     WHERE a.session_socket_id = ?1 AND a.agent_session_id = ?2
+                       AND s.state = 'dispatching'
+                 )",
+                params![session_socket_id, agent_session_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)
+    }
+
     pub(crate) fn inflight_delivery_attempts(
         &self,
         namespace: &StateNamespace,
