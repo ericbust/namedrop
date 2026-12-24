@@ -5,6 +5,20 @@ pub struct PromptRequest<'a> {
     /// The agent the caller verified under the pane lock.
     pub expect: &'a AgentIdentity,
     pub text: &'a str,
+    /// The agent's own record of its turns, when it reports `working` only
+    /// because work it left in the background runs on. `None` for an agent
+    /// that must report a status that takes a prompt.
+    pub between_turns: Option<&'a dyn TurnRecord>,
+}
+
+/// What an agent's hooks recorded about its turns. Its status stays `working`
+/// from one turn to the next while its background work runs, so the status can
+/// neither admit a prompt nor confirm one.
+pub trait TurnRecord: std::fmt::Debug {
+    /// The turn the caller saw end is still the last one.
+    fn ended(&self) -> bool;
+    /// A prompt has started a turn since.
+    fn started(&self) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

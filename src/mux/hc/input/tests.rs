@@ -157,6 +157,7 @@ impl TestMux {
             PromptRequest {
                 expect,
                 text: "hello",
+                between_turns: None,
             },
         )
     }
@@ -168,6 +169,7 @@ impl TestMux {
             PromptRequest {
                 expect,
                 text: "hello",
+                between_turns: None,
             },
         )
     }
@@ -522,6 +524,7 @@ fn doctor_done_declines_oversized_guidance_before_saving_or_sending() {
         PromptRequest {
             expect: &expect,
             text: &"x".repeat(10000),
+            between_turns: None,
         },
     );
     assert!(matches!(outcome, InputOutcome::Declined(_, why) if why.contains("too large")));
@@ -564,7 +567,8 @@ fn doctor_idle_accepts_a_non_utf8_destination_and_records_only_the_owner_tag() {
             &destination,
             PromptRequest {
                 expect: &expect,
-                text: "hello"
+                text: "hello",
+                between_turns: None,
             }
         ),
         InputOutcome::Delivered
@@ -1041,6 +1045,7 @@ fn live_input() {
         PromptRequest {
             expect: &expect,
             text: &text,
+            between_turns: None,
         },
     );
     let wanted = std::env::var("ND_HC_TEST_OUTCOME").unwrap();

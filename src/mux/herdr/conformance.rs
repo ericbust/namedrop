@@ -336,6 +336,7 @@ fn prompt(mux: &dyn Subject, pane: &str) -> InputOutcome {
     let request = PromptRequest {
         expect: &expect,
         text: "hello",
+        between_turns: None,
     };
     mux.send(&PaneId::new(pane), InputKind::Prompt(request))
 }
@@ -374,6 +375,7 @@ fn a_working_agent_takes_a_prompt() {
         let request = PromptRequest {
             expect: &expect,
             text: "hello",
+            between_turns: None,
         };
         let outcome = mux.send(&PaneId::new("pane-reviewer"), InputKind::Prompt(request));
         let state = mux

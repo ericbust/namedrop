@@ -989,6 +989,7 @@ fn input_runs_today_s_command_for_each_kind() {
     let request = PromptRequest {
         expect: &expect,
         text: "hello there",
+        between_turns: None,
     };
     for kind in [
         InputKind::Prompt(request),

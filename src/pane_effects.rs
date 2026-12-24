@@ -1397,6 +1397,7 @@ mod tests {
         let request = PromptRequest {
             expect: &expect,
             text: "hello",
+            between_turns: None,
         };
         assert_eq!(
             gate.prompt(&mux, &delivery(), request),
