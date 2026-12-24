@@ -1122,6 +1122,7 @@ where
     let request = crate::mux::PromptRequest {
         expect: &expect,
         text: &prompt,
+        between_turns: None,
     };
     let outcome = match runtime.mux.endpoint().kind {
         crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Rex => effects.prompt(

@@ -2,13 +2,19 @@
 
 Each release is a section here, newest first. The GitHub release for a version uses its section as the release notes. See [releasing](docs/releasing.md) for how versions are chosen.
 
-## [1.15.0] - 2026-12-22
+## [1.15.0] - 2026-12-23
 
 ### Added
 
 - **Windows support (beta).** Namedrop runs on x86_64 Windows in Rex, Herdr, and the Herdr app, with Claude Code and Codex. Download `Namedrop-Setup.exe` from the release and run it. It installs for your user, needs no administrator rights, and connects the apps you select. The release also has a ZIP with an offline installer and a guided updater. The setup program isn't code-signed yet, so Windows may warn you about it. [Namedrop on Windows](docs/windows.md) covers installation and the known differences from macOS and Linux.
 
 Nothing changes in how you install or update on macOS and Linux.
+
+## [1.14.3] - 2026-12-23
+
+### Fixed
+
+- In Rex, a message to a Claude Code agent now arrives soon after its turn ends, even while commands or agents it started still run in the background. Before, Namedrop tried again and again without typing anything, and the message arrived only once that work finished. In the Herdr app, which takes no message while an agent reports that it is working, such a message now waits without those failed attempts. After you update, each open Claude Code session gets this from the end of its next turn.
 
 ## [1.14.2] - 2026-12-16
 

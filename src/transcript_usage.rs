@@ -164,6 +164,40 @@ fn latest_from_end(host: AgentRuntime, file: &File) -> Option<u64> {
     }
 }
 
+/// When Claude Code wrote the main thread's last prompt, tool result, or model
+/// message to the transcript at `path`. After a turn ends it writes only
+/// records of other kinds until something starts the next one.
+pub(crate) fn claude_last_entry_ms(path: &Path) -> Option<u64> {
+    let file = open_transcript(path)?;
+    let length = file.metadata().ok()?.len();
+    let read_at = |bytes: &mut [u8], at| file.read_exact_at(bytes, at).ok();
+    latest_line(length, FIRST_WINDOW, LAST_WINDOW, read_at, claude_entry_ms)?
+}
+
+#[derive(Deserialize)]
+struct TimedEntry {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(rename = "isSidechain")]
+    sidechain: Option<bool>,
+    timestamp: Option<String>,
+}
+
+/// `Some(None)` for an entry of the thread whose time cannot be read, so an
+/// older entry never stands in for it.
+fn claude_entry_ms(line: &[u8]) -> Option<Option<u64>> {
+    let entry: TimedEntry = serde_json::from_slice(line).ok()?;
+    if entry.sidechain == Some(true) || !matches!(entry.kind.as_deref(), Some("user" | "assistant"))
+    {
+        return None;
+    }
+    Some(
+        entry
+            .timestamp
+            .and_then(|time| crate::reminder::timestamp_ms(&time).ok()),
+    )
+}
+
 /// What a transcript line says about the context's size.
 #[derive(Debug, PartialEq)]
 enum Reading {
@@ -174,12 +208,6 @@ enum Reading {
     Compacted,
 }
 
-/// The latest reading in the last `cap` bytes of a transcript `length` bytes
-/// long. Chunks are read from the end, the first `first` bytes long and each
-/// later one as long as all before it. The line a chunk cuts at its start is
-/// carried into the next chunk, so each byte is read and parsed once. A line
-/// the cap cuts is never parsed, and one still being written at the end is
-/// not a whole JSON object, so it does not parse and is passed over.
 fn latest_reading(
     host: AgentRuntime,
     length: u64,
@@ -191,6 +219,23 @@ fn latest_reading(
         AgentRuntime::ClaudeCode => claude_reading,
         AgentRuntime::Codex => codex_reading,
     };
+    latest_line(length, first, cap, read_at, reading)
+}
+
+/// What `reading` makes of the latest line it knows in the last `cap` bytes of
+/// a transcript `length` bytes long. Chunks are read from the end, the first
+/// `first` bytes long and each later one as long as all before it. The line a
+/// chunk cuts at its start is carried into the next chunk, so each byte is
+/// read and parsed once. A line the cap cuts is never parsed, and one still
+/// being written at the end is not a whole JSON object, so it does not parse
+/// and is passed over.
+fn latest_line<T>(
+    length: u64,
+    first: u64,
+    cap: u64,
+    read_at: impl Fn(&mut [u8], u64) -> Option<()>,
+    reading: impl Fn(&[u8]) -> Option<T>,
+) -> Option<T> {
     let mut end = length;
     let mut cut = Vec::new();
     while end > 0 && length - end < cap {
@@ -208,7 +253,7 @@ fn latest_reading(
         };
         if let Some(found) = bytes[whole..]
             .rsplit(|byte| *byte == b'\n')
-            .find_map(reading)
+            .find_map(&reading)
         {
             return Some(found);
         }
@@ -351,6 +396,37 @@ mod tests {
             Reading::Tokens(tokens) => Some(tokens),
             Reading::Compacted => None,
         }
+    }
+
+    #[test]
+    fn the_last_main_thread_entry_dates_claudes_last_turn() {
+        let at = |entries: &[serde_json::Value]| {
+            let transcript = lines(entries);
+            latest_line(
+                transcript.len() as u64,
+                64,
+                LAST_WINDOW,
+                from_slice(&transcript),
+                claude_entry_ms,
+            )
+        };
+        let entry = |kind: &str, sidechain: bool, time: &str| json!({"type":kind,"isSidechain":sidechain,"timestamp":time});
+        let answer = entry("assistant", false, "1970-01-01T00:00:02.250Z");
+        assert_eq!(
+            at(&[
+                answer.clone(),
+                entry("assistant", true, "1970-01-01T00:00:09Z"),
+                entry("system", false, "1970-01-01T00:00:03Z"),
+                json!({"type":"queue-operation","timestamp":"1970-01-01T00:00:04Z"}),
+            ]),
+            Some(Some(2_250))
+        );
+        // An entry whose time cannot be read never lets an older one answer.
+        assert_eq!(
+            at(&[answer, json!({"type":"user","isSidechain":false})]),
+            Some(None)
+        );
+        assert_eq!(at(&[entry("system", false, "1970-01-01T00:00:03Z")]), None);
     }
 
     fn claude_turn(input: u64, created: u64, read: u64) -> serde_json::Value {

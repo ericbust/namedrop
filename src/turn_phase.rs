@@ -150,6 +150,35 @@ pub fn record(state: &Path, socket: &str, session: &str, edge: TurnEdge, at_ms: 
     write(&path, &text);
 }
 
+const TRANSCRIPT: &str = "transcript";
+
+/// Records where Claude Code keeps the session's transcript, as its Stop hook
+/// named it. Written before the Stop's edge, so whoever reads the edge finds it.
+pub fn record_transcript(state: &Path, socket: &str, session: &str, transcript: &Path) {
+    let path = record_path(state, socket, session, TRANSCRIPT);
+    let (Some(transcript), Some(directory)) = (transcript.to_str(), path.parent()) else {
+        return;
+    };
+    if fs::create_dir_all(directory).is_ok() {
+        write(&path, transcript);
+    }
+}
+
+/// Whether the session's transcript shows that nothing started a turn after
+/// the Stop at `stopped_at_ms`. A `!` shell command starts one that no prompt
+/// hook sees. `false` also when the transcript is unknown or unreadable.
+pub fn quiet_since(state: &Path, socket: &str, session: &str, stopped_at_ms: u64) -> bool {
+    let mut path = String::new();
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
+        .open(record_path(state, socket, session, TRANSCRIPT))
+        .ok()
+        .and_then(|file| file.take(32 * 1024).read_to_string(&mut path).ok())
+        .and_then(|_| crate::transcript_usage::claude_last_entry_ms(Path::new(&path)))
+        .is_some_and(|entry_at_ms| entry_at_ms <= stopped_at_ms)
+}
+
 const RESTORED: &str = "restored";
 
 /// A longer prompt is not kept, so the box that holds it reads as a draft.

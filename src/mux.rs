@@ -193,6 +193,7 @@ mod tests {
                     PromptRequest {
                         expect: &expected,
                         text,
+                        between_turns: None,
                     },
                 )
             };

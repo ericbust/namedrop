@@ -50,6 +50,7 @@ fn prompt(space: &FakeMux, pane: &str) -> InputOutcome {
         InputKind::Prompt(PromptRequest {
             expect: &expect,
             text: "hello",
+            between_turns: None,
         }),
     )
 }

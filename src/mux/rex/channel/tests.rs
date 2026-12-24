@@ -155,6 +155,7 @@ fn windows_live_prompt() {
             InputKind::Prompt(PromptRequest {
                 expect: &expect,
                 text,
+                between_turns: None,
             }),
         )
     };
@@ -170,6 +171,7 @@ fn prompt(rex: &RexMux<Script>, text: &str) -> InputOutcome {
         InputKind::Prompt(PromptRequest {
             expect: &expect,
             text,
+            between_turns: None,
         }),
     )
 }
@@ -340,6 +342,79 @@ fn a_status_change_queued_before_the_paste_holds_without_an_enter() {
             "{state}"
         );
         assert_eq!(typed(&gate.rex), ["block.event paste hello"], "{state}");
+    }
+}
+
+/// A turn record that says the turn is over, and that a new one starts once
+/// Rex has the Enter.
+#[derive(Debug)]
+struct Entered(Arc<std::sync::atomic::AtomicBool>);
+
+impl crate::mux::TurnRecord for Entered {
+    fn ended(&self) -> bool {
+        !self.0.load(Ordering::SeqCst)
+    }
+
+    fn started(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Claude Code reports `working` from one turn to the next while its background
+/// work runs, and reports it again whenever that work moves on.
+#[test]
+fn an_agent_working_between_turns_takes_a_prompt_unless_it_asks_something() {
+    for (after_paste, delivered) in [("working", true), ("blocked", false)] {
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pressed = Arc::clone(&entered);
+        let gate = bound(|mut fixture, _| {
+            fixture["program_status"]["records"][0]["state"] = json!("working");
+            gate(fixture, move |step, _, events| match step {
+                Step::Paste => {
+                    events.later(status(after_paste));
+                    None
+                }
+                Step::Enter => {
+                    pressed.store(true, Ordering::SeqCst);
+                    None
+                }
+                _ => None,
+            })
+        });
+        let expect = claude();
+        let send = |between_turns| {
+            gate.rex.send(
+                &PaneId::new("block:b"),
+                InputKind::Prompt(PromptRequest {
+                    expect: &expect,
+                    text: "hello",
+                    between_turns,
+                }),
+            )
+        };
+        let record = Entered(Arc::clone(&entered));
+        let outcome = send(Some(&record));
+        if delivered {
+            assert_eq!(outcome, InputOutcome::Delivered);
+            assert_eq!(
+                typed(&gate.rex),
+                ["block.event paste hello", "block.event key enter"]
+            );
+        } else {
+            assert!(
+                matches!(&outcome, InputOutcome::Ambiguous(why)
+                    if why.contains("changed before the Enter")),
+                "{outcome:?}"
+            );
+            assert_eq!(typed(&gate.rex), ["block.event paste hello"]);
+        }
+        // Without the record, a working agent takes nothing.
+        let before = typed(&gate.rex).len();
+        assert!(matches!(
+            send(None),
+            InputOutcome::Declined(Retry::OnEvent, _)
+        ));
+        assert_eq!(typed(&gate.rex).len(), before);
     }
 }
 
@@ -524,6 +599,7 @@ fn only_a_set_rex_timeout_counts_in_the_confirm_check() {
             InputKind::Prompt(PromptRequest {
                 expect: &expect,
                 text: "hello",
+                between_turns: None,
             }),
         )
     };
@@ -592,6 +668,7 @@ fn an_agent_with_no_live_local_process_takes_no_prompt() {
         InputKind::Prompt(PromptRequest {
             expect: &expect,
             text: "hello",
+            between_turns: None,
         }),
     );
     assert!(

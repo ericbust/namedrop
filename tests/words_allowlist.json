@@ -1095,8 +1095,8 @@
       "file": "src/health.rs",
       "reason": "The stale-build notice of a Herdr plugin root, which only Herdr's reinstall leaves.",
       "literals": [
-        [1749, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
-        [1751, "Switch to the new build? Run the command in this Herdr workspace."]
+        [1750, "A reinstall rebuilt Namedrop but did not switch to the new build, so every command still runs the earlier release. Update Namedrop switches builds for you on GitHub installs; a bare `herdr plugin install` does not."],
+        [1752, "Switch to the new build? Run the command in this Herdr workspace."]
       ]
     },
     {
@@ -1104,7 +1104,7 @@
       "file": "src/health.rs",
       "reason": "A key of the JSON interface, which stays one for both hosts.",
       "literals": [
-        [1755, "plugin_root"]
+        [1756, "plugin_root"]
       ]
     },
     {
@@ -1211,7 +1211,7 @@
       "file": "src/integration.rs",
       "reason": "Codex's or Claude Code's own plugin, or Namedrop's --plugin-state flag, which a Rex home uses as a Herdr home does.",
       "literals": [
-        [1297, "{} --plugin-state {} register {} {} {} {} {} {} --input-json {}"]
+        [1298, "{} --plugin-state {} register {} {} {} {} {} {} --input-json {}"]
       ]
     },
     {
@@ -1430,7 +1430,7 @@
       "file": "src/store.rs",
       "reason": "The plugin actor kind, a stored value of the attribution.",
       "literals": [
-        [8107, "plugin"]
+        [8129, "plugin"]
       ]
     },
     {
@@ -1673,9 +1673,9 @@
         [870, "Start Codex or Claude Code in a Herdr app pane, then check again."],
         [876, "Start an agent in this Herdr app space?"],
         [1082, "Submit the first prompt in this Herdr app pane, then open Doctor again. If its session identity is still missing after a turn, run Activate Namedrop again and restart the agent."],
-        [1154, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
-        [1220, "No Namedrop session identity for this Herdr app pane now."],
-        [1471, "Namedrop could not inspect this Herdr app space safely."]
+        [1155, "Herdr app accepted the prompt. That is not the agent acting,\nand no issue is fixed yet.\n\nGo back to the pane you opened Doctor from for the agent's\nreport and any steps it needs from you.\n"],
+        [1221, "No Namedrop session identity for this Herdr app pane now."],
+        [1472, "Namedrop could not inspect this Herdr app space safely."]
       ]
     },
     {
@@ -1721,8 +1721,8 @@
         [348, "Herdr app space"],
         [349, "Herdr app"],
         [350, "Herdr app"],
-        [1422, "the current Herdr app pane is required for registration"],
-        [1848, "the current Herdr app pane is required for delivery.inbox"]
+        [1423, "the current Herdr app pane is required for registration"],
+        [1884, "the current Herdr app pane is required for delivery.inbox"]
       ]
     },
     {
@@ -2647,7 +2647,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1470,
+      "line": 1471,
       "text": "Namedrop could not inspect this Rex session safely.",
       "reason": "Requires a failed host discovery; not staged by the Words homes."
     },
@@ -2659,7 +2659,7 @@
     },
     {
       "file": "src/health.rs",
-      "line": 1948,
+      "line": 1949,
       "text": "Run `namedrop channels --no-open` to start the server again on the same port. Devices that are signed in stay signed in.",
       "reason": "ND-TAILSCALE-001's repair once a tailnet handler's Channels server has stopped, which needs a Tailscale the sweep's homes do not have."
     },

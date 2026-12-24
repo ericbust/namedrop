@@ -815,6 +815,7 @@ where
     let request = crate::mux::PromptRequest {
         expect: &expect,
         text: &prompt,
+        between_turns: None,
     };
     match effects.prompt(
         runtime.mux,
@@ -1739,6 +1740,38 @@ pub(crate) struct AuthenticatedDelivery {
     pub namespace: StateNamespace,
 }
 
+/// How long a prompt hook waits for the delivery whose prompt it runs for. The
+/// hook has ten seconds, and a confirmation takes a fraction of one.
+const CONFIRMATION_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Waits while a delivery to this session is typed but not yet confirmed. On
+/// Rex, the turn that this hook just recorded can be what confirms it, so the
+/// hook would otherwise look for the delivery too early and find none.
+fn await_confirmation<M, C, I>(submitted_session: &str, runtime: &LifecycleRuntime<'_, M, C, I>)
+where
+    M: crate::mux::Mux,
+    C: crate::Clock,
+    I: crate::IdGenerator,
+{
+    match runtime.mux.endpoint().kind {
+        crate::mux::MuxKind::Rex => {}
+        crate::mux::MuxKind::Herdr | crate::mux::MuxKind::Hc => return,
+    }
+    let Ok(Some(mut store)) = StateStore::open_read_only(runtime.state_directory) else {
+        return;
+    };
+    let until = std::time::Instant::now() + CONFIRMATION_WAIT;
+    while std::time::Instant::now() < until
+        && store
+            .transaction(|transaction| {
+                transaction.dispatching_to_session(runtime.session_socket_id, submitted_session)
+            })
+            .unwrap_or(false)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 /// The reconstruction a submitted prompt matches, or `None`. Only durable
 /// exact-session state may add trusted host context, so everything derived for
 /// the host comes from the reconstruction, never the prompt. A pointer attests
@@ -1755,6 +1788,9 @@ where
     C: crate::Clock,
     I: crate::IdGenerator,
 {
+    if let Some(session) = submitted_session {
+        await_confirmation(session, runtime);
+    }
     with_outstanding_envelopes(runtime, |transaction, namespace, session, envelopes| {
         for outstanding in envelopes {
             let attempt_id = &outstanding.control.attempt_id;

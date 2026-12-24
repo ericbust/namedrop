@@ -7256,6 +7256,18 @@ fn a_stop_worker_wakes_the_space_its_hook_named_and_not_an_inherited_one() {
     let typed = space.prompted_by_binary("pane-reviewer");
     assert_eq!(typed.len(), 1, "{typed:?}");
     assert_eq!(typed[0]["untrusted_body"], "Is the helper done?");
+    // The Stop also recorded which transcript shows the session's turns.
+    space.append_transcript(&[json!({"type":"assistant","timestamp":"1970-01-01T00:00:01Z"})]);
+    let quiet_since = |stopped_at_ms| {
+        namedrop::turn_phase::quiet_since(
+            &space.directory.state,
+            "socket-a",
+            "session-reviewer",
+            stopped_at_ms,
+        )
+    };
+    assert!(quiet_since(1_000));
+    assert!(!quiet_since(999));
 }
 
 fn now_ms() -> u64 {
