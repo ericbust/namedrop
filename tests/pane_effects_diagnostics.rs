@@ -23,13 +23,14 @@ fn fixture_cleanup_child() {
     let nested = path.join("plugin state/namedrop");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join("pane-effects-retries.log"), RECORD).unwrap();
-    std::os::unix::fs::symlink(&nested, path.join("linked-state")).unwrap();
-    std::os::unix::fs::symlink(&path, nested.join("cycle")).unwrap();
+    namedrop::platform::fs::symlink(&nested, path.join("linked-state")).unwrap();
+    namedrop::platform::fs::symlink(&path, nested.join("cycle")).unwrap();
     drop(directory);
     assert!(!path.exists());
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn fixture_cleanup_preserves_retry_records_in_raw_stderr() {
     let output = crate::binary::command(std::env::current_exe().unwrap())
         .args(["--exact", "fixture_cleanup_child", "--ignored"])

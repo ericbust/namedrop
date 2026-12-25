@@ -4,17 +4,14 @@ use crate::{
         app_binary,
         install::{DEFAULT_KEYS, read_json},
     },
-    mux::{Budget, Endpoint, home::Inherited},
+    mux::{Endpoint, home::Inherited},
 };
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::Path,
-    process::Command,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{fs, path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
 
+#[cfg(windows)]
+const REINSTALL: &str = "Run namedrop hc install --input-json '{\"confirmed\":true}', then run Namedrop: Activate from the command palette.";
+#[cfg(unix)]
 const REINSTALL: &str =
     "Run sh scripts/install.sh --host hc, then run Namedrop: Activate from the command palette.";
 
@@ -33,6 +30,7 @@ fn check(code: &str, good: bool, summary: &str, detail: &str, repair: &str) -> H
     )
 }
 
+use {crate::mux::Budget, std::sync::Arc};
 const CORE_BUDGET: Budget = Budget {
     timeout: Duration::from_secs(2),
     max_output_bytes: 65536,
@@ -106,6 +104,19 @@ fn app_call(
             command.env(name, value);
         }
     }
+    #[cfg(windows)]
+    for name in [
+        "SystemRoot",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+    ] {
+        if let Some(value) = inherited.var(name) {
+            command.env(name, value);
+        }
+    }
     let output = crate::runtime::output_bounded(
         command,
         Duration::from_secs(3),
@@ -154,6 +165,9 @@ fn loaded_state(status: Result<Value, String>) -> HealthIssue {
             "Herdr app's status could not be checked."
         },
         "Doctor reads the running app's status and checks errors for Namedrop's action launchers and popup module.",
+        #[cfg(windows)]
+        REINSTALL,
+        #[cfg(unix)]
         "Open this Herdr app window. Repair the launchers with sh scripts/install.sh --host hc, then run namedrop doctor again.",
     );
     result.diagnostic = json!({"status":status.unwrap_or_else(|e| json!({"error":e}))});
@@ -215,6 +229,9 @@ fn app_issue(app: &Path, binary: Option<&Path>, inherited: &dyn Inherited) -> He
             "Set HERDR_APP_BIN_PATH to the Herdr app executable, then run namedrop doctor again.",
         );
     };
+    // Desktop uses AF_UNIX on Windows, unlike the TUI's named pipe.
+    // The status subcommand only contacts an existing window.
+    #[cfg(unix)]
     if inherited.peer(&app.join("herdr-app.sock")).is_err() {
         return check(
             "ND-HC-004",
@@ -267,6 +284,13 @@ fn core_checks(endpoint: &Endpoint, inherited: &dyn Inherited) -> Vec<HealthIssu
 
 fn installed_mod_issue(state: &Path, app: &Path) -> HealthIssue {
     let good = std::path::absolute(state).is_ok_and(|state| {
+        #[cfg(windows)]
+        let Ok(launcher) = crate::runtime_executable() else {
+            return false;
+        };
+        #[cfg(windows)]
+        let launcher = crate::hc_ui::windows::strip_verbatim_drive(launcher);
+        #[cfg(unix)]
         let launcher = state.join("runtime/namedrop");
         launcher.is_file() && launchers_current(app, &launcher, &state)
     });
@@ -388,6 +412,7 @@ fn keys_issue(app: &Path) -> HealthIssue {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::hc_ui::app_candidates;
@@ -726,6 +751,13 @@ mod tests {
         let mut issue = installed_mod_issue(&state, &app);
         assert_eq!(issue.code, "ND-HC-003");
         assert_eq!(issue.severity, HealthSeverity::Notice);
+        #[cfg(windows)]
+        let Ok(launcher) = crate::runtime_executable() else {
+            return false;
+        };
+        #[cfg(windows)]
+        let launcher = crate::hc_ui::windows::strip_verbatim_drive(launcher);
+        #[cfg(unix)]
         let launcher = state.join("runtime/namedrop");
         fs::write(&launcher, "launcher").unwrap();
         for (action, _) in crate::hc_ui::install::launcher_actions() {

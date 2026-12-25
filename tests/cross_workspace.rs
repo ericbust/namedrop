@@ -2141,11 +2141,20 @@ fn the_installed_wrappers_pass_the_workspace_picker_through_unchanged() {
     let output_file = fixture.root.join("picker.json");
     fs::write(&output_file, &picker).unwrap();
     let executable = fixture.root.join("hook-result");
+    #[cfg(unix)]
     executable::write_executable(
         &executable,
         format!(
             "#!/bin/sh\ncase \"$1 $2\" in\n  'hook user-prompt-submit') cat '{}' ;;\nesac\n",
             output_file.display()
+        ),
+    );
+    #[cfg(windows)]
+    executable::write_executable(
+        &executable,
+        format!(
+            "#!/usr/bin/env python3\nimport sys\nif sys.argv[1:3] == ['hook', 'user-prompt-submit']:\n    sys.stdout.buffer.write(open({:?}, 'rb').read())\n",
+            output_file.to_string_lossy()
         ),
     );
     for host in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
@@ -2156,9 +2165,10 @@ fn the_installed_wrappers_pass_the_workspace_picker_through_unchanged() {
             &fixture.state,
         )
         .unwrap();
-        let output = crate::binary::command(package.join("scripts/user-prompt-submit"))
-            .output()
-            .unwrap();
+        let output =
+            crate::binary::hook_command(crate::binary::hook_script(&package, "user-prompt-submit"))
+                .output()
+                .unwrap();
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
@@ -2377,6 +2387,7 @@ fn address_list_reads_every_workspace_when_asked() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn every_unsent_delivery_cancel_goes_through_the_one_reflecting_helper() {
     fn sources(directory: &std::path::Path, found: &mut Vec<(String, String)>) {
         for entry in fs::read_dir(directory).unwrap() {
@@ -2656,6 +2667,7 @@ fn a_remote_command_reaches_only_a_terminal_that_allowed_it() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn an_allowed_terminal_runs_the_exact_command_and_its_result_comes_home() {
     let fixture = Fixture::new();
     shared_build(&fixture);
@@ -2922,6 +2934,7 @@ fn a_paused_conversation_blocks_the_claim_and_resuming_never_reruns_it() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_mixed_send_returns_one_result_set_and_finds_the_remote_output() {
     let fixture = Fixture::new();
     shared_build(&fixture);
@@ -2984,6 +2997,7 @@ fn a_mixed_send_returns_one_result_set_and_finds_the_remote_output() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_result_waits_for_a_deactivated_author_without_wedging_the_terminals_workspace() {
     let fixture = Fixture::new();
     shared_build(&fixture);
@@ -3147,6 +3161,7 @@ fn changing_a_terminals_type_drops_its_grant() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_result_for_an_author_that_became_a_terminal_is_saved_without_wedging_the_shell() {
     let fixture = Fixture::new();
     shared_build(&fixture);

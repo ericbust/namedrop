@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::{
     env,
     io::{self, IsTerminal, Read, Write},
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -183,7 +183,7 @@ fn run_popup(
             recheck: &recheck,
         };
         let mut screen = Screen {
-            input: io::stdin(),
+            input: super::popup_input::input(),
             output: io::stdout(),
             interactive,
             width,
@@ -665,7 +665,27 @@ pub(crate) fn popup_size() -> (usize, usize) {
     )
 }
 
+#[cfg(windows)]
 pub(crate) fn terminal_size() -> Option<(usize, usize)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
+    };
+    let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+    // SAFETY: stdout is borrowed for this call and info is writable.
+    if unsafe { GetConsoleScreenBufferInfo(io::stdout().as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let rect = info.srWindow;
+    Some((
+        (rect.Right - rect.Left + 1).try_into().ok()?,
+        (rect.Bottom - rect.Top + 1).try_into().ok()?,
+    ))
+}
+
+#[cfg(unix)]
+pub(crate) fn terminal_size() -> Option<(usize, usize)> {
+    use std::process::{Command, Stdio};
     let output = Command::new("/bin/stty")
         .arg("size")
         .stdin(Stdio::inherit())

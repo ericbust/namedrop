@@ -494,6 +494,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn a_rex_home_reads_its_variable_then_the_install_record_then_a_default() {
         let root = std::env::temp_dir().join(format!("nd-locator-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -554,8 +555,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn the_install_record_round_trips_and_is_not_rewritten_unchanged() {
-        use std::os::unix::fs::MetadataExt;
+        use crate::platform::fs::MetadataExt;
         let root = std::env::temp_dir().join(format!("nd-record-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let record = install_record(&root);

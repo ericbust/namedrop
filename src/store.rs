@@ -19,7 +19,6 @@ use std::{
     collections::HashSet,
     error::Error,
     fmt, fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -178,12 +177,12 @@ impl StateStore {
     pub fn open(state_directory: impl AsRef<Path>) -> Result<Self, StoreError> {
         let state_directory = state_directory.as_ref();
         fs::create_dir_all(state_directory)?;
-        fs::set_permissions(state_directory, fs::Permissions::from_mode(0o700))?;
+        crate::platform::fs::set_mode(state_directory, 0o700)?;
 
         let database_path = state_directory.join(DATABASE_FILE_NAME);
         let connection = (|| {
             let mut connection = Connection::open(&database_path)?;
-            fs::set_permissions(&database_path, fs::Permissions::from_mode(0o600))?;
+            crate::platform::fs::set_mode(&database_path, 0o600)?;
             connection.busy_timeout(Duration::from_secs(2))?;
             connection.pragma_update(None, "foreign_keys", true)?;
             initialize_schema(&mut connection, state_directory)?;

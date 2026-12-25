@@ -1,11 +1,11 @@
 use super::{conflict, replace_if_changed};
 use crate::installed_runtime::PackageLease;
+use crate::platform::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::ErrorKind,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use toml_edit::{DocumentMut, Item};
@@ -51,7 +51,7 @@ fn lock(path: &Path) -> Result<fs::File, String> {
         .read(true)
         .write(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW)
         .open(path)
         .map_err(|e| conflict(path, &e.to_string()))?;
     file.lock().map_err(|e| e.to_string())?;
@@ -90,7 +90,7 @@ fn resolve_directory(path: &Path) -> Result<PathBuf, String> {
     for ancestor in path.ancestors() {
         match fs::symlink_metadata(ancestor) {
             Ok(_) => {
-                return fs::canonicalize(ancestor)
+                return crate::platform::fs::canonicalize(ancestor)
                     .map(|mut physical| {
                         let suffix = path.strip_prefix(ancestor).expect("ancestor");
                         if !suffix.as_os_str().is_empty() {
@@ -431,7 +431,7 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir_all(&path).unwrap();
-            Self(path.canonicalize().unwrap())
+            Self(crate::platform::fs::canonicalize(&path).unwrap())
         }
         fn home(&self) -> PathBuf {
             self.0.join("custom-codex")
@@ -702,6 +702,9 @@ mod tests {
 
     #[test]
     fn only_exact_user_spool_is_allowed_and_unsafe_roots_are_refused() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         for suffix in [
             "deferred-commands",
             "deferred-commands/nested",
@@ -712,7 +715,7 @@ mod tests {
             let f = Fixture::new();
             fs::create_dir_all(f.state()).unwrap();
             let alias = f.0.join("alias");
-            std::os::unix::fs::symlink(&f.0, &alias).unwrap();
+            crate::platform::fs::symlink(&f.0, &alias).unwrap();
             let user_root = alias.join("state").join(suffix);
             f.write(&format!(
                 "[sandbox_workspace_write]\nwritable_roots = [{:?}]\n",
@@ -755,11 +758,14 @@ mod tests {
 
     #[test]
     fn linked_spool_leaf_is_refused_by_all_grant_operations() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let victim = f.0.join("victim");
         fs::create_dir(&victim).unwrap();
         fs::create_dir(f.state()).unwrap();
-        std::os::unix::fs::symlink(&victim, f.state().join("deferred-commands")).unwrap();
+        crate::platform::fs::symlink(&victim, f.state().join("deferred-commands")).unwrap();
         assert!(
             activate(
                 &crate::installed_runtime::test_package_lease(),
@@ -785,10 +791,13 @@ mod tests {
 
     #[test]
     fn linked_state_leaf_cannot_grant_victim_directory() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let victim = f.0.join("victim");
         fs::create_dir(&victim).unwrap();
-        std::os::unix::fs::symlink(&victim, f.state()).unwrap();
+        crate::platform::fs::symlink(&victim, f.state()).unwrap();
         for suffix in ["", "/", "/."] {
             let state = PathBuf::from(format!("{}{suffix}", f.state().display()));
             let result = activate(
@@ -804,10 +813,13 @@ mod tests {
 
     #[test]
     fn linked_state_leaf_cannot_validate_victim_grant() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let victim = f.0.join("victim");
         fs::create_dir(&victim).unwrap();
-        std::os::unix::fs::symlink(&victim, f.state()).unwrap();
+        crate::platform::fs::symlink(&victim, f.state()).unwrap();
         f.write(&format!(
             "[sandbox_workspace_write]\nwritable_roots = [{:?}]\n",
             victim.to_str().unwrap()
@@ -824,10 +836,13 @@ mod tests {
 
     #[test]
     fn linked_state_leaf_removal_does_not_open_victim_store() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let victim = f.0.join("victim");
         fs::create_dir(&victim).unwrap();
-        std::os::unix::fs::symlink(&victim, f.state()).unwrap();
+        crate::platform::fs::symlink(&victim, f.state()).unwrap();
         let result = remove(&crate::installed_runtime::test_package_lease(), &f.state());
         assert_eq!(fs::read_dir(&victim).unwrap().count(), 0);
         assert!(result.unwrap_err().contains("symbolic link"));
@@ -836,10 +851,13 @@ mod tests {
 
     #[test]
     fn linked_parent_grants_physical_root_and_supports_owned_lifecycle() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
-        let physical = f.0.canonicalize().unwrap();
+        let physical = crate::platform::fs::canonicalize(&f.0).unwrap();
         let alias = f.0.join("alias");
-        std::os::unix::fs::symlink(&physical, &alias).unwrap();
+        crate::platform::fs::symlink(&physical, &alias).unwrap();
         let home = alias.join("custom-codex");
         let state = alias.join("missing/state");
         let error = inspect(&home, &state).unwrap_err();
@@ -847,14 +865,14 @@ mod tests {
         assert!(!home.exists());
         assert!(!state.exists());
         f.write("model = 'keep'\n");
-        fs::set_permissions(home.join("config.toml"), fs::Permissions::from_mode(0o640)).unwrap();
+        crate::platform::fs::set_mode(&home.join("config.toml"), 0o640).unwrap();
         activate(
             &crate::installed_runtime::test_package_lease(),
             &home,
             &state,
         )
         .unwrap();
-        let expected_state = physical.join("missing/state");
+        let expected_state = physical.join("missing").join("state");
         let expected = expected_state.join("deferred-commands");
         let config = Config::read(&home.join("config.toml")).unwrap();
         let roots = config.document["sandbox_workspace_write"]["writable_roots"]
@@ -872,14 +890,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(f.text(), first);
-        assert_eq!(
-            fs::metadata(home.join("config.toml"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o640
-        );
+        // Windows has no Unix permission bits (docs/windows.md).
+        if cfg!(unix) {
+            assert_eq!(
+                fs::metadata(home.join("config.toml"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o640
+            );
+        }
         assert_eq!(
             remove(&crate::installed_runtime::test_package_lease(), &state).unwrap(),
             1
@@ -898,10 +919,13 @@ mod tests {
 
     #[test]
     fn dangling_directory_links_are_not_treated_as_missing_directories() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         let alias = f.0.join("dangling");
         let missing = f.0.join("absent");
-        std::os::unix::fs::symlink(&missing, &alias).unwrap();
+        crate::platform::fs::symlink(&missing, &alias).unwrap();
         assert!(
             activate(
                 &crate::installed_runtime::test_package_lease(),
@@ -927,6 +951,9 @@ mod tests {
 
     #[test]
     fn sandbox_file_symlinks_are_refused_under_linked_parents() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         for leaf in [
             "config.toml",
             RECORD,
@@ -935,7 +962,8 @@ mod tests {
         ] {
             let f = Fixture::new();
             let alias = f.0.join("alias");
-            std::os::unix::fs::symlink(f.0.canonicalize().unwrap(), &alias).unwrap();
+            crate::platform::fs::symlink(crate::platform::fs::canonicalize(&f.0).unwrap(), &alias)
+                .unwrap();
             let home = alias.join("custom-codex");
             let state = alias.join("state");
             fs::create_dir_all(&home).unwrap();
@@ -947,7 +975,7 @@ mod tests {
             } else {
                 home.join(leaf)
             };
-            std::os::unix::fs::symlink(&target, &path).unwrap();
+            crate::platform::fs::symlink(&target, &path).unwrap();
             let error = activate(
                 &crate::installed_runtime::test_package_lease(),
                 &home,
@@ -972,15 +1000,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn activation_grants_exact_spool_preserves_settings_mode_and_is_idempotent() {
-        use std::os::unix::fs::MetadataExt;
+        use crate::platform::fs::MetadataExt;
         let f = Fixture::new();
         f.write("# keep this\nmodel = 'example'\napproval_policy = 'on-request'\n[sandbox_workspace_write]\nwritable_roots = ['/user/root']\nnetwork_access = false\n");
-        fs::set_permissions(
-            f.home().join("config.toml"),
-            fs::Permissions::from_mode(0o640),
-        )
-        .unwrap();
+        crate::platform::fs::set_mode(&f.home().join("config.toml"), 0o640).unwrap();
         activate(
             &crate::installed_runtime::test_package_lease(),
             &f.home(),
@@ -1085,6 +1113,9 @@ mod tests {
 
     #[test]
     fn malformed_and_symlinked_configs_are_not_modified() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let f = Fixture::new();
         for text in [
             "not valid TOML",
@@ -1106,7 +1137,7 @@ mod tests {
         let config = f.home().join("config.toml");
         let target = f.0.join("user-config");
         fs::rename(&config, &target).unwrap();
-        std::os::unix::fs::symlink(&target, &config).unwrap();
+        crate::platform::fs::symlink(&target, &config).unwrap();
         assert!(
             activate(
                 &crate::installed_runtime::test_package_lease(),

@@ -8,6 +8,8 @@ fn host_pair(surface: &str, actual: &str, herdr: &str, rex: &str) {
 
 fn dedicated_sites(words: &mut Words, root: &Path) {
     herdr_delivery_attestation(root);
+    // Denies a Unix socket's directory, which Windows has no bits for.
+    #[cfg(unix)]
     herdr_deferred_state(root);
     let command = cli::Cli::command_for(MuxKind::Rex);
     assert!(command.find_subcommand("event").unwrap().is_hide_set());
@@ -329,8 +331,8 @@ fn herdr_delivery_attestation(root: &Path) {
     cleanup::remove_fixture(&f.root).unwrap();
 }
 
+#[cfg(unix)]
 fn herdr_deferred_state(root: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     struct Empty;
     impl namedrop::mux::home::Inherited for Empty {
         fn var(&self, _: &str) -> Option<std::ffi::OsString> {
@@ -356,7 +358,7 @@ fn herdr_deferred_state(root: &Path) {
     fs::create_dir_all(&denied).unwrap();
     let socket = denied.join("h.sock");
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    namedrop::platform::fs::set_mode(&denied, 0o000).unwrap();
     let options = cli::RuntimeOptions {
         endpoint: Some(socket.display().to_string()),
         space: Some("s1".into()),
@@ -365,7 +367,7 @@ fn herdr_deferred_state(root: &Path) {
     };
     let result =
         namedrop::deferred_commands::try_defer("address.list", &json!({}), &options, &Empty);
-    fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&denied, 0o700).unwrap();
     drop(listener);
     let error = result
         .expect("permission denied must enter deferred fallback")

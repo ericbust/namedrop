@@ -1,12 +1,11 @@
 use super::{ChannelRoutingState, MessageRow, SafeText, SpaceKey};
 use crate::StateNamespace;
+use crate::platform::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -40,11 +39,15 @@ fn open_owned(path: &Path, create: bool) -> io::Result<File> {
         .write(create)
         .create(create)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .custom_flags(
+            crate::platform::fs::O_NOFOLLOW
+                | crate::platform::fs::O_CLOEXEC
+                | crate::platform::fs::O_NONBLOCK,
+        )
         .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file()
-        || metadata.uid() != unsafe { libc::geteuid() }
+        || metadata.uid() != crate::platform::effective_uid()
         || metadata.mode() & 0o077 != 0
     {
         return Err(io::Error::other("unsafe channel routing sidecar"));
@@ -58,17 +61,14 @@ fn lock(state: &Path, exclusive: bool) -> io::Result<File> {
         fs::create_dir_all(&directory)?;
     }
     let metadata = fs::symlink_metadata(&directory)?;
-    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+    if !metadata.is_dir() || metadata.uid() != crate::platform::effective_uid() {
         return Err(io::Error::other("unsafe dashboard directory"));
     }
     let file = open_owned(&directory.join("channel-routing.lock"), true)?;
-    let operation = if exclusive {
-        libc::LOCK_EX
+    if exclusive {
+        file.lock()?;
     } else {
-        libc::LOCK_SH
-    };
-    if unsafe { libc::flock(file.as_raw_fd(), operation) } != 0 {
-        return Err(io::Error::last_os_error());
+        file.lock_shared()?;
     }
     Ok(file)
 }
@@ -310,7 +310,7 @@ pub(crate) fn merge(state: &Path, namespace: &StateNamespace, messages: &mut [Me
 mod tests {
     use super::*;
     use crate::agent_status_model::channel_router::{RouterAttempt, RouterHost, RouterOutcome};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::platform::fs::PermissionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -407,20 +407,26 @@ mod tests {
 
     #[test]
     fn attempt_journal_refuses_symlinks_and_public_files_without_affecting_notes() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let state = directory();
         let namespace = StateNamespace::for_space("synthetic", "w1");
         fs::create_dir_all(state.join("dashboard")).unwrap();
         let journal = state.join("dashboard/channel-router-attempts.jsonl");
         let target = state.join("private-target");
         fs::write(&target, "untouched").unwrap();
-        std::os::unix::fs::symlink(&target, &journal).unwrap();
+        crate::platform::fs::symlink(&target, &journal).unwrap();
         record_attempt(&state, &namespace, "request", "call-1", attempt());
         assert_eq!(fs::read_to_string(&target).unwrap(), "untouched");
         fs::remove_file(&journal).unwrap();
-        fs::write(&journal, "untouched").unwrap();
-        fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
-        record_attempt(&state, &namespace, "request", "call-2", attempt());
-        assert_eq!(fs::read_to_string(&journal).unwrap(), "untouched");
+        // Windows has no Unix permission bits (docs/windows.md).
+        if cfg!(unix) {
+            fs::write(&journal, "untouched").unwrap();
+            crate::platform::fs::set_mode(&journal, 0o644).unwrap();
+            record_attempt(&state, &namespace, "request", "call-2", attempt());
+            assert_eq!(fs::read_to_string(&journal).unwrap(), "untouched");
+        }
         let mut receipt = serde_json::json!({"message_id":"post-1","channel":{"to":[]},"_channel_routing_note":{"reason":"statement","router":"claude-haiku-4-5","router_failed":false}});
         finish_post(&state, &namespace, &mut receipt);
         assert_eq!(receipt["channel"]["reason"], "statement");

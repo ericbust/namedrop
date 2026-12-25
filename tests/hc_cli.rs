@@ -1,3 +1,4 @@
+#![cfg(unix)] // Exercises the Unix-only Herdr app adapter.
 #[path = "support/binary.rs"]
 mod binary;
 #[path = "support/executable.rs"]

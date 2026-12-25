@@ -108,8 +108,7 @@ fn compile(directory: &Path) -> PathBuf {
 #[test]
 fn the_worker_resolves_the_codex_executable_and_credential_home() {
     // By its real path, so the one link below is the only one Codex meets.
-    let root = env::temp_dir()
-        .canonicalize()
+    let root = namedrop::platform::fs::canonicalize(env::temp_dir())
         .unwrap()
         .join(format!("nd-codex-home-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -119,12 +118,12 @@ fn the_worker_resolves_the_codex_executable_and_credential_home() {
     // `~/.config`, put Codex's home beside `HOME` or deep below it, not
     // directly under a two-level `HOME`.
     let profile = |name: &str| root.join("profiles").join(name);
-    std::os::unix::fs::symlink(profile("linked"), root.join("link")).unwrap();
+    namedrop::platform::fs::symlink(profile("linked"), root.join("link")).unwrap();
     fs::create_dir_all(profile("home-link")).unwrap();
-    std::os::unix::fs::symlink(profile("home-link"), root.join("home-link")).unwrap();
+    namedrop::platform::fs::symlink(profile("home-link"), root.join("home-link")).unwrap();
     // A dotfiles manager may keep `~/.codex` elsewhere behind a link.
     fs::create_dir_all(profile("dot-link").join("home")).unwrap();
-    std::os::unix::fs::symlink(
+    namedrop::platform::fs::symlink(
         profile("dot-link").join("dotfiles/codex"),
         profile("dot-link").join("home/.codex"),
     )
@@ -189,7 +188,7 @@ fn the_worker_resolves_the_codex_executable_and_credential_home() {
         // Exercise the native installation's symlink without a usable PATH.
         let local_bin = layout.home.join(".local/bin");
         fs::create_dir_all(&local_bin).unwrap();
-        std::os::unix::fs::symlink(&codex, local_bin.join("codex")).unwrap();
+        namedrop::platform::fs::symlink(&codex, local_bin.join("codex")).unwrap();
         // Safety: this file holds one test, so no other thread reads the
         // environment while it changes.
         unsafe {

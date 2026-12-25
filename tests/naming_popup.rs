@@ -692,6 +692,7 @@ fn management_refuses_removal_with_pending_work() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "uses Unix terminal process groups")]
 fn management_enable_retries_busy_terminal_work_while_the_menu_stays_open() {
     let f = Fixture::new();
     assert!(f.run("build\n\n", false).status.success());
@@ -1295,6 +1296,7 @@ fn an_inert_persona_on_a_retyped_terminal_is_hidden_but_preserved() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn the_persona_editor_stays_live_while_a_suggestion_runs_in_a_real_terminal() {
     let f = Fixture::new();
     assert!(f.run_on_claude("reviewer\n\nA\n").status.success());
@@ -1382,13 +1384,13 @@ finally:
     // the second, and the save stopped the fourth. The save returned while
     // that one could not answer, so it did not wait for it.
     for call in [2, 4] {
-        let pid: libc::pid_t = fs::read_to_string(f.0.join(format!("pid-{call}")))
+        let pid: u32 = fs::read_to_string(f.0.join(format!("pid-{call}")))
             .unwrap_or_else(|_| panic!("worker {call} never ran"))
             .parse()
             .unwrap();
         assert_eq!(
-            unsafe { libc::kill(pid, 0) },
-            -1,
+            namedrop::platform::liveness(pid),
+            namedrop::platform::Liveness::Gone,
             "worker {call} was left running"
         );
     }
@@ -1398,6 +1400,7 @@ finally:
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn management_single_keys_and_escape_work_in_a_real_terminal() {
     let f = Fixture::new();
     assert!(f.run("temporary\n\n", false).status.success());
@@ -1754,6 +1757,7 @@ fn launch_tour_opens_the_tour_popup() {
     );
     let args = fs::read_to_string(f.0.join("args")).unwrap();
     let state = format!("HERDR_PLUGIN_STATE_DIR={}", f.0.join("state").display());
+    let tour = crate::binary::herdr_entry("tour");
     assert_eq!(
         args.lines().collect::<Vec<_>>(),
         [
@@ -1763,7 +1767,7 @@ fn launch_tour_opens_the_tour_popup() {
             "--plugin",
             "namedrop",
             "--entrypoint",
-            "tour",
+            &tour,
             "--placement",
             "popup",
             "--width",
@@ -1791,6 +1795,7 @@ fn launch_tour_opens_the_tour_popup() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn naming_a_codex_pane_the_shared_app_server_serves_shows_its_advice_until_a_key() {
     let f = Fixture::new();
     let quiet = f.run("review\n\n\n", true);
@@ -1927,6 +1932,7 @@ fn backspace_from_empty_type_answer_returns_to_name() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "requires Unix pty and termios")]
 fn pane_type_steps_and_words_match_the_saved_type_in_a_real_terminal() {
     for answer in ["t", "terminal"] {
         let f = Fixture::new();

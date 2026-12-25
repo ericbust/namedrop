@@ -2,6 +2,7 @@
 mod binary;
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn standalone_publication_contracts() {
     let mut command = binary::command("python3");
     command

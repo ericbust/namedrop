@@ -548,10 +548,9 @@ fn delivery_answers_with_eof_before_drain_and_keeps_original_operator_envelope()
 
 #[test]
 fn committed_delivery_drains_after_the_client_disconnects() {
+    use namedrop::platform::fs::OpenOptionsExt;
     use std::io::Write;
     use std::net::TcpStream;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
     let f = fixture();
     let (_, root) = {
         let server = Server::start(&f, "not json", true);
@@ -570,13 +569,9 @@ fn committed_delivery_drains_after_the_client_disconnects() {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_CLOEXEC)
         .open(f.state.join("dashboard/channel-routing.lock"))
         .unwrap();
-    assert_eq!(
-        unsafe { libc::flock(routing_lock.as_raw_fd(), libc::LOCK_EX) },
-        0
-    );
+    routing_lock.lock().unwrap();
     let info: Value =
         serde_json::from_slice(&fs::read(f.state.join("dashboard/server.json")).unwrap()).unwrap();
     let port = info["port"].as_u64().unwrap() as u16;
@@ -601,22 +596,7 @@ fn committed_delivery_drains_after_the_client_disconnects() {
     eprintln!(
         "disconnect evidence: one recipient committed while routing lock held; fake prompt not entered before reset"
     );
-    let linger = libc::linger {
-        l_onoff: 1,
-        l_linger: 0,
-    };
-    assert_eq!(
-        unsafe {
-            libc::setsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_LINGER,
-                &linger as *const _ as *const libc::c_void,
-                std::mem::size_of_val(&linger) as libc::socklen_t,
-            )
-        },
-        0
-    );
+    namedrop::platform::testing::reset_on_close(&stream);
     drop(stream);
     drop(routing_lock);
     gate.wait(&f);

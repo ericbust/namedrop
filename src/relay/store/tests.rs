@@ -1,5 +1,6 @@
 use super::*;
 use crate::StateStore;
+use crate::platform::fs::PermissionsExt;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
@@ -505,6 +506,7 @@ fn a_full_migration_returns_the_storage_error_and_keeps_the_database() {
 /// A migration whose writes fail with an I/O error, past the file size
 /// limit, keeps the database where it is.
 #[test]
+#[cfg_attr(windows, ignore = "runs a Unix shell command")]
 fn a_migration_io_error_never_sets_the_database_aside() {
     const CHILD_STATE: &str = "NAMEDROP_MIGRATION_IO_STATE";
     if let Some(path) = std::env::var_os(CHILD_STATE) {

@@ -449,7 +449,7 @@ fn a_turn_that_rebinds_the_same_binding_clears_the_handed_off_agent() {
         pid,
         LocalRead::Alive(LocalProc {
             incarnation: me.incarnation.clone(),
-            group: pid,
+            group: me.group,
         }),
     );
     hook.local.groups.lock().unwrap().insert(pid, vec![pid]);
@@ -599,8 +599,7 @@ impl LocalProcesses for Watched<'_> {
             .write(true)
             .open(&self.lock)
             .unwrap();
-        // SAFETY: flock only reads the descriptor, which `file` owns.
-        let taken = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        let taken = file.try_lock().is_ok();
         self.held.lock().unwrap().push(!taken);
         self.local.read(pid)
     }
@@ -664,6 +663,13 @@ fn the_hooks_agent_is_the_nearest_ancestor_whose_executable_is_not_a_shell() {
         }),
         "unless it is the foreground"
     );
+    // A nested agent's hook reaches its launcher's console, and so the outer
+    // agent, only across the gap. The hook must not bind as the outer agent.
+    assert_eq!(
+        hook_agent(&local, &[1, crate::mux::processes::GAP, 5], 5),
+        None,
+        "the agent may be among the processes missing from the gap"
+    );
 }
 
 /// A real `#!/bin/sh` wrapper, named as an installed one is, runs this test
@@ -671,6 +677,7 @@ fn the_hooks_agent_is_the_nearest_ancestor_whose_executable_is_not_a_shell() {
 /// On Linux the wrapper's `comm` is the script's truncated name, and only its
 /// executable says it is a shell.
 #[test]
+#[cfg_attr(windows, ignore = "uses a Unix #!/bin/sh wrapper")]
 fn a_real_shell_wrapper_is_skipped_for_the_process_that_ran_it() {
     const CHILD: &str = "NAMEDROP_HOOK_AGENT_CHILD";
     if let Some(out) = std::env::var_os(CHILD) {
@@ -786,7 +793,7 @@ impl Inherited for InBlock {
 
     fn peer(&self, socket: &Path) -> io::Result<u32> {
         assert_eq!(socket, Path::new("/tmp/r.sock"));
-        self.peer.map_err(io::Error::from_raw_os_error)
+        self.peer.map_err(crate::platform::os_error)
     }
 
     fn claimed(&self, _: &Path, block: &str) -> Result<Claimed, String> {
@@ -935,4 +942,176 @@ fn a_context_hook_whose_rex_claim_fails_still_speaks_rex() {
         );
         assert!(!state.0.join("rex").exists());
     }
+}
+
+/// Without Unix process group semantics (such as Windows), only an exact same
+/// PID match with a readable non-shell foreground executable may bind; any
+/// descendant behind a launcher, shell foreground, or unreadable executable
+/// fails closed.
+#[test]
+fn without_process_groups_only_direct_non_shell_foreground_binds() {
+    let state = State::new();
+    let direct = Hook::of(&case("Claude Code 2.1.323"));
+    direct.local.alive_without_group(26048, 26_048_000);
+    assert_eq!(direct.bind(&state, "direct-session", 1000), Ok(()));
+    assert_eq!(
+        binding(&state).map(|b| (b.foreground, b.agent, b.session)),
+        Some((
+            "26048@26048000".into(),
+            "26048@26048000".into(),
+            "direct-session".into()
+        ))
+    );
+
+    // Descendant behind a wrapper refuses with NotInGroup without group proof.
+    let state = State::new();
+    let behind = Hook::of(&case("Claude Code behind bash wrap.sh, SessionStart"));
+    behind.local.alive_without_group(82428, 82_428_000);
+    behind.local.alive_without_group(82429, 82_429_000);
+    assert_eq!(
+        behind.bind(&state, "nested-session", 1000),
+        Err(BindRefused::NotInGroup)
+    );
+    assert_eq!(binding(&state), None);
+
+    // Unreadable executable on the foreground refuses without group proof.
+    let state = State::new();
+    let unreadable = Hook::of(&case("Claude Code 2.1.323"));
+    unreadable.local.alive_without_group(26048, 26_048_000);
+    unreadable.local.executables.lock().unwrap().remove(&26048);
+    assert_eq!(
+        unreadable.bind(&state, "unreadable-session", 1000),
+        Err(BindRefused::NotAlive)
+    );
+    assert_eq!(binding(&state), None);
+
+    // A shell foreground refuses even with no record.
+    let state = State::new();
+    let mut shell = Hook::of(&case("Claude Code 2.1.323")).record(None);
+    shell.local.alive_without_group(26048, 26_048_000);
+    shell.caller().foreground.as_mut().unwrap().name = "bash".into();
+    shell.caller().foreground.as_mut().unwrap().path = Some("/bin/bash".into());
+    assert_eq!(
+        shell.bind(&state, "shell-session", 1000),
+        Err(BindRefused::Launcher)
+    );
+    assert_eq!(binding(&state), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_hook_wrapper_binds_direct_foreground_and_refuses_shells_and_descendants() {
+    let make_place = |foreground: Proc, record: Option<StatusRecord>, ancestors: Vec<u32>| Place {
+        endpoint: Endpoint::parse(r"rex:\\.\pipe\rex-test"),
+        space: Some(SpaceId::new("session:s")),
+        pane: Some(PaneId::new(BLOCK)),
+        caller: Some(Box::new(Caller {
+            foreground: Some(foreground),
+            record,
+            ancestors,
+        })),
+    };
+
+    // Direct foreground Claude Code behind Windows PowerShell hook wrapper binds.
+    let state = State::new();
+    let local = Local::default();
+    local.alive_without_group(300, 300_000);
+    local.alive_without_group(200, 200_000);
+    local.alive_without_group(100, 100_000);
+    local.runs(
+        300,
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    );
+    local.runs(200, r"C:\Users\me\AppData\Local\Programs\claude\claude.exe");
+    local.runs(100, r"C:\Users\me\.local\bin\rex.exe");
+    let place = make_place(
+        Proc {
+            pid: 200,
+            name: "claude.exe".into(),
+            path: Some(r"C:\Users\me\AppData\Local\Programs\claude\claude.exe".into()),
+            cwd: None,
+        },
+        Some(StatusRecord {
+            id: None,
+            state: "idle".into(),
+            app: Some("claude-code".into()),
+            owner: Some(super::super::wire::Owner {
+                pid: 200,
+                name: "claude.exe".into(),
+            }),
+        }),
+        vec![300, 200, 100],
+    );
+    assert_eq!(
+        place.bind(
+            &state.0,
+            &AgentSessionId::new("win-session"),
+            AgentRuntime::ClaudeCode,
+            Some(OsStr::new("cli")),
+            &local,
+            1000
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        binding(&state).map(|b| (b.foreground, b.agent, b.session)),
+        Some((
+            "200@200000".into(),
+            "200@200000".into(),
+            "win-session".into()
+        ))
+    );
+
+    // Descendant agent running inside cmd.exe refuses (agent PID != foreground PID).
+    let state = State::new();
+    local.alive_without_group(201, 201_000);
+    local.runs(201, r"C:\Users\me\AppData\Local\Programs\claude\claude.exe");
+    local.runs(200, r"C:\Windows\System32\cmd.exe");
+    let descendant = make_place(
+        Proc {
+            pid: 200,
+            name: "cmd.exe".into(),
+            path: Some(r"C:\Windows\System32\cmd.exe".into()),
+            cwd: None,
+        },
+        None,
+        vec![300, 201, 200, 100],
+    );
+    assert_eq!(
+        descendant.bind(
+            &state.0,
+            &AgentSessionId::new("descendant-session"),
+            AgentRuntime::ClaudeCode,
+            Some(OsStr::new("cli")),
+            &local,
+            1000
+        ),
+        Err(BindRefused::NotInGroup)
+    );
+    assert_eq!(binding(&state), None);
+
+    // Direct cmd.exe foreground refuses even with no status record.
+    let state = State::new();
+    let cmd_only = make_place(
+        Proc {
+            pid: 200,
+            name: "cmd.exe".into(),
+            path: Some(r"C:\Windows\System32\cmd.exe".into()),
+            cwd: None,
+        },
+        None,
+        vec![300, 200, 100],
+    );
+    assert_eq!(
+        cmd_only.bind(
+            &state.0,
+            &AgentSessionId::new("cmd-session"),
+            AgentRuntime::ClaudeCode,
+            None,
+            &local,
+            1000
+        ),
+        Err(BindRefused::NotInGroup)
+    );
+    assert_eq!(binding(&state), None);
 }

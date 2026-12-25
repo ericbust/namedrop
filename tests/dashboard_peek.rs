@@ -381,6 +381,7 @@ fn rejects_missing_cookie_foreign_provenance_and_malformed_paths_before_executio
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn strips_terminal_sequences_and_invisible_characters_before_secret_redaction() {
     let f = Fixture::new();
     let server = Server::start(&f);
@@ -424,6 +425,7 @@ fn strips_terminal_sequences_and_invisible_characters_before_secret_redaction() 
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn peek_redacts_pem_joiners_next_to_spaces() {
     let f = Fixture::new();
     let server = Server::start(&f);
@@ -480,6 +482,7 @@ fn peek_redacts_ansi_inside_tokens_and_pem_headers() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn peek_preserves_nonsecret_unicode_and_coloured_cli_output() {
     let f = Fixture::new();
     let server = Server::start(&f);
@@ -492,6 +495,7 @@ fn peek_preserves_nonsecret_unicode_and_coloured_cli_output() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn screen_preserves_legitimate_unicode_beside_redacted_secrets() {
     let f = Fixture::new();
     let server = Server::start(&f);

@@ -252,6 +252,7 @@ mod tests {
                 .unwrap_or_else(|_| panic!("list failed"))
                 .is_empty()
         );
-        std::fs::remove_dir_all(state).unwrap();
+        // Windows removes no file a store still holds open.
+        let _ = std::fs::remove_dir_all(state);
     }
 }

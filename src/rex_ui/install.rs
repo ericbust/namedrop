@@ -1,4 +1,5 @@
 use super::{CONFIG_LINE, MANAGED_LINE, registration};
+use crate::platform::fs::PermissionsExt;
 use crate::{
     AgentRuntime, Clock, InheritedDirectories, SystemClock,
     installed_runtime::{self, PackageLease, Writer},
@@ -7,7 +8,6 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -80,7 +80,8 @@ pub fn install(
         module,
     } = server(inherited, |error| {
         format!(
-            "Start Rex, or set REX_SERVER to its Unix socket, then run namedrop install again.{}",
+            "{}{}",
+            super::START_REX_INSTALL,
             error.map(|e| format!(" {e}")).unwrap_or_default()
         )
     })?;
@@ -130,6 +131,8 @@ pub fn install(
             lease.require_write()?;
             let (shell, edit, record, line, reason, saved) = transaction.write(&lease, || {
                 crate::locator::write_install_record(&lease, &crate::locator::install_record(home), state).map_err(|error| error.to_string())?;
+                #[cfg(windows)]
+                super::windows::ensure_standalone_owner(&lease, state)?;
                 managed_module(&module)?;
                 let mut record = registration(home)?.unwrap_or_else(|| json!({}));
                 let metadata = fs::symlink_metadata(&config);
@@ -154,7 +157,7 @@ pub fn install(
                         ));
                     }
                 };
-                let previous = (record["config"] == json!(config))
+                let previous = super::same_path(record["config"].as_str(), config.to_str())
                     .then(|| record["line"].as_str())
                     .flatten();
                 let mut line = line_state(&bytes, previous, regular, print);
@@ -185,7 +188,7 @@ pub fn install(
                 crate::install::replace_if_changed(
                     &lease,
                     &module,
-                    &super::module_text(&launcher, state)?,
+                    &super::registered_module(&launcher, state, Some(&endpoint.key))?,
                     Some(0o600),
                 )?;
                 let edit = if !print && line == Line::Inserted && !has_line(&bytes) {
@@ -336,8 +339,7 @@ fn listed(targets: Vec<(&'static str, PathBuf)>) -> Value {
         .collect()
 }
 
-const START_REX: &str =
-    "Start Rex, or set REX_SERVER to its Unix socket, then run sh scripts/install.sh again.";
+const START_REX: &str = super::START_REX_PREVIEW;
 
 /// `install.sh`'s read-only look before it asks: the Rex server `install`
 /// would use, by the same rule, and what `install` would write. It writes
@@ -449,15 +451,16 @@ impl Edit {
         after: Vec<u8>,
         mode: Option<u32>,
     ) -> Result<Self, String> {
+        use crate::platform::fs::OpenOptionsExt;
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let _held = lease;
         let backup = mode.map(|_| {
-            path.with_file_name(format!(
-                "{}{}.bak",
-                backup_prefix(path),
-                installed_runtime::retirement::utc_now()
-            ))
+            path.with_file_name(format!("{}{}.bak", backup_prefix(path), {
+                let stamp = installed_runtime::retirement::utc_now();
+                #[cfg(windows)]
+                let stamp = stamp.replace(':', "-");
+                stamp
+            }))
         });
         if let (Some(backup), Some(mode)) = (&backup, mode) {
             let mut file = fs::OpenOptions::new()
@@ -467,8 +470,9 @@ impl Edit {
                 .map_err(|e| e.to_string())?;
             let written = file
                 .write_all(before)
-                .and_then(|_| file.set_permissions(fs::Permissions::from_mode(mode & 0o777)))
+                .and_then(|_| crate::platform::fs::set_file_mode(&file, mode & 0o777))
                 .and_then(|_| file.sync_all());
+            drop(file);
             if let Err(error) = written {
                 let _ = fs::remove_file(backup);
                 return Err(error.to_string());
@@ -487,14 +491,15 @@ impl Edit {
                 let written = file
                     .write_all(&after)
                     .and_then(|_| {
-                        file.set_permissions(fs::Permissions::from_mode(
-                            mode.unwrap_or(0o600) & 0o777,
-                        ))
+                        crate::platform::fs::set_file_mode(&file, mode.unwrap_or(0o600) & 0o777)
                     })
-                    .and_then(|_| file.sync_all())
-                    .and_then(|_| fs::rename(&temporary, path));
-                let _ = fs::remove_file(&temporary);
-                written
+                    .and_then(|_| file.sync_all());
+                drop(file);
+                let result = written.and_then(|()| fs::rename(&temporary, path));
+                if result.is_err() {
+                    let _ = fs::remove_file(&temporary);
+                }
+                result
             });
         if let Err(error) = replaced {
             if let Some(backup) = &backup {
@@ -505,7 +510,7 @@ impl Edit {
         // The edit stands once the rename is done. Syncing the folder only
         // makes it durable sooner.
         if let Some(folder) = path.parent() {
-            let _ = fs::File::open(folder).and_then(|f| f.sync_all());
+            let _ = crate::platform::fs::sync_directory(folder);
         }
         Ok(Self {
             path: path.to_owned(),
@@ -580,7 +585,7 @@ fn restore(
         }
         if update_record
             && let Some(mut record) = registration(home)?
-            && record["config"].as_str() == edit.path.to_str()
+            && super::same_path(record["config"].as_str(), edit.path.to_str())
             && !fs::read(&edit.path).is_ok_and(|bytes| has_line(&bytes))
         {
             record["line"] = json!("printed");
@@ -763,6 +768,7 @@ fn planned_removal(mut record: Value) -> Result<Option<(Value, Vec<u8>)>, String
 mod tests {
     use super::*;
     #[test]
+    #[cfg_attr(windows, ignore = "Windows has no umask")]
     fn config_edit_preserves_mode_under_restrictive_umask() {
         const CHILD: &str = "NAMEDROP_TEST_REX_CONFIG_MODE";
         if std::env::var_os(CHILD).is_none() {
@@ -785,7 +791,7 @@ mod tests {
         let state = home.join("state");
         let config = home.join("init.lua");
         fs::write(&config, b"original\n").unwrap();
-        fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).unwrap();
+        crate::platform::fs::set_mode(&config, 0o644).unwrap();
         let lease = installed_runtime::packages::install_package_guard(
             Some(&home),
             &state,

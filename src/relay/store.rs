@@ -4,7 +4,7 @@
 use super::wire::{Lost, Outcome, Reply};
 use crate::StoreError;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 const FILE: &str = "relay.sqlite3";
 const VERSION: u32 = 4;
@@ -410,7 +410,7 @@ CREATE TABLE lost_told (
 /// Opens `path`, which only its owner may read.
 fn connect(path: &Path) -> Result<Connection, StoreError> {
     let connection = Connection::open(path)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    crate::platform::fs::set_mode(path, 0o600)?;
     connection.busy_timeout(Duration::from_secs(2))?;
     Ok(connection)
 }

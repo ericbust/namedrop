@@ -1,29 +1,45 @@
+#[cfg(unix)]
+use crate::platform::fs::MetadataExt;
+use crate::platform::fs::OpenOptionsExt;
 use std::{
-    ffi::{CStr, CString, OsString},
+    ffi::OsString,
     fs::{File, OpenOptions},
     io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+#[cfg(unix)]
+use std::{
+    ffi::{CStr, CString},
     os::{
         fd::{AsRawFd, FromRawFd, IntoRawFd},
-        unix::{
-            ffi::OsStringExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
+        unix::ffi::OsStringExt,
     },
-    path::{Path, PathBuf},
 };
 
 pub(super) struct Dir {
+    // Windows opens files in the spool by path, so only Unix reads this.
+    #[cfg_attr(windows, allow(dead_code))]
     file: File,
     pub path: PathBuf,
 }
 
-fn name(value: &str) -> io::Result<CString> {
-    if value.is_empty() || value.contains('/') || value == "." || value == ".." {
+/// A spool filename: one path component, never `.` or `..`.
+fn valid(value: &str) -> io::Result<&str> {
+    // Windows also takes `\` as a separator, and refuses a NUL itself. On
+    // Unix, `CString` refuses a NUL.
+    let windows_only = cfg!(windows) && (value.contains('\\') || value.contains('\0'));
+    if value.is_empty() || value.contains('/') || windows_only || value == "." || value == ".." {
         return Err(io::Error::other("invalid spool filename"));
     }
-    CString::new(value).map_err(io::Error::other)
+    Ok(value)
 }
 
+#[cfg(unix)]
+fn name(value: &str) -> io::Result<CString> {
+    CString::new(valid(value)?).map_err(io::Error::other)
+}
+
+#[cfg(unix)]
 fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
     if result == -1 {
         Err(io::Error::last_os_error())
@@ -32,6 +48,7 @@ fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
     }
 }
 
+#[cfg(unix)]
 impl Dir {
     pub fn open(path: &Path) -> io::Result<Self> {
         if path
@@ -45,7 +62,11 @@ impl Dir {
         let path: PathBuf = path.components().collect();
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .custom_flags(
+                crate::platform::fs::O_DIRECTORY
+                    | crate::platform::fs::O_NOFOLLOW
+                    | crate::platform::fs::O_CLOEXEC,
+            )
             .open(&path)?;
         Ok(Self { file, path })
     }
@@ -279,20 +300,195 @@ impl Dir {
     }
 }
 
+/// How a Windows spool record is opened, in place of `openat`'s flags.
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    /// Read and write, created when missing: a lock.
+    Lock,
+    /// Write a record that must not exist yet.
+    CreateNew,
+}
+
+/// The Windows spool names each entry by its path under the directory it
+/// opened. Windows can't open relative to a directory handle through the
+/// calls Namedrop makes, so a directory replaced after it was opened is not
+/// detected, which `docs/windows.md` lists. Windows needs no directory sync
+/// for a rename or a link to last.
+#[cfg(windows)]
+impl Dir {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(io::Error::other(
+                "spool directory cannot contain parent components",
+            ));
+        }
+        let path: PathBuf = path.components().collect();
+        let file = open_directory(&path)?;
+        Ok(Self { file, path })
+    }
+
+    pub fn child(&self, leaf: &str) -> io::Result<Self> {
+        let path = self.path.join(valid(leaf)?);
+        let file = match open_directory(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match std::fs::create_dir(&path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                open_directory(&path)?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(Self { file, path })
+    }
+
+    fn regular(&self, leaf: &str, access: Access) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        match access {
+            Access::Read => options.read(true),
+            Access::Lock => options.read(true).write(true).create(true),
+            Access::CreateNew => options.write(true).create_new(true),
+        };
+        let file = options
+            .custom_flags(crate::platform::fs::O_NOFOLLOW)
+            .open(self.path.join(valid(leaf)?))?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "deferred record is not a regular file",
+            ));
+        }
+        Ok(file)
+    }
+
+    pub fn lock(&self, leaf: &str) -> io::Result<File> {
+        match self.regular(leaf, Access::Lock) {
+            Ok(file) => Ok(file),
+            Err(error) => {
+                if error.kind() == io::ErrorKind::InvalidData
+                    || error.kind() == io::ErrorKind::IsADirectory
+                {
+                    self.remove(leaf)?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub fn read(&self, leaf: &str) -> io::Result<Vec<u8>> {
+        let mut file = self.regular(leaf, Access::Read)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn check_regular(&self, leaf: &str) -> io::Result<()> {
+        self.regular(leaf, Access::Read).map(drop)
+    }
+
+    pub fn contains(&self, leaf: &str) -> io::Result<bool> {
+        match std::fs::symlink_metadata(self.path.join(valid(leaf)?)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn remove(&self, leaf: &str) -> io::Result<()> {
+        let path = self.path.join(valid(leaf)?);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        // A link to a directory is removed as a directory, and never followed.
+        let removed = if metadata.is_dir() {
+            std::fs::remove_dir(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match removed {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    pub fn publish(&self, leaf: &str, bytes: &[u8], temporary: &str) -> io::Result<()> {
+        let destination = self.path.join(valid(leaf)?);
+        let source = self.path.join(valid(temporary)?);
+        let mut file = self.regular(temporary, Access::CreateNew)?;
+        let result = (|| {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            match std::fs::hard_link(&source, &destination) {
+                Ok(()) => self.check_publication(leaf),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    self.check_publication(leaf)
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        drop(file);
+        self.remove(temporary)?;
+        result
+    }
+
+    /// Removes a published record that isn't a regular file.
+    fn check_publication(&self, leaf: &str) -> io::Result<()> {
+        let result = self.regular(leaf, Access::Read).map(drop);
+        if result.is_err() {
+            self.remove(leaf)?;
+        }
+        result
+    }
+
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        std::fs::rename(self.path.join(valid(from)?), self.path.join(valid(to)?))
+    }
+
+    pub fn entries(&self) -> io::Result<Vec<OsString>> {
+        std::fs::read_dir(&self.path)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+}
+
+#[cfg(windows)]
+fn open_directory(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(crate::platform::fs::O_DIRECTORY | crate::platform::fs::O_NOFOLLOW)
+        .open(path)?;
+    if !file.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "spool entry is not a directory",
+        ));
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn permission_denied_does_not_unlink_existing_lock() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::platform::fs::MetadataExt;
         let root =
             std::env::temp_dir().join(format!("namedrop-lock-permission-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("worker.lock");
         std::fs::write(&path, b"held lock").unwrap();
         let inode = std::fs::metadata(&path).unwrap().ino();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        crate::platform::fs::set_mode(&path, 0o400).unwrap();
         let error = Dir::open(&root).unwrap().lock("worker.lock").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
@@ -302,9 +498,12 @@ mod tests {
 
     #[test]
     fn state_leaf_aliases_are_refused_but_parent_aliases_work() {
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
         let root = std::env::temp_dir().join(format!("namedrop-dir-leaf-{}", std::process::id()));
         std::fs::create_dir_all(root.join("state")).unwrap();
-        std::os::unix::fs::symlink(root.join("state"), root.join("leaf")).unwrap();
+        crate::platform::fs::symlink(root.join("state"), root.join("leaf")).unwrap();
         for suffix in ["", "/", "/."] {
             assert!(
                 Dir::open(&PathBuf::from(format!(
@@ -314,7 +513,7 @@ mod tests {
                 .is_err()
             );
         }
-        std::os::unix::fs::symlink(&root, root.join("parent")).unwrap();
+        crate::platform::fs::symlink(&root, root.join("parent")).unwrap();
         let dir = Dir::open(&root.join("parent/state")).unwrap();
         dir.publish("record", b"owned", ".temporary").unwrap();
         assert_eq!(std::fs::read(root.join("state/record")).unwrap(), b"owned");
@@ -322,6 +521,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // makes a FIFO
     fn refused_publication_targets_are_unlinked_without_touching_their_target() {
         let root =
             std::env::temp_dir().join(format!("namedrop-dir-publish-{}", std::process::id()));
@@ -341,7 +541,7 @@ mod tests {
                     0
                 );
             } else {
-                std::os::unix::fs::symlink(root.join("victim"), root.join("record")).unwrap();
+                crate::platform::fs::symlink(root.join("victim"), root.join("record")).unwrap();
             }
             assert!(dir.publish("record", b"owned", ".temporary").is_err());
             assert!(std::fs::symlink_metadata(root.join("record")).is_err());
@@ -354,6 +554,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows opens a spool by path, not through the held directory (docs/windows.md)"
+    )]
     fn descriptor_stays_in_original_directory_after_name_is_replaced() {
         let root = std::env::temp_dir().join(format!("namedrop-dir-swap-{}", std::process::id()));
         std::fs::create_dir_all(root.join("queue")).unwrap();
@@ -361,7 +565,7 @@ mod tests {
         let dir = Dir::open(&root.join("queue")).unwrap();
         std::fs::write(root.join("victim/record"), b"untouched").unwrap();
         std::fs::rename(root.join("queue"), root.join("original")).unwrap();
-        std::os::unix::fs::symlink(root.join("victim"), root.join("queue")).unwrap();
+        crate::platform::fs::symlink(root.join("victim"), root.join("queue")).unwrap();
         dir.publish("record", b"owned", ".temporary").unwrap();
         assert_eq!(dir.read("record").unwrap(), b"owned");
         assert!(dir.entries().unwrap().contains(&OsString::from("record")));

@@ -1,3 +1,5 @@
+// Unix PTY fixtures. Windows uses a real Herdr terminal in tests/herdr_windows_live.py.
+#![cfg(unix)]
 #![cfg(feature = "test-support")]
 
 #[path = "support/binary.rs"]
@@ -1556,10 +1558,9 @@ fn input_refuses_wrong_binding_changed_session_and_offline_pane() {
 /// lock, `json` for its input ownership marker.
 fn pane_effects_file(f: &Fixture, pane: &str, extension: &str) -> std::path::PathBuf {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
     let directory = f.state.join("pane-effects");
     fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&directory, 0o700).unwrap();
     let key = namedrop::lower_hex(&Sha256::digest(
         serde_json::to_vec(&("socket-a", pane)).unwrap(),
     ));
@@ -1568,7 +1569,7 @@ fn pane_effects_file(f: &Fixture, pane: &str, extension: &str) -> std::path::Pat
 
 /// Takes the pane lock a delivery takes before it types into `pane`.
 fn hold_pane_lock(f: &Fixture, pane: &str) -> fs::File {
-    use std::os::unix::fs::OpenOptionsExt;
+    use namedrop::platform::fs::OpenOptionsExt;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1710,7 +1711,7 @@ fn a_key_posted_while_a_delivery_finishes_answers_busy_and_never_lands_after_it(
 
 #[test]
 fn a_line_belongs_to_the_turn_of_the_survey_taken_just_before_it_is_sent() {
-    use std::os::unix::fs::OpenOptionsExt;
+    use namedrop::platform::fs::OpenOptionsExt;
     let delivery = json!({"Delivery":{
         "namespace":{"session_socket_id":"socket-a","space_id":"w1"},
         "attempt_id":"attempt-1",
@@ -1820,14 +1821,13 @@ fn input_while_sqlite_is_locked_answers_a_store_busy_503_and_sends_nothing() {
 
 #[test]
 fn input_refuses_an_unsafe_pane_lock_directory_and_sends_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let server = Server::start(&f);
     let target = input_path("socket-a", "w1", "lead");
     let continuity = live_continuity(&server, &path("socket-a", "w1", "lead"));
     let directory = f.state.join("pane-effects");
     fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
+    namedrop::platform::fs::set_mode(&directory, 0o777).unwrap();
     for body in [
         json!({"kind":"key","key":"Enter","continuity":continuity}),
         json!({"kind":"text","text":"continue","continuity":continuity}),
@@ -1835,7 +1835,7 @@ fn input_refuses_an_unsafe_pane_lock_directory_and_sends_nothing() {
         assert_eq!(post_input(&server, &target, &body).status, 503, "{body}");
     }
     assert_eq!(sent_inputs(&f), Vec::<Value>::new());
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&directory, 0o700).unwrap();
     assert_eq!(
         post_input(
             &server,

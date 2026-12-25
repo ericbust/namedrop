@@ -1,6 +1,5 @@
 """Detached, read-only GitHub version probe. Its only output is the local cache."""
 
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -12,6 +11,11 @@ import sys
 import tempfile
 import time
 import urllib.request
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 DAY_MS = 86_400_000
 LIMIT = 65_536
@@ -256,16 +260,29 @@ def atomic_write(path, value):
             temporary.unlink(missing_ok=True)
 
 
+def windows_release(root):
+    sys.path.insert(0, str(root / 'scripts'))
+    import update_windows
+    # Only offer a release whose manifest lists both Windows assets.
+    result = update_windows.update_windows(dest=root, check_only=True, timeout=8)
+    return result['target_version']
+
+
 def check(state, settings, now=None, lookup_registration=registration,
-          lookup_commit=remote_commit, lookup_version=remote_version):
+          lookup_commit=remote_commit, lookup_version=remote_version,
+          windows_root=None, lookup_windows=windows_release):
     if not enabled(settings):
         return
     now = int(time.time() * 1000) if now is None else now
     state.mkdir(parents=True, exist_ok=True)
     with (state / 'update-check.lock').open('a') as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            if os.name == 'nt':
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
             return
         path = state / 'update-check.json'
         try:
@@ -279,6 +296,22 @@ def check(state, settings, now=None, lookup_registration=registration,
         cache = dict(schema_version=1, checked_at=now, source=None,
                      remote_commit=None, remote_version=None, last_success_at=None, last_error=None)
         try:
+            if windows_root is not None:
+                cache['source'] = {'kind': 'windows', 'root': str(windows_root)}
+                if (previous.get('source') == cache['source']
+                        and version(previous.get('remote_version'))
+                        and type(previous.get('last_success_at')) is int):
+                    for key in ('remote_version', 'last_success_at'):
+                        cache[key] = previous[key]
+                try:
+                    available = lookup_windows(windows_root)
+                    if not version(available):
+                        raise ValueError('Invalid Windows release version')
+                    cache.update(remote_version=available, last_success_at=now)
+                except Exception as error:
+                    cache['last_error'] = ''.join(c for c in str(error) if c.isprintable())[:512]
+                atomic_write(path, cache)
+                return
             owned = standalone(state)
             source = standalone_source(state) if owned else source_from_registration(lookup_registration())
             cache['source'] = source
@@ -311,6 +344,7 @@ def check(state, settings, now=None, lookup_registration=registration,
 
 if __name__ == '__main__':
     try:
-        check(Path(sys.argv[1]), Path(sys.argv[2]))
+        check(Path(sys.argv[1]), Path(sys.argv[2]),
+              windows_root=Path(sys.argv[3]) if os.name == "nt" else None)
     except (OSError, ValueError):
         pass

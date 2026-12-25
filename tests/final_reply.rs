@@ -62,7 +62,7 @@ impl TestDirectory {
         // The script Herdr reports the repository by this path, and a binary
         // run there reads its directory as the system spells it: under
         // `/private` on macOS, where the temporary directory is a symlink.
-        let root = fs::canonicalize(root).unwrap();
+        let root = namedrop::platform::fs::canonicalize(root).unwrap();
         let (repo, state, home) = (root.join("repo"), root.join("state"), root.join("home"));
         for path in [&repo, &state, &home] {
             fs::create_dir_all(path).unwrap();
@@ -884,10 +884,14 @@ fn a_delivery_that_shows_another_line_keeps_todays_commands() {
 }
 
 /// One installed hook the host started, and the descriptor whose end of file
-/// means the hook and any worker it detached have exited.
+/// means the hook and any worker it detached have exited. On Windows it is a
+/// pipe whose inheritable write end the hook and its workers hold.
 struct RunningHook {
     child: std::process::Child,
+    #[cfg(unix)]
     done: std::os::unix::net::UnixStream,
+    #[cfg(windows)]
+    done: std::io::PipeReader,
 }
 
 impl RunningHook {
@@ -902,6 +906,24 @@ impl RunningHook {
         output
     }
 
+    #[cfg(windows)]
+    fn wait(mut self) {
+        self.output();
+        let mut done = self.done;
+        let (read, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = read.send(std::io::Read::read(&mut done, &mut [0]).map_err(|e| e.to_string()));
+        });
+        assert_eq!(
+            finished
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("the hook's worker outlived its deadline"),
+            Ok(0),
+            "the hook's worker outlived its deadline"
+        );
+    }
+
+    #[cfg(unix)]
     fn wait(mut self) {
         self.output();
         // macOS refuses a socket option with EINVAL once the peer has closed, and
@@ -1023,11 +1045,33 @@ else:
         hook: &str,
         payload: Value,
     ) -> RunningHook {
+        #[cfg(windows)]
+        let (done, lifetime) = {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+            let (done, lifetime) = std::io::pipe().unwrap();
+            // The hook and its detached worker inherit the write end, so the
+            // read end's end of file means both have exited.
+            // SAFETY: the handle is open for the call; it only gains a flag.
+            let marked = unsafe {
+                SetHandleInformation(
+                    lifetime.as_raw_handle(),
+                    HANDLE_FLAG_INHERIT,
+                    HANDLE_FLAG_INHERIT,
+                )
+            };
+            assert_ne!(marked, 0, "{}", std::io::Error::last_os_error());
+            (done, lifetime)
+        };
+        #[cfg(unix)]
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        #[cfg(unix)]
         let (done, lifetime) = std::os::unix::net::UnixStream::pair().unwrap();
+        #[cfg(unix)]
         let lifetime_fd = lifetime.as_raw_fd();
         // The hook and its detached worker inherit this descriptor, so its
         // end of file means both have exited.
+        #[cfg(unix)]
         unsafe {
             command.pre_exec(move || {
                 let flags = libc::fcntl(lifetime_fd, libc::F_GETFD);
@@ -1061,6 +1105,7 @@ else:
 /// The installed Stop hook and its detached worker run the same CLI pipeline
 /// as the agent's own bound line, against a Herdr that answers like the space.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_installed_stop_hook_settles_through_the_cli_pipeline() {
     let space = Space::new();
     dispatch::message(
@@ -1102,6 +1147,7 @@ fn neutral(space: &Space, pane: &str) -> Command {
 /// The Stop hook finds its claim under `NAMEDROP_ENDPOINT` alone and settles
 /// the delivery from the final answer.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_installed_stop_hook_settles_under_neutral_names() {
     let space = Space::new();
     dispatch::message(
@@ -2616,6 +2662,7 @@ impl Space {
 /// A Stop hook the host runs again for the same turn, at once or after the
 /// first worker died before it recorded the claim, settles the delivery once.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_retried_stop_hook_settles_the_delivery_once() {
     let space = Space::new();
     let ask = space.armed_ask();
@@ -2734,6 +2781,7 @@ fn an_explicit_settle_leaves_the_stop_hook_nothing_to_do() {
 /// inbox` hands it back to that session in a later turn, and its bound reply
 /// settles it once however often the agent runs it.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_delivery_whose_stop_never_ran_stays_in_the_inbox_until_settled_once() {
     let space = Space::new();
     let ask = space.armed_ask();
@@ -2878,6 +2926,7 @@ fn a_leading_mention_prompt_keeps_the_way_back() {
 /// text that Stop carried is not the final message. Namedrop settles at the
 /// turn's next Stop, with the text the turn really ended on.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_stop_another_hook_blocked_settles_at_the_turns_next_stop() {
     let space = Space::new();
     space.armed_ask();
@@ -2979,6 +3028,7 @@ fn a_stop_another_hook_blocked_settles_at_the_turns_next_stop() {
 /// after the turn's text changed. The delivery still gets one answer: the
 /// first Stop's.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_retried_stop_with_other_text_settles_the_delivery_once() {
     let space = Space::new();
     let ask = space.armed_ask();
@@ -3075,8 +3125,8 @@ fn a_typed_prompt_after_an_armed_or_held_claim_is_never_sent() {
 
 #[test]
 fn a_doctor_note_records_its_turn_and_preserves_held_delivery_guidance() {
+    use namedrop::platform::fs::OpenOptionsExt;
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::OpenOptionsExt;
 
     for large in [false, true] {
         let space = Space::new();
@@ -3226,6 +3276,7 @@ fn a_doctor_note_records_its_turn_and_preserves_held_delivery_guidance() {
 /// Automatic Reply Limit: the reply that reaches it pauses the thread and
 /// holds the answer.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_stop_workers_pipeline_spends_the_automatic_reply_limit() {
     let space = Space::new();
     space.armed_ask();
@@ -3907,6 +3958,7 @@ fn a_tracked_stop_that_misses_the_claims_lock_warns_the_person() {
 
 /// The worker's deadline ends it mid-settle, with no chance to save its claim.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_tracked_stop_worker_that_hits_its_deadline_warns_the_person() {
     let space = Space::new();
     space.armed_tracked_ask();
@@ -4305,6 +4357,7 @@ fn a_notice_queued_into_a_typed_turn_shows_the_held_deliverys_line_instead() {
 /// A turn that answers a delivery of its own never also answers one held on a
 /// task whose notice it got, so one final message reaches one thread.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_turn_with_its_own_delivery_leaves_the_held_one_held() {
     let space = Space::new();
     let first = space.held_on_first_task();
@@ -4450,6 +4503,7 @@ impl Space {
 /// final report comes as a hand-back, and that turn's final message answers
 /// the delivery, once.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_notice_that_a_subagent_only_paused_keeps_the_delivery_held_until_its_hand_back() {
     let space = Space::new();
     space.held_through_an_interim_notice();
@@ -4491,6 +4545,7 @@ fn a_notice_that_a_subagent_only_paused_keeps_the_delivery_held_until_its_hand_b
 /// Code's Stop no longer lists the subagent, only its shell. The notice is in
 /// the transcript's queue log, so the answer is held all the same.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_subagent_that_pauses_before_its_turns_stop_holds_the_answer() {
     let space = Space::new();
     space.armed_ask();
@@ -4536,6 +4591,7 @@ fn a_subagent_that_pauses_before_its_turns_stop_holds_the_answer() {
 /// turn does not answer: the paused subagent has not reported, though Claude
 /// Code lists neither as running. The paused one's hand-back answers, once.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_paused_subagent_holds_the_answer_while_another_subagent_hands_back() {
     let space = Space::new();
     space.armed_ask();
@@ -4602,6 +4658,7 @@ fn a_paused_subagent_holds_the_answer_while_another_subagent_hands_back() {
 /// report is not handed back, that turn's final message answers the delivery,
 /// once.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_same_tasks_notice_without_the_interim_mark_answers_the_held_delivery_once() {
     let space = Space::new();
     let way_back = space.held_through_an_interim_notice();
@@ -4836,6 +4893,7 @@ fn a_turn_that_carries_an_explicit_delivery_wakes_no_held_one() {
 /// The prompt that carries a held delivery's notice hides that delivery's way
 /// back, so the Stop must answer it even when it can't read the notice itself.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_held_delivery_its_notice_prompt_promised_wakes_when_the_stop_cannot_read() {
     let space = Space::new();
     space.held_on_first_task();
@@ -4867,7 +4925,7 @@ fn a_stop_no_held_delivery_can_wake_on_starts_no_worker() {
     space.append_transcript(&recorded_turn("prompt-wait", "typed-turn"));
     // Every worker saves the claims by renaming a new file over them.
     let saved = || {
-        use std::os::unix::fs::MetadataExt;
+        use namedrop::platform::fs::MetadataExt;
         fs::metadata(space.claims_file()).unwrap().ino()
     };
     let before = saved();
@@ -5157,6 +5215,7 @@ fn a_held_answer_whose_pane_is_closed_warns_once_until_acknowledged() {
 /// then the same session again, can still answer: the warning goes away and
 /// the held answer arrives.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_held_answer_whose_session_comes_back_stops_warning_and_still_arrives() {
     let space = Space::new();
     let ask = space.held_on_first_task();
@@ -5250,6 +5309,7 @@ fn a_held_answer_whose_woken_turn_says_nothing_warns_as_unanswered() {
 /// The held answer arrives when the work ends, and the person was never told
 /// it was missing.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_held_answer_that_arrives_later_never_warns() {
     let space = Space::new();
     let ask = space.held_on_first_task();
@@ -6447,7 +6507,9 @@ impl Space {
     /// a shell as the agent runs it. The line names this test process as its
     /// executable, so the built binary stands in for that one word.
     fn run_printed_inbox(&self, line: &str) -> Vec<String> {
-        let own = std::env::current_exe().and_then(fs::canonicalize).unwrap();
+        let own = std::env::current_exe()
+            .and_then(namedrop::platform::fs::canonicalize)
+            .unwrap();
         let rest = line
             .strip_prefix(&format!("'{}' ", own.display()))
             .unwrap_or_else(|| panic!("the line does not start with its executable: {line}"));
@@ -6501,6 +6563,7 @@ fn left_open_shown(context: &str) -> Vec<&str> {
 /// few, counts the rest and gives the line that prints them. A delivery's own
 /// settling lines always come through.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn many_deliveries_left_open_stay_within_what_the_host_keeps_whole() {
     let space = Space::new();
     let left = space.asks_left_open(24);
@@ -6786,6 +6849,7 @@ fn claude_paste_marks_around_a_pointer_still_authenticate() {
 /// dispatch the pointer already spent, or the Stop would send a status as the
 /// reply. An envelope stands only for an attempt with no pointer.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn pasting_the_inbox_envelope_of_a_pointer_delivery_never_attests_or_arms() {
     let space = Space::new();
     let ask = space.armed_ask();
@@ -6964,6 +7028,7 @@ fn a_rebuilt_context_is_told_which_deliveries_are_still_open_and_how_to_read_the
 /// reading the pane as working and sends no status change. The Stop itself
 /// starts the drain, which types the queued mail into the empty prompt box.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_claude_stop_with_background_agents_running_takes_mail_queued_during_the_turn() {
     let space = Space::new();
     fs::write(space.directory.root.join("reviewer-status"), "working").unwrap();
@@ -7047,6 +7112,7 @@ fn a_claude_stop_with_background_agents_running_takes_mail_queued_during_the_tur
 /// its directory. The mention reaches its idle recipient with no other
 /// command.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_prompt_hook_wakes_the_space_its_mention_went_to() {
     let space = Space::new();
     let mut command = space.command();
@@ -7069,6 +7135,7 @@ fn the_prompt_hook_wakes_the_space_its_mention_went_to() {
 /// inherited it, so the mention reaches its recipient even where Herdr places
 /// the directory in no space.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_prompt_hook_s_wake_keeps_a_space_named_without_a_socket() {
     let space = Space::new();
     fs::write(space.directory.root.join("default-socket"), "socket-a").unwrap();
@@ -7093,6 +7160,7 @@ fn the_prompt_hook_s_wake_keeps_a_space_named_without_a_socket() {
 /// block's stale Herdr names. The send's own mailbox worker is gone before the
 /// Stop, so only the Stop's wake can deliver the mail.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_stop_worker_wakes_the_space_its_hook_named_and_not_an_inherited_one() {
     let space = Space::new();
     fs::write(space.directory.root.join("reviewer-status"), "working").unwrap();
@@ -7245,6 +7313,7 @@ fn between_turns(phase: Option<namedrop::turn_phase::TurnPhase>) -> bool {
 /// so a session between turns, its background agents still running, keeps
 /// taking mail.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_mention_namedrop_sends_keeps_the_session_between_turns() {
     let space = Space::new();
     space.reviewer_edge(namedrop::turn_phase::TurnEdge::Stop, now_ms() - 1_000);
@@ -7274,6 +7343,7 @@ fn a_mention_namedrop_sends_keeps_the_session_between_turns() {
 /// it. Namedrop deletes it, then types the answer into the empty box as a
 /// prompt of its own.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_answer_to_a_mention_typed_in_a_claude_pane_goes_into_a_box_cleared_of_the_mention() {
     let space = Space::new();
     let mut command = space.command();

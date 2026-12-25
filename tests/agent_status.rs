@@ -317,7 +317,10 @@ impl Drop for Fixture {
 fn shortcut_and_package_contract() {
     let fixture = Fixture::new();
     let path = fixture.0.join("config.toml");
-    let before = "# keep this comment\n[theme]\nname = 'existing'\n\n[[keys.command]]\nkey = 'prefix+shift+i'\ntype = 'plugin_action'\ncommand = 'namedrop.name-agent'\n";
+    let before = format!(
+        "# keep this comment\n[theme]\nname = 'existing'\n\n[[keys.command]]\nkey = 'prefix+shift+i'\ntype = 'plugin_action'\ncommand = '{}'\n",
+        crate::binary::herdr_entry("namedrop.name-agent")
+    );
     fs::write(&path, before).unwrap();
     let output = fixture.install();
     assert!(
@@ -332,18 +335,24 @@ fn shortcut_and_package_contract() {
     let commands = parsed["keys"]["command"].as_array_of_tables().unwrap();
     let bound: Vec<_> = commands
         .iter()
-        .map(|binding| (binding["key"].as_str(), binding["command"].as_str()))
+        .map(|binding| {
+            (
+                binding["key"].as_str().unwrap(),
+                binding["command"].as_str().unwrap().to_owned(),
+            )
+        })
         .collect();
     // The existing Name binding is kept as it was; only the missing ones are added.
     assert_eq!(
         bound,
         [
-            (Some("prefix+shift+i"), Some("namedrop.name-agent")),
-            (Some("prefix+shift+s"), Some("namedrop.agent-status")),
-            (Some("prefix+shift+m"), Some("namedrop.manage-addresses")),
-            (Some("prefix+shift+h"), Some("namedrop.doctor")),
-            (Some("prefix+shift+o"), Some("namedrop.tour")),
+            ("prefix+shift+i", "namedrop.name-agent"),
+            ("prefix+shift+s", "namedrop.agent-status"),
+            ("prefix+shift+m", "namedrop.manage-addresses"),
+            ("prefix+shift+h", "namedrop.doctor"),
+            ("prefix+shift+o", "namedrop.tour"),
         ]
+        .map(|(key, action)| (key, crate::binary::herdr_entry(action)))
     );
     assert!(fixture.install().status.success());
     assert_eq!(
@@ -383,6 +392,7 @@ fn shortcut_and_package_contract() {
                 "namedrop.doctor",
                 "namedrop.tour"
             ]
+            .map(crate::binary::herdr_entry)
         );
         let original = conflict.parse::<toml_edit::DocumentMut>().unwrap();
         assert_eq!(
@@ -475,6 +485,7 @@ fn synthetic_worker_reliability_probe() {
 #[test]
 /// An empty `NO_COLOR` is unset by the convention, so the error screen keeps
 /// its colour; and since its footer says any key closes, `x` closes it.
+#[cfg_attr(windows, ignore = "uses Python Unix pseudo-terminals")]
 fn an_empty_no_color_keeps_status_error_colour_and_any_key_closes_it() {
     let output = binary::command("/usr/bin/python3")
         .env("NO_COLOR", "")

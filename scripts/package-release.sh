@@ -80,13 +80,18 @@ for doc in operations compatibility releasing herdr herdr-app rex rex-reference 
 done
 chmod 755 "$package/bin/namedrop" "$package/scripts/setup.sh" "$package/scripts/install.sh" "$package/scripts/update.sh"
 # Keep one manifest source. A released package has no build step, runs the
-# bundled bin/namedrop through run.sh, and declares only its own platform.
+# bundled bin/namedrop through run.sh, and declares only its own platform: it
+# drops each entry whose platforms leave out this one, and the platforms of
+# the entries it keeps. Comments belong to the entry after them.
 awk -v platform="$platform" '
-  /^\[\[build\]\]/ {skip=1; next}
-  skip && /^\[/ {skip=0}
-  skip {next}
-  /^platforms = / {print "platforms = [\"" platform "\"]"; next}
-  {print}
+  function flush() { if (keep) kept = kept entry; entry = "" }
+  /^\[\[/ { flush(); keep = $0 != "[[build]]"; entry = comments $0 "\n"; comments = ""; tables = 1; next }
+  !tables && /^platforms = / { print "platforms = [\"" platform "\"]"; next }
+  !tables { print; next }
+  /^#/ { comments = comments $0 "\n"; next }
+  /^platforms = / { if (index($0, "\"" platform "\"") == 0) keep = 0; next }
+  { entry = entry $0 "\n" }
+  END { flush(); sub(/\n+$/, "\n", kept); printf "%s", kept }
 ' "$namedrop_root/herdr-plugin.toml" > "$package/herdr-plugin.toml"
 (
   cd "$package"

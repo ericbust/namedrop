@@ -120,7 +120,7 @@ fn run_shell(command: &str) -> Result<(i32, String), String> {
     let status = child.wait().map_err(|e| e.to_string())?;
     let stdout = out.join().map_err(|_| "stdout reader failed")??;
     let stderr = err.join().map_err(|_| "stderr reader failed")??;
-    use std::os::unix::process::ExitStatusExt;
+    use crate::platform::process::ExitStatusExt;
     Ok((
         status
             .code()
@@ -215,7 +215,7 @@ pub fn verify_inherited_pane(
         )
     })?;
     let caller = std::process::id();
-    if ancestor_pids(caller).any(|pid| pid == shell_pid) {
+    if own_ancestor_pids().any(|pid| pid == shell_pid) {
         return Ok(());
     }
     if agent_session_ids.iter().any(|session| {
@@ -241,9 +241,12 @@ pub fn verify_inherited_pane(
     ))
 }
 
-/// The ancestors of `pid`, nearest first, at most 1024 of them.
-pub(crate) fn ancestor_pids(pid: u32) -> impl Iterator<Item = u32> {
-    std::iter::successors(parent_pid(pid), |pid| parent_pid(*pid)).take(1024)
+/// This process's ancestors, nearest first, at most 1024 of them.
+pub(crate) fn own_ancestor_pids() -> impl Iterator<Item = u32> {
+    #[cfg(windows)]
+    return crate::mux::processes::own_ancestors().into_iter();
+    #[cfg(not(windows))]
+    std::iter::successors(parent_pid(std::process::id()), |pid| parent_pid(*pid)).take(1024)
 }
 
 /// The pids the host reports in a pane's foreground process group, or `None`
@@ -262,7 +265,7 @@ pub(crate) fn foreground_process_ids(mux: &impl MuxRead, pane_id: &str) -> Optio
 /// spans the process's `exec` splices the old argv with the new one.
 #[cfg(target_os = "linux")]
 pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
-    use std::os::unix::fs::FileExt;
+    use crate::platform::fs::FileExt;
     let file = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
     let mut buffer = vec![0; 4096];
     loop {
@@ -326,6 +329,306 @@ pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
     (arguments.len() == argc).then_some(arguments)
 }
 
+/// A process's argv, or `None` when the process is gone or unreadable.
+///
+/// Queries the command line through a `PROCESS_QUERY_LIMITED_INFORMATION`
+/// handle via `NtQueryInformationProcess(ProcessCommandLineInformation)` and
+/// splits it with `CommandLineToArgvW`, without `ReadProcessMemory` or debug
+/// privileges, failing closed on any error or malformed kernel reply.
+#[cfg(windows)]
+pub(crate) fn process_arguments(pid: u32) -> Option<Vec<String>> {
+    windows_cmdline::process_arguments(pid)
+}
+
+#[cfg(windows)]
+mod windows_cmdline {
+    use std::ffi::c_void;
+    use std::mem::{align_of, size_of};
+    use std::ptr;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// `PROCESSINFOCLASS::ProcessCommandLineInformation` (Windows 8.1+).
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+    const STATUS_SUCCESS: i32 = 0;
+    const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
+
+    /// Initial query buffer size in bytes (covers typical command lines in one call).
+    const INITIAL_BUFFER_BYTES: usize = 4096;
+    /// Hard upper bound in bytes for a single command-line query.
+    /// A `UNICODE_STRING` holds at most `u16::MAX` bytes of UTF-16 data plus header.
+    const MAX_BUFFER_BYTES: usize = 128 * 1024;
+    /// Maximum query attempts when growing the buffer to fit `return_length`.
+    const MAX_QUERY_ATTEMPTS: usize = 3;
+
+    type NtQueryInformationProcessFn =
+        unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub(super) struct UnicodeString {
+        pub(super) length: u16,
+        pub(super) maximum_length: u16,
+        pub(super) buffer: *const u16,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn CommandLineToArgvW(lp_cmd_line: *const u16, p_num_args: *mut i32) -> *mut *mut u16;
+    }
+
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid non-null process handle returned by `OpenProcess`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    struct LocalAllocGuard(*mut c_void);
+    impl Drop for LocalAllocGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a non-null buffer allocated by `CommandLineToArgvW`
+            // that must be freed with `LocalFree`.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+
+    fn nt_query_information_process() -> Option<NtQueryInformationProcessFn> {
+        static FN: OnceLock<Option<NtQueryInformationProcessFn>> = OnceLock::new();
+        *FN.get_or_init(|| {
+            // "ntdll.dll\0" in UTF-16; ntdll is always loaded in every Windows process.
+            const NTDLL: [u16; 10] = [
+                b'n' as u16,
+                b't' as u16,
+                b'd' as u16,
+                b'l' as u16,
+                b'l' as u16,
+                b'.' as u16,
+                b'd' as u16,
+                b'l' as u16,
+                b'l' as u16,
+                0,
+            ];
+            // SAFETY: `NTDLL` is a NUL-terminated UTF-16 module name.
+            let module = unsafe { GetModuleHandleW(NTDLL.as_ptr()) };
+            if module.is_null() {
+                return None;
+            }
+            // SAFETY: `module` is a valid module handle and the symbol name is NUL-terminated.
+            let proc =
+                unsafe { GetProcAddress(module, c"NtQueryInformationProcess".as_ptr().cast()) };
+            if proc.is_null() {
+                return None;
+            }
+            // SAFETY: `NtQueryInformationProcess` in `ntdll.dll` uses the `system`
+            // calling convention with the signature of `NtQueryInformationProcessFn`.
+            Some(unsafe { std::mem::transmute::<*const c_void, NtQueryInformationProcessFn>(proc) })
+        })
+    }
+
+    pub(super) fn process_arguments(pid: u32) -> Option<Vec<String>> {
+        if pid == 0 {
+            return None;
+        }
+        let query = nt_query_information_process()?;
+        // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` requests
+        // only limited query access (no VM read or debug privileges) and returns
+        // null on failure.
+        let raw_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if raw_handle.is_null() {
+            return None;
+        }
+        let handle = OwnedHandle(raw_handle);
+
+        let command_line = query_command_line_utf16(handle.0, query)?;
+        split_windows_command_line(&command_line)
+    }
+
+    fn words_for_bytes(bytes: usize) -> Option<usize> {
+        if bytes == 0 || bytes > MAX_BUFFER_BYTES {
+            return None;
+        }
+        let word = size_of::<usize>();
+        let words = bytes.div_ceil(word);
+        let actual_bytes = words.checked_mul(word)?;
+        (actual_bytes <= MAX_BUFFER_BYTES).then_some(words)
+    }
+
+    fn query_command_line_utf16(
+        handle: HANDLE,
+        query: NtQueryInformationProcessFn,
+    ) -> Option<Vec<u16>> {
+        let mut requested_bytes = INITIAL_BUFFER_BYTES;
+        for _ in 0..MAX_QUERY_ATTEMPTS {
+            let words = words_for_bytes(requested_bytes)?;
+            let mut buffer = vec![0usize; words];
+            let buffer_bytes = buffer.len().checked_mul(size_of::<usize>())?;
+            let buffer_len_u32 = u32::try_from(buffer_bytes).ok()?;
+            let mut return_length: u32 = 0;
+
+            // SAFETY: `handle` is a valid process handle, `buffer` is pointer-aligned
+            // and writable for `buffer_len_u32` bytes, and `return_length` is valid.
+            let status = unsafe {
+                query(
+                    handle,
+                    PROCESS_COMMAND_LINE_INFORMATION,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_len_u32,
+                    &mut return_length,
+                )
+            };
+
+            if status == STATUS_SUCCESS {
+                let valid_bytes = usize::try_from(return_length).ok()?;
+                return extract_command_line_utf16(&buffer, valid_bytes);
+            }
+
+            if matches!(
+                status,
+                STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL | STATUS_BUFFER_OVERFLOW
+            ) {
+                let needed = usize::try_from(return_length).ok()?;
+                if needed == 0 || needed > MAX_BUFFER_BYTES {
+                    return None;
+                }
+                let next = needed
+                    .max(buffer_bytes.saturating_mul(2))
+                    .min(MAX_BUFFER_BYTES);
+                if next <= buffer_bytes {
+                    return None;
+                }
+                requested_bytes = next;
+                continue;
+            }
+
+            return None;
+        }
+        None
+    }
+
+    /// Validates the `UNICODE_STRING` returned by `ProcessCommandLineInformation`
+    /// inside `buffer` and copies out a NUL-terminated UTF-16 command line.
+    pub(super) fn extract_command_line_utf16(
+        buffer: &[usize],
+        return_length: usize,
+    ) -> Option<Vec<u16>> {
+        const {
+            assert!(align_of::<usize>() >= align_of::<UnicodeString>());
+        }
+        let buffer_bytes = buffer.len().checked_mul(size_of::<usize>())?;
+        let header_size = size_of::<UnicodeString>();
+        if return_length < header_size || return_length > buffer_bytes {
+            return None;
+        }
+        let base_addr = buffer.as_ptr() as usize;
+        let header_end = base_addr.checked_add(header_size)?;
+        let valid_end = base_addr.checked_add(return_length)?;
+
+        // SAFETY: `buffer` is aligned to `align_of::<usize>()` (at least
+        // `align_of::<UnicodeString>()`) and has at least `size_of::<UnicodeString>()` bytes.
+        let header = unsafe { ptr::read(buffer.as_ptr().cast::<UnicodeString>()) };
+        let byte_len = usize::from(header.length);
+        if byte_len == 0
+            || !byte_len.is_multiple_of(size_of::<u16>())
+            || header.maximum_length < header.length
+            || header.buffer.is_null()
+        {
+            return None;
+        }
+        let str_addr = header.buffer as usize;
+        if !str_addr.is_multiple_of(align_of::<u16>()) {
+            return None;
+        }
+        let str_end = str_addr.checked_add(byte_len)?;
+        if str_addr < header_end || str_end > valid_end {
+            return None;
+        }
+
+        let code_units = byte_len / size_of::<u16>();
+        // SAFETY: `header.buffer` is non-null, 2-byte aligned, and `[str_addr, str_end)`
+        // lies strictly within `buffer[..return_length]`.
+        let raw_units = unsafe { std::slice::from_raw_parts(header.buffer, code_units) };
+        if raw_units.first().copied().unwrap_or(0) == 0 {
+            return None;
+        }
+        let mut command_line = Vec::with_capacity(code_units.checked_add(1)?);
+        command_line.extend_from_slice(raw_units);
+        command_line.push(0);
+        Some(command_line)
+    }
+
+    /// Splits a NUL-terminated, non-empty UTF-16 Windows command line into argv
+    /// using `CommandLineToArgvW`.
+    pub(super) fn split_windows_command_line(command_line: &[u16]) -> Option<Vec<String>> {
+        if command_line.last().copied() != Some(0) {
+            return None;
+        }
+        // `CommandLineToArgvW` returns the caller's executable path for an empty
+        // string; reject empty, NUL-leading, or whitespace-only input so we fail closed.
+        if command_line
+            .iter()
+            .take_while(|&&unit| unit != 0)
+            .all(|&unit| unit == u16::from(b' ') || unit == u16::from(b'\t'))
+        {
+            return None;
+        }
+        let max_arg_units = command_line.len();
+        let mut argc: i32 = 0;
+        // SAFETY: `command_line` is non-empty and NUL-terminated UTF-16.
+        let argv_ptr = unsafe { CommandLineToArgvW(command_line.as_ptr(), &mut argc) };
+        if argv_ptr.is_null() {
+            return None;
+        }
+        let _guard = LocalAllocGuard(argv_ptr.cast());
+
+        let argc = usize::try_from(argc).ok()?;
+        if argc == 0 {
+            return None;
+        }
+        let mut args = Vec::with_capacity(argc);
+        for index in 0..argc {
+            // SAFETY: `CommandLineToArgvW` populated `argc` pointers at `argv_ptr`.
+            let arg_ptr = unsafe { *argv_ptr.add(index) };
+            if arg_ptr.is_null() {
+                return None;
+            }
+            let mut len = 0;
+            loop {
+                if len >= max_arg_units {
+                    return None;
+                }
+                // SAFETY: `arg_ptr` points to a NUL-terminated UTF-16 string allocated
+                // by `CommandLineToArgvW` whose length cannot exceed the input length.
+                let unit = unsafe { *arg_ptr.add(len) };
+                if unit == 0 {
+                    break;
+                }
+                len += 1;
+            }
+            // SAFETY: `arg_ptr` is valid for `len` `u16` elements before its NUL.
+            let slice = unsafe { std::slice::from_raw_parts(arg_ptr, len) };
+            args.push(String::from_utf16_lossy(slice));
+        }
+        Some(args)
+    }
+}
+
+#[cfg(unix)]
 fn split_arguments(bytes: &[u8]) -> impl Iterator<Item = String> {
     bytes
         .split(|b| *b == 0)
@@ -355,6 +658,12 @@ pub(crate) fn process_executable(pid: u32) -> Option<std::path::PathBuf> {
     };
     let written = usize::try_from(written).ok().filter(|n| *n > 0)?;
     Some(std::ffi::OsStr::from_bytes(&buffer[..written]).into())
+}
+
+/// The path of the executable a process runs, or `None` when unreadable.
+#[cfg(windows)]
+pub(crate) fn process_executable(pid: u32) -> Option<std::path::PathBuf> {
+    crate::platform::process_executable(pid)
 }
 
 #[cfg(target_os = "linux")]
@@ -493,5 +802,122 @@ mod tests {
             line("rex:/tmp/r.sock"),
             "'--plugin-state' '/state' '--endpoint' 'rex:/tmp/r.sock' '--space' 's1' '--pane' 'p1' 'terminal-execute' 'a1'"
         );
+    }
+
+    #[test]
+    fn process_arguments_fails_closed_for_invalid_pid_and_reads_self() {
+        assert!(process_arguments(0).is_none());
+        let own = process_arguments(std::process::id()).expect("current process argv");
+        assert!(!own.is_empty());
+        assert!(!own[0].is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_command_line_parser_enforces_bounds_and_splits_arguments() {
+        use std::mem::size_of;
+        use windows_cmdline::{
+            UnicodeString, extract_command_line_utf16, split_windows_command_line,
+        };
+
+        assert!(split_windows_command_line(&[]).is_none());
+        assert!(split_windows_command_line(&[0]).is_none());
+        let spaces: Vec<u16> = "   \t\0".encode_utf16().collect();
+        assert!(split_windows_command_line(&spaces).is_none());
+        let unterminated: Vec<u16> = "codex --no-daemon".encode_utf16().collect();
+        assert!(split_windows_command_line(&unterminated).is_none());
+
+        let cmd: Vec<u16> =
+            "\"C:\\Program Files\\codex.exe\" \"two words\" \"\" \"naïve café\" --no-daemon\0"
+                .encode_utf16()
+                .collect();
+        assert_eq!(
+            split_windows_command_line(&cmd).unwrap(),
+            [
+                "C:\\Program Files\\codex.exe",
+                "two words",
+                "",
+                "naïve café",
+                "--no-daemon",
+            ]
+        );
+
+        let payload: Vec<u16> = "codex --no-daemon\0".encode_utf16().collect();
+        let header_size = size_of::<UnicodeString>();
+        let payload_bytes = (payload.len() - 1) * size_of::<u16>();
+        let total_bytes = header_size + payload.len() * size_of::<u16>();
+        let mut buffer = vec![0usize; total_bytes.div_ceil(size_of::<usize>())];
+        // SAFETY: `buffer` holds `header_size + payload` bytes and `header_size` is 2-byte aligned.
+        let payload_ptr = unsafe {
+            buffer
+                .as_mut_ptr()
+                .cast::<u8>()
+                .add(header_size)
+                .cast::<u16>()
+        };
+        // SAFETY: `payload_ptr` lies within `buffer` with room for `payload.len()` `u16`s,
+        // and `buffer` is aligned for `UnicodeString`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), payload_ptr, payload.len());
+            std::ptr::write(
+                buffer.as_mut_ptr().cast::<UnicodeString>(),
+                UnicodeString {
+                    length: u16::try_from(payload_bytes).unwrap(),
+                    maximum_length: u16::try_from(payload.len() * size_of::<u16>()).unwrap(),
+                    buffer: payload_ptr.cast_const(),
+                },
+            );
+        }
+        assert_eq!(
+            extract_command_line_utf16(&buffer, total_bytes).as_deref(),
+            Some(payload.as_slice())
+        );
+
+        assert!(extract_command_line_utf16(&buffer, header_size - 1).is_none());
+        assert!(
+            extract_command_line_utf16(&buffer, buffer.len() * size_of::<usize>() + 1).is_none()
+        );
+        assert!(extract_command_line_utf16(&buffer, header_size + 2).is_none());
+
+        let malformed = [
+            UnicodeString {
+                length: 0,
+                maximum_length: 2,
+                buffer: payload_ptr.cast_const(),
+            },
+            UnicodeString {
+                length: 3,
+                maximum_length: 4,
+                buffer: payload_ptr.cast_const(),
+            },
+            UnicodeString {
+                length: 6,
+                maximum_length: 4,
+                buffer: payload_ptr.cast_const(),
+            },
+            UnicodeString {
+                length: 4,
+                maximum_length: 6,
+                buffer: std::ptr::null(),
+            },
+            UnicodeString {
+                length: 4,
+                maximum_length: 6,
+                buffer: buffer.as_ptr().cast::<u16>(),
+            },
+            UnicodeString {
+                length: 4,
+                maximum_length: 6,
+                // SAFETY: computing the one-past-the-end pointer within the allocated buffer.
+                buffer: unsafe { payload_ptr.add(payload.len()) }.cast_const(),
+            },
+        ];
+        for header in malformed {
+            // SAFETY: `buffer` is aligned and sized for `UnicodeString`.
+            unsafe {
+                std::ptr::write(buffer.as_mut_ptr().cast::<UnicodeString>(), header);
+            }
+            assert!(extract_command_line_utf16(&buffer, total_bytes).is_none());
+        }
     }
 }

@@ -292,7 +292,7 @@ pub(crate) fn served_codex_panes<M: crate::mux::MuxRead, C, I>(
 }
 
 pub(crate) fn runs_inside_server() -> bool {
-    crate::terminal::ancestor_pids(std::process::id()).any(is_server_process)
+    crate::terminal::own_ancestor_pids().any(is_server_process)
 }
 
 const IN_PROCESS_FLAGS: [&str; 2] = ["--no-daemon", "--dangerously-bypass-hook-trust"];
@@ -332,9 +332,9 @@ fn is_server_binary(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::process::CommandExt;
     use std::{
         collections::BTreeMap,
-        os::unix::process::CommandExt,
         process::{Child, Command, Stdio},
         sync::atomic::{AtomicU64, Ordering},
         time::{Duration, Instant},
@@ -371,6 +371,15 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_server_fixture() {
+        if std::env::var_os("NAMEDROP_TEST_SERVER_CHILD").is_some() {
+            // The fixture owns the other end. An interrupted parent closes it too.
+            std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+        }
+    }
+
     struct Process(Child);
     impl Process {
         fn spawn(command: &mut Command) -> Self {
@@ -384,10 +393,14 @@ mod tests {
                 .get_args()
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
+            #[cfg(windows)]
+            let stdin = Stdio::piped();
+            #[cfg(not(windows))]
+            let stdin = Stdio::null();
             let child = Self(
                 command
                     .process_group(0)
-                    .stdin(Stdio::null())
+                    .stdin(stdin)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
@@ -402,6 +415,51 @@ mod tests {
             }
             child
         }
+        #[cfg(windows)]
+        const WINDOWS_HELPER_PREFIX: [&'static str; 3] = [
+            "--exact",
+            "--",
+            "codex_app_server::tests::windows_server_fixture",
+        ];
+        #[cfg(windows)]
+        fn helper_at(executable: &Path, args: &[&str]) -> Command {
+            let mut command = Command::new(executable);
+            command
+                .args(Self::WINDOWS_HELPER_PREFIX)
+                .args(args)
+                .env("NAMEDROP_TEST_SERVER_CHILD", "1");
+            command
+        }
+        #[cfg(windows)]
+        fn helper(args: &[&str]) -> Command {
+            Self::helper_at(&std::env::current_exe().unwrap(), args)
+        }
+        #[cfg(not(windows))]
+        fn pane(flag: &str) -> Self {
+            Self::spawn(Command::new("sleep").arg0(flag).arg("30"))
+        }
+        #[cfg(windows)]
+        fn pane(flag: &str) -> Self {
+            Self::spawn(&mut Self::helper(&[flag]))
+        }
+        #[cfg(windows)]
+        fn server(codex_home: &Path) -> Self {
+            // Use the actual executable path, without needing a Codex installation.
+            let path = codex_home.join("packages/app-server-daemon/releases/test/bin/codex.exe");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+            Self(
+                Command::new(path)
+                    .args(["--exact", "codex_app_server::tests::windows_server_fixture"])
+                    .env("NAMEDROP_TEST_SERVER_CHILD", "1")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+        #[cfg(not(windows))]
         fn server(codex_home: &Path) -> Self {
             let program =
                 codex_home.join("packages/app-server-daemon/releases/0.162.1-x/bin/codex");
@@ -415,33 +473,54 @@ mod tests {
     #[test]
     fn spawn_waits_until_requested_arguments_are_visible() {
         let mut reads = 0;
-        let process = Process::spawn_with_arguments(
-            Command::new("sleep").arg0("--no-daemon").arg("30"),
-            |pid| {
-                reads += 1;
-                match reads {
-                    1 => None,
-                    2 => Some(Vec::new()),
-                    3 => Some(vec!["--no-daemon".to_owned()]),
-                    _ => crate::terminal::process_arguments(pid),
-                }
-            },
-        );
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = Command::new("sleep");
+            command.arg0("--no-daemon").arg("30");
+            command
+        };
+        #[cfg(windows)]
+        let mut command = Process::helper(&["--no-daemon", "30"]);
+        let process = Process::spawn_with_arguments(&mut command, |pid| {
+            reads += 1;
+            match reads {
+                1 => None,
+                2 => Some(Vec::new()),
+                3 => Some(vec!["--no-daemon".to_owned()]),
+                _ => crate::terminal::process_arguments(pid),
+            }
+        });
         assert!(
             reads >= 4,
             "spawn accepted incomplete arguments after {reads} reads"
         );
+        #[cfg(not(windows))]
         assert_eq!(
             crate::terminal::process_arguments(process.pid()).unwrap(),
             ["--no-daemon", "30"]
         );
+        #[cfg(windows)]
+        {
+            let argv = crate::terminal::process_arguments(process.pid()).unwrap();
+            let mut expected = Process::WINDOWS_HELPER_PREFIX.to_vec();
+            expected.extend(["--no-daemon", "30"]);
+            assert_eq!(argv[1..], expected);
+        }
     }
 
     #[test]
     fn spawn_reaps_the_child_when_the_argument_probe_panics() {
         let mut pid = None;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Process::spawn_with_arguments(Command::new("sleep").arg("30"), |child_pid| {
+            #[cfg(not(windows))]
+            let mut command = {
+                let mut command = Command::new("sleep");
+                command.arg("30");
+                command
+            };
+            #[cfg(windows)]
+            let mut command = Process::helper(&["30"]);
+            Process::spawn_with_arguments(&mut command, |child_pid| {
                 pid = Some(child_pid);
                 panic!("argument probe failed");
             });
@@ -452,9 +531,7 @@ mod tests {
 
     impl Drop for Process {
         fn drop(&mut self) {
-            let group = libc::pid_t::try_from(self.0.id()).unwrap();
-            // SAFETY: kill only sends a signal, to the group this test created.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
+            crate::platform::kill_group(&self.0);
             let _ = self.0.wait();
         }
     }
@@ -543,8 +620,10 @@ mod tests {
     #[test]
     fn a_pid_file_naming_a_process_that_is_not_a_server_is_stale() {
         let root = Root::new();
-        let other = Process::spawn(Command::new("sleep").arg("30"));
-        root.write("app-server-daemon/daemon.pid", &pid_record(other.pid()));
+        root.write(
+            "app-server-daemon/daemon.pid",
+            &pid_record(std::process::id()),
+        );
         assert_eq!(root.observe(), CodexAppServer::StartsOnNextSession);
     }
 
@@ -602,27 +681,63 @@ mod tests {
     fn process_arguments_round_trip_spaces_non_ascii_and_long_argv() {
         let long = "x".repeat(5000);
         let arguments = ["two words", "naïve café", "", "--no-daemon", &long];
-        let child = Process::spawn(Command::new("sleep").arg0("my sleep").arg("30"));
-        let probe = Process::spawn(
-            Command::new("/bin/sh")
-                .arg0("probe")
-                .args(["-c", "sleep 30; :", "sh"])
-                .args(arguments),
-        );
-        let sleep = crate::terminal::process_arguments(child.pid());
-        let shell = crate::terminal::process_arguments(probe.pid());
-        assert_eq!(sleep.unwrap(), ["my sleep", "30"]);
-        let mut expected = vec!["probe", "-c", "sleep 30; :", "sh"];
-        expected.extend(arguments);
-        assert_eq!(shell.unwrap(), expected);
+        #[cfg(not(windows))]
+        {
+            let child = Process::spawn(Command::new("sleep").arg0("my sleep").arg("30"));
+            let probe = Process::spawn(
+                Command::new("/bin/sh")
+                    .arg0("probe")
+                    .args(["-c", "sleep 30; :", "sh"])
+                    .args(arguments),
+            );
+            let sleep = crate::terminal::process_arguments(child.pid());
+            let shell = crate::terminal::process_arguments(probe.pid());
+            assert_eq!(sleep.unwrap(), ["my sleep", "30"]);
+            let mut expected = vec!["probe", "-c", "sleep 30; :", "sh"];
+            expected.extend(arguments);
+            assert_eq!(shell.unwrap(), expected);
+        }
+        #[cfg(windows)]
+        {
+            let root = Root::new();
+            let spaced_exe = root.0.join("my helper.exe");
+            fs::copy(std::env::current_exe().unwrap(), &spaced_exe).unwrap();
+            let child = Process::spawn(&mut Process::helper_at(&spaced_exe, &["30"]));
+            let probe = Process::spawn(&mut Process::helper(&arguments));
+            let child_argv = crate::terminal::process_arguments(child.pid()).unwrap();
+            let probe_argv = crate::terminal::process_arguments(probe.pid()).unwrap();
+            assert_eq!(Path::new(&child_argv[0]), spaced_exe);
+            let mut expected_child = Process::WINDOWS_HELPER_PREFIX.to_vec();
+            expected_child.push("30");
+            assert_eq!(child_argv[1..], expected_child);
+            assert_eq!(Path::new(&probe_argv[0]), std::env::current_exe().unwrap());
+            let mut expected_probe = Process::WINDOWS_HELPER_PREFIX.to_vec();
+            expected_probe.extend(arguments);
+            assert_eq!(probe_argv[1..], expected_probe);
+        }
     }
 
     #[test]
-    fn this_test_process_does_not_run_inside_a_server() {
+    fn server_detection_checks_the_test_runners_ancestors() {
+        #[cfg(unix)]
         assert!(!runs_inside_server());
+        // A Windows test launched by Codex can really be inside the daemon.
+        // Its release tree identifies it even when argv is unavailable.
+        #[cfg(windows)]
+        {
+            assert!(!is_server_process(std::process::id()));
+            let hosted = crate::terminal::own_ancestor_pids()
+                .filter_map(crate::terminal::process_executable)
+                .any(|exe| {
+                    exe.ancestors()
+                        .skip(1)
+                        .any(|dir| dir.ends_with("packages/app-server-daemon/releases"))
+                });
+            assert_eq!(runs_inside_server(), hosted);
+        }
         assert!(
-            crate::terminal::ancestor_pids(std::process::id())
-                .any(|pid| pid == std::os::unix::process::parent_id())
+            crate::terminal::own_ancestor_pids()
+                .any(|pid| pid == crate::platform::process::parent_id())
         );
     }
 
@@ -709,14 +824,22 @@ mod tests {
         let root = Root::new();
         let server = Process::server(&root.codex_home());
         root.write("app-server-daemon/daemon.pid", &pid_record(server.pid()));
-        let in_process = Process::spawn(Command::new("sleep").arg0("--no-daemon").arg("30"));
-        let plain = Process::spawn(Command::new("sleep").arg0("codex").arg("30"));
+        let in_process = Process::pane("--no-daemon");
+        let plain = Process::pane("codex");
+        #[cfg(not(windows))]
+        let expected_exe = Some(std::ffi::OsStr::new("sleep").to_os_string());
+        #[cfg(windows)]
+        let expected_exe = std::env::current_exe()
+            .unwrap()
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string);
         for process in [&in_process, &plain] {
             assert_eq!(
                 crate::terminal::process_executable(process.pid())
                     .unwrap()
-                    .file_name(),
-                Some(std::ffi::OsStr::new("sleep")),
+                    .file_name()
+                    .map(std::ffi::OsStr::to_os_string),
+                expected_exe,
                 "pane fixtures must run directly without a shell launcher"
             );
         }
@@ -759,8 +882,8 @@ mod tests {
         let root = Root::new();
         let server = Process::server(&root.codex_home());
         root.write("app-server-daemon/daemon.pid", &pid_record(server.pid()));
-        let in_process = Process::spawn(Command::new("sleep").arg0("--no-daemon").arg("30"));
-        let plain = Process::spawn(Command::new("sleep").arg0("codex").arg("30"));
+        let in_process = Process::pane("--no-daemon");
+        let plain = Process::pane("codex");
         let host = herdr(
             BTreeMap::from([
                 ("w1:p1".to_owned(), vec![in_process.pid()]),
@@ -777,6 +900,33 @@ mod tests {
             ],
         )
         .expect("a plain Codex with no shell is still served");
+        assert_eq!(served.pane_ids(), ["w1:p2"]);
+    }
+
+    #[test]
+    fn bypass_hook_trust_flag_is_in_process_and_exited_pid_stays_served() {
+        let root = Root::new();
+        let server = Process::server(&root.codex_home());
+        root.write("app-server-daemon/daemon.pid", &pid_record(server.pid()));
+        let bypass = Process::pane("--dangerously-bypass-hook-trust");
+        let dead_pid = Process::pane("--no-daemon").pid();
+        assert!(crate::terminal::process_arguments(dead_pid).is_none());
+        let host = herdr(
+            BTreeMap::from([
+                ("w1:p1".to_owned(), vec![bypass.pid()]),
+                ("w1:p2".to_owned(), vec![dead_pid]),
+            ]),
+            Vec::new(),
+        );
+        let served = served(
+            &root,
+            &host,
+            &[
+                pane("w1:p1", crate::AgentRuntime::Codex),
+                pane("w1:p2", crate::AgentRuntime::Codex),
+            ],
+        )
+        .expect("an unreadable dead pid fails closed and remains served");
         assert_eq!(served.pane_ids(), ["w1:p2"]);
     }
 

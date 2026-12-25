@@ -38,30 +38,50 @@ pub(crate) fn key_binding(action: &str) -> Value {
     json!({"command":"mod.open","args":{"name":format!("namedrop-{action}")}})
 }
 
+const LAUNCHER_MANIFEST_TEMPLATE: &str =
+    include_str!("../../integrations/herdr-app/launcher/mod.json");
+const POPUP_MANIFEST_TEMPLATE: &str = include_str!("../../integrations/herdr-app/popup/mod.json");
+
+fn launcher_main_template() -> &'static str {
+    #[cfg(windows)]
+    {
+        super::windows::LAUNCHER_MAIN_JS
+    }
+    #[cfg(not(windows))]
+    {
+        include_str!("../../integrations/herdr-app/launcher/main.js")
+    }
+}
+
+fn popup_main_template() -> &'static str {
+    #[cfg(windows)]
+    {
+        super::windows::POPUP_MAIN_JS
+    }
+    #[cfg(not(windows))]
+    {
+        include_str!("../../integrations/herdr-app/popup/main.js")
+    }
+}
+
 pub(crate) fn launcher_files(action: &str, launcher: &Path) -> Vec<(&'static str, String)> {
     render_launcher(
         action,
         launcher,
-        include_str!("../../integrations/herdr-app/launcher/main.js"),
-        include_str!("../../integrations/herdr-app/launcher/mod.json"),
+        launcher_main_template(),
+        LAUNCHER_MANIFEST_TEMPLATE,
     )
 }
 
 pub(crate) fn popup_files(state: &Path) -> Vec<(&'static str, String)> {
     vec![
-        (
-            "main.js",
-            include_str!("../../integrations/herdr-app/popup/main.js").into(),
-        ),
-        (
-            "mod.json",
-            include_str!("../../integrations/herdr-app/popup/mod.json").into(),
-        ),
+        ("main.js", popup_main_template().into()),
+        ("mod.json", POPUP_MANIFEST_TEMPLATE.into()),
         (
             "config.json",
             format!(
                 "{}\n",
-                json!({"request":state.join("hc/popup-request.json")})
+                json!({"request":state.join("hc").join("popup-request.json")})
             ),
         ),
     ]
@@ -89,8 +109,8 @@ fn matches_popup_files(module: &Path, state: &Path) -> bool {
 fn module_paths(app: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     LAUNCHER_ACTIONS
         .iter()
-        .map(|(action, _)| app.join(format!("mods/namedrop-{action}")))
-        .chain(std::iter::once(app.join("mods/namedrop-popup")))
+        .map(|(action, _)| app.join("mods").join(format!("namedrop-{action}")))
+        .chain(std::iter::once(app.join("mods").join("namedrop-popup")))
 }
 
 fn render_launcher(
@@ -125,12 +145,18 @@ pub(crate) fn app_home_from(
     home: &Path,
     mut var: impl FnMut(&str) -> Option<std::ffi::OsString>,
 ) -> Result<PathBuf, String> {
-    let path = var("HERDR_APP_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        var("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"))
-            .join("herdr-app")
-    });
+    let path = var("HERDR_APP_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            var("XDG_CONFIG_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"))
+                .join("herdr-app")
+        });
+    #[cfg(windows)]
+    let path = super::windows::strip_verbatim_drive(path);
     if !path.is_absolute() {
         return Err("HERDR_APP_HOME must be absolute".into());
     }
@@ -138,7 +164,7 @@ pub(crate) fn app_home_from(
 }
 
 fn record_path(home: &Path) -> PathBuf {
-    home.join(".config/namedrop/hc.json")
+    home.join(".config").join("namedrop").join("hc.json")
 }
 
 pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
@@ -290,25 +316,51 @@ pub fn run_install(
             "Herdr app installation or removal requires --input-json '{\"confirmed\":true}'".into(),
         );
     }
+    #[cfg(windows)]
+    let resolved_home = directories
+        .home()
+        .map(Path::to_path_buf)
+        .or_else(|| super::windows::home_dir(|name| inherited.var(name)))
+        .ok_or("Namedrop install needs an absolute HOME or USERPROFILE")?;
+    #[cfg(windows)]
+    let home = resolved_home.as_path();
+    #[cfg(not(windows))]
     let home = directories
         .home()
         .ok_or("Namedrop install needs an absolute HOME")?;
     let app = app_home(home, inherited)?;
     let state = std::path::absolute(state).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let state = super::windows::strip_verbatim_drive(state);
     let state = state.as_path();
-    let launcher = state.join("runtime/namedrop");
-    if !remove && !fs::symlink_metadata(&launcher).is_ok_and(|m| m.is_file()) {
-        return Err(
-            "The installed launcher is missing. Run sh scripts/install.sh --host hc again.".into(),
-        );
+    #[cfg(windows)]
+    {
+        super::windows::validate_state_path(state)?;
+        if remove {
+            return uninstall(home, state, &app, directories);
+        }
+        let launcher = super::windows::resolve_launcher()?;
+        install_files_with_source(home, state, &app, &launcher, None, directories)
     }
-    if remove {
-        return uninstall(home, state, &app, directories);
+    #[cfg(not(windows))]
+    {
+        let launcher = state.join("runtime/namedrop");
+        if !remove && !fs::symlink_metadata(&launcher).is_ok_and(|m| m.is_file()) {
+            return Err(
+                "The installed launcher is missing. Run sh scripts/install.sh --host hc again."
+                    .into(),
+            );
+        }
+        if remove {
+            return uninstall(home, state, &app, directories);
+        }
+        let source = state.join("runtime/herdr-app/namedrop");
+        install_files_with_source(home, state, &app, &launcher, Some(&source), directories)
     }
-    let source = state.join("runtime/herdr-app/namedrop");
-    install_files(home, state, &app, &launcher, &source, directories)
 }
 
+#[cfg(test)]
+#[cfg(unix)]
 fn install_files(
     home: &Path,
     state: &Path,
@@ -317,13 +369,35 @@ fn install_files(
     source: &Path,
     directories: &InheritedDirectories,
 ) -> Result<Value, String> {
+    install_files_with_source(home, state, app, launcher, Some(source), directories)
+}
+
+pub(super) fn install_files_with_source(
+    home: &Path,
+    state: &Path,
+    app: &Path,
+    launcher: &Path,
+    source: Option<&Path>,
+    directories: &InheritedDirectories,
+) -> Result<Value, String> {
+    #[cfg(windows)]
+    {
+        super::windows::validate_launcher_path(launcher)?;
+        super::windows::validate_state_path(state)?;
+        if !fs::symlink_metadata(launcher).is_ok_and(|m| m.is_file()) {
+            return Err(format!(
+                "The Namedrop executable {} is missing or is not a regular file.",
+                launcher.display()
+            ));
+        }
+    }
     crate::install::transaction::first(
         home,
         state,
         directories.agent_config(),
         &record_path(home),
         std::iter::once(app.join("keys.json"))
-            .chain(std::iter::once(app.join("mods/namedrop")))
+            .chain(std::iter::once(app.join("mods").join("namedrop")))
             .chain(module_paths(app))
             .collect(),
         |transaction| {
@@ -337,14 +411,14 @@ fn install_files_inner(
     state: &Path,
     app: &Path,
     launcher: &Path,
-    source: &Path,
+    source: Option<&Path>,
     directories: &InheritedDirectories,
     transaction: &mut crate::install::transaction::Transaction,
 ) -> Result<Value, String> {
     let lease =
         installed_runtime::packages::install_package_guard(Some(home), state, Writer::Activation)?;
     lease.require_write()?;
-    let module = app.join("mods/namedrop-name");
+    let module = app.join("mods").join("namedrop-name");
     let record_file = record_path(home);
     let previous = read_json(&record_file)?;
     let recorded = previous["module"].as_str().map(Path::new);
@@ -358,7 +432,7 @@ fn install_files_inner(
         });
         if destination.exists()
             && !managed
-            && !(destination == app.join("mods/namedrop-popup")
+            && !(destination == app.join("mods").join("namedrop-popup")
                 && matches_popup_files(&destination, state))
         {
             return Err(format!(
@@ -385,13 +459,23 @@ fn install_files_inner(
     }
     let applied = Value::Object(applied);
     let (owned, keys_report) = merge_keys(&mut keys, &applied)?;
-    let main = fs::read_to_string(source.join("main.js")).map_err(|e| {
-        format!(
-            "{}: {e}. Run sh scripts/install.sh --host hc again.",
-            source.display()
-        )
-    })?;
-    let manifest = fs::read_to_string(source.join("mod.json")).map_err(|e| e.to_string())?;
+    let (main, manifest) = match source {
+        Some(source) => {
+            let main = fs::read_to_string(source.join("main.js")).map_err(|e| {
+                format!(
+                    "{}: {e}. Run sh scripts/install.sh --host hc again.",
+                    source.display()
+                )
+            })?;
+            let manifest =
+                fs::read_to_string(source.join("mod.json")).map_err(|e| e.to_string())?;
+            (main, manifest)
+        }
+        None => (
+            launcher_main_template().to_owned(),
+            LAUNCHER_MANIFEST_TEMPLATE.to_owned(),
+        ),
+    };
     if !serde_json::from_str::<Value>(&manifest)
         .map_err(|e| e.to_string())?
         .is_object()
@@ -403,12 +487,12 @@ fn install_files_inner(
         .iter()
         .map(|(action, _)| {
             (
-                app.join(format!("mods/namedrop-{action}")),
+                app.join("mods").join(format!("namedrop-{action}")),
                 render_launcher(action, launcher, &main, &manifest),
             )
         })
         .chain(std::iter::once((
-            app.join("mods/namedrop-popup"),
+            app.join("mods").join("namedrop-popup"),
             popup_files(state),
         )))
         .collect();
@@ -425,7 +509,7 @@ fn install_files_inner(
     if installed_runtime::packages::owner(state)?.is_none() {
         crate::install::replace_if_changed(
             &lease,
-            &state.join("runtime/owner"),
+            &state.join("runtime").join("owner"),
             "standalone\n",
             Some(0o600),
         )?;
@@ -450,7 +534,7 @@ fn install_files_inner(
             crate::install::replace_if_changed(&lease, &module.join(name), &text, Some(0o600))?;
         }
     }
-    remove_legacy_panel(&app.join("mods/namedrop"))?;
+    remove_legacy_panel(&app.join("mods").join("namedrop"))?;
     let shell = crate::install::install_shell_command(&lease, home, launcher, state)?;
     crate::install::codex_sandbox::activate(
         &lease,
@@ -493,12 +577,30 @@ fn install_files_inner(
 // A recorded home that was deleted could not be resolved before the
 // install, so its spelling is compared again once the new home exists.
 fn same_directory(left: &Path, right: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    installed_runtime::packages::same(left, right)
-        || fs::metadata(left)
-            .ok()
-            .zip(fs::metadata(right).ok())
-            .is_some_and(|(left, right)| (left.dev(), left.ino()) == (right.dev(), right.ino()))
+    #[cfg(unix)]
+    {
+        use crate::platform::fs::MetadataExt;
+        installed_runtime::packages::same(left, right)
+            || fs::metadata(left)
+                .ok()
+                .zip(fs::metadata(right).ok())
+                .is_some_and(|(left, right)| (left.dev(), left.ino()) == (right.dev(), right.ino()))
+    }
+    #[cfg(windows)]
+    {
+        super::windows::same_directory(left, right)
+    }
+}
+
+fn same_managed_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        super::windows::same_path(left, right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
 }
 
 fn remove_app_files(
@@ -537,13 +639,13 @@ fn remove_app_files(
     if let Some(modules) = record["modules"].as_array() {
         for path in modules {
             let path = Path::new(path.as_str().ok_or("Invalid recorded launcher path")?);
-            if !module_paths(app).any(|managed| path == managed) {
+            if !module_paths(app).any(|managed| same_managed_path(path, &managed)) {
                 return Err("Invalid recorded launcher path".into());
             }
             remove_owned_mod(path, &["main.js", "mod.json", "config.json"])?;
         }
     }
-    for path in std::iter::once(app.join("mods/namedrop")).chain(
+    for path in std::iter::once(app.join("mods").join("namedrop")).chain(
         record["modules"]
             .as_array()
             .is_none()
@@ -624,7 +726,8 @@ fn uninstall(
         return Ok(json!({"removed":false,"state_preserved":true}));
     }
     let module = record["module"].as_str().map(Path::new).filter(|module| {
-        *module == app.join("mods/namedrop-name") || *module == app.join("mods/namedrop")
+        same_managed_path(module, &app.join("mods").join("namedrop-name"))
+            || same_managed_path(module, &app.join("mods").join("namedrop"))
     }).ok_or("HERDR_APP_HOME differs from the install record. Use the recorded app home to remove Namedrop.")?;
     let shared = installed_runtime::packages::checked_hosts(home, state)?.rex;
     let lease = installed_runtime::package_guard(Some(home), state, Writer::Removal)?;
@@ -649,12 +752,16 @@ fn uninstall(
                 .as_deref()
                 .is_none_or(|r| installed_runtime::packages::same(r, state))
         {
+            #[cfg(windows)]
+            let launcher = super::windows::resolve_refresh_launcher(&record)?;
+            #[cfg(not(windows))]
+            let launcher = state.join("runtime/namedrop");
             for agent in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
                 crate::install::install_integration_package_with_config(
                     &lease,
                     home,
                     agent,
-                    &state.join("runtime/namedrop"),
+                    &launcher,
                     state,
                     directories.agent_config(),
                 )?;
@@ -666,6 +773,7 @@ fn uninstall(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};

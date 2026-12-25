@@ -1,14 +1,11 @@
 //! One short-lived Doctor request per pane, independent of the pane input lock.
 //! The submit hook runs while terminal.send can still hold that input lock.
+use crate::platform::fs::{self as platform_fs, MetadataExt, OpenOptionsExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt},
-    },
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
 };
 
@@ -45,20 +42,30 @@ fn open(state: &Path, endpoint: &str, pane: &str, create: bool) -> io::Result<Fi
         .write(true)
         .create(create)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .custom_flags(platform_fs::O_NOFOLLOW | platform_fs::O_NONBLOCK | platform_fs::O_CLOEXEC)
         .open(state.join(format!("hc-doctor-{digest}.json")))?;
     let meta = file.metadata()?;
     if !meta.is_file()
-        || meta.uid() != unsafe { libc::geteuid() }
+        || meta.uid() != crate::platform::effective_uid()
         || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
+        || platform_fs::link_count(&file)? != 1
     {
         return Err(io::Error::other(
             "Doctor request file is not private to you",
         ));
     }
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        let error = io::Error::last_os_error();
+    #[cfg(windows)]
+    let locked = file.try_lock().map_err(io::Error::from);
+    #[cfg(unix)]
+    let locked = {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    if let Err(error) = locked {
         return Err(if error.kind() == io::ErrorKind::WouldBlock {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -96,6 +103,7 @@ pub(crate) fn save(
     }
     let mut file = open(state, endpoint, pane, true)?;
     file.set_len(0)?;
+    use std::io::Write;
     file.write_all(&bytes)?;
     file.sync_all()
 }
@@ -148,7 +156,6 @@ pub(crate) fn take(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn clearing_keeps_the_locked_inode_and_removes_guidance() {
@@ -189,7 +196,7 @@ mod tests {
     fn guidance_is_bound_expires_and_is_consumed_once() {
         let state = std::env::temp_dir().join(format!("ndhc-doctor-{}", std::process::id()));
         std::fs::create_dir_all(&state).unwrap();
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::platform::fs::set_mode(&state, 0o700).unwrap();
         let prompt = "Doctor guidance\n$(touch UNSAFE)\n#more";
         let note = note(prompt);
         assert!(crate::pointer::shell_inert(&note));

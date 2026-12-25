@@ -240,6 +240,7 @@ fn a_real_1_6_0_state_directory_upgrades_without_losing_a_row() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_delivery_1_6_0_left_open_authenticates_from_the_bytes_it_typed() {
     let fixture = Fixture::new();
     let inbox = namedrop::execute_integration_operation(
@@ -305,6 +306,7 @@ fn after_the_upgrade_a_new_delivery_is_a_pointer_to_the_same_sessions() {
 /// caf657d. Authentication is byte equality, so any change to an envelope's
 /// instruction, control or tool fails here, under the kind it broke.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn every_kind_of_delivery_1_6_0_typed_still_authenticates_unchanged() {
     const GOLDEN_PANES: [Pane; 3] = [
         ("w1:p1", "session-lead"),

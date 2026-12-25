@@ -75,6 +75,7 @@ fn codex_install_populates_an_empty_policy_file() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn codex_install_refreshes_only_its_owned_policy_and_preserves_user_configuration() {
     let f = Fixture::new();
     fs::create_dir_all(f.0.join(".codex/rules")).unwrap();
@@ -108,6 +109,9 @@ fn codex_install_refreshes_only_its_owned_policy_and_preserves_user_configuratio
 
 #[test]
 fn codex_policy_conflicts_are_refused_before_package_changes() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     let package = f.install().unwrap();
     let before = fs::read(package.join("SKILL.md")).unwrap();
@@ -124,7 +128,7 @@ fn codex_policy_conflicts_are_refused_before_package_changes() {
     fs::remove_file(f.rules()).unwrap();
     let target = f.0.join("untouched");
     fs::write(&target, "untouched").unwrap();
-    std::os::unix::fs::symlink(&target, f.rules()).unwrap();
+    namedrop::platform::fs::symlink(&target, f.rules()).unwrap();
     assert!(f.install().is_err());
     assert_eq!(fs::read_to_string(target).unwrap(), "untouched");
 }

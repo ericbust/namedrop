@@ -199,6 +199,7 @@ impl<S: Read + Write> WebSocket<S> {
     }
 
     /// Whether bytes the server sent are read and not yet taken as a frame.
+    #[cfg_attr(windows, allow(dead_code))]
     pub(super) fn buffered(&self) -> bool {
         !self.buffer.is_empty()
     }
@@ -413,11 +414,7 @@ fn message(opcode: u8, payload: Vec<u8>) -> Result<Message, WsError> {
 fn random<const N: usize>() -> io::Result<[u8; N]> {
     const { assert!(N <= 256) };
     let mut bytes = [0; N];
-    // SAFETY: `bytes` is a writable buffer of `N` bytes, and `N` is at most
-    // 256, the most getentropy fills in one call.
-    if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), N) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    crate::platform::fill_random(&mut bytes)?;
     Ok(bytes)
 }
 

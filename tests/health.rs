@@ -35,6 +35,7 @@ use sync_cell::{Cell, RefCell};
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn cached_update_is_informational_and_doctor_remains_healthy_and_read_only() {
     let f = Fixture::new();
     if update_profile::isolate(&f.root, &f.home) {
@@ -73,7 +74,11 @@ fn cached_update_is_informational_and_doctor_remains_healthy_and_read_only() {
         "{baseline_text}"
     );
     assert_eq!(text.lines().last(), Some(note), "{text}");
-    assert!(text.contains("herdr plugin action invoke update --plugin namedrop"));
+    assert!(text.contains(if cfg!(windows) {
+        "herdr plugin action invoke update-windows --plugin namedrop"
+    } else {
+        "herdr plugin action invoke update --plugin namedrop"
+    }));
     assert_eq!(before, fs::read(f.root.join("namedrop.sqlite3")).unwrap());
     assert!(!f.root.join("update-notice.json").exists());
     let runtime = LifecycleRuntime {
@@ -131,9 +136,11 @@ fn standalone_doctor_uses_download_guidance_without_a_herdr_command() {
         .find(|issue| issue.code == "ND-UPDATE-001")
         .unwrap();
     assert!(
-        update
-            .explanation
-            .contains("Update: download Namedrop 9.10.0 and run sh scripts/install.sh"),
+        update.explanation.contains(if cfg!(windows) {
+            "Update: download Namedrop 9.10.0 and run python scripts/update_windows.py --dest $PWD"
+        } else {
+            "Update: download Namedrop 9.10.0 and run sh scripts/install.sh"
+        }),
         "{update:?}"
     );
     assert_eq!(update.repair.command, None);
@@ -141,6 +148,7 @@ fn standalone_doctor_uses_download_guidance_without_a_herdr_command() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn invalid_update_settings_are_visible_in_doctor_and_stop_namedrops_claude_calls() {
     let f = Fixture::new();
     if update_profile::isolate(&f.root, &f.home) {
@@ -192,6 +200,7 @@ fn invalid_update_settings_are_visible_in_doctor_and_stop_namedrops_claude_calls
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_names_the_claude_command_namedrop_runs() {
     let f = Fixture::new();
     if update_profile::isolate(&f.root, &f.home) {
@@ -307,7 +316,7 @@ fn doctor_names_the_claude_command_namedrop_runs() {
         "{unreadable:?}"
     );
     fs::remove_file(&standalone).unwrap();
-    std::os::unix::fs::symlink(f.home.join("nowhere.json"), &path).unwrap();
+    namedrop::platform::fs::symlink(f.home.join("nowhere.json"), &path).unwrap();
     let dangling = claude(&diagnose_collaboration(&f.runtime())).unwrap();
     assert_eq!(dangling.severity, HealthSeverity::Notice, "{dangling:?}");
     assert!(
@@ -319,6 +328,7 @@ fn doctor_names_the_claude_command_namedrop_runs() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_names_the_claude_command_from_the_runtime_home() {
     let f = Fixture::new();
     let process_home = f.root.join("process-home");
@@ -351,6 +361,7 @@ fn doctor_names_the_claude_command_from_the_runtime_home() {
 /// process's own in production. A test's Doctor therefore never reads the
 /// machine's settings, which could otherwise turn its status.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_reads_claude_settings_under_the_runtimes_home() {
     let f = Fixture::new();
     let machine = f.root.join("machine-home");
@@ -380,6 +391,7 @@ fn doctor_reads_claude_settings_under_the_runtimes_home() {
 /// names Herdr's file for invalid settings and never blames an owner it
 /// cannot read on settings.json.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_keeps_herdrs_settings_and_notice_under_an_invalid_owner() {
     let f = Fixture::new();
     if update_profile::isolate(&f.root, &f.home) {
@@ -430,7 +442,7 @@ fn doctor_keeps_herdrs_settings_and_notice_under_an_invalid_owner() {
             .unwrap_or_else(|| panic!("{label}: no update notice: {report:?}"));
         assert!(
             update.explanation.contains(
-                "Run `herdr plugin action invoke update --plugin namedrop` from a plain shell tab."
+                if cfg!(windows) { "Run `herdr plugin action invoke update-windows --plugin namedrop` from a plain shell tab." } else { "Run `herdr plugin action invoke update --plugin namedrop` from a plain shell tab." }
             ),
             "{label}: {update:?}"
         );
@@ -438,7 +450,17 @@ fn doctor_keeps_herdrs_settings_and_notice_under_an_invalid_owner() {
             update.repair.command.as_deref(),
             Some(
                 &[
-                    "herdr", "plugin", "action", "invoke", "update", "--plugin", "namedrop"
+                    "herdr",
+                    "plugin",
+                    "action",
+                    "invoke",
+                    if cfg!(windows) {
+                        "update-windows"
+                    } else {
+                        "update"
+                    },
+                    "--plugin",
+                    "namedrop"
                 ]
                 .map(str::to_owned)[..]
             ),
@@ -479,6 +501,7 @@ fn doctor_keeps_herdrs_settings_and_notice_under_an_invalid_owner() {
 /// The U6 review's F3: Doctor reads the Rex module only on a Rex endpoint,
 /// and a module it cannot confirm is a notice that needs attention.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_reports_an_unconfirmed_rex_module_as_a_notice_and_only_on_rex() {
     for endpoint in ["socket-a", "rex:/tmp/u6-doctor-never-listens.sock"] {
         let f = Fixture::at(endpoint);
@@ -604,7 +627,7 @@ impl Fixture {
         install_integration_package(
             &self.home,
             AgentRuntime::ClaudeCode,
-            &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+            &namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
             &self.root,
         )
         .unwrap();
@@ -618,7 +641,8 @@ impl Fixture {
         let release = runtime.join("releases").join(&digest);
         fs::create_dir_all(&release).unwrap();
         fs::write(release.join("namedrop"), active).unwrap();
-        std::os::unix::fs::symlink(format!("releases/{digest}"), runtime.join("current")).unwrap();
+        namedrop::platform::fs::symlink(format!("releases/{digest}"), runtime.join("current"))
+            .unwrap();
         if launcher {
             fs::write(runtime.join("namedrop"), "#!/bin/sh\n").unwrap();
         }
@@ -763,6 +787,7 @@ impl IdGenerator for Ids {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_rejects_saved_registration_after_live_session_changes_without_mutation() {
     let f = Fixture::new();
     f.register();
@@ -844,8 +869,10 @@ fn doctor_explains_missing_herdr_native_session_identity() {
 fn doctor_checks_current_package_files_and_preserves_the_exact_error_read_only() {
     let f = Fixture::new();
     f.register();
-    let hook =
-        package_directory(&f.home, AgentRuntime::ClaudeCode).join("scripts/user-prompt-submit");
+    let hook = crate::binary::hook_script(
+        &package_directory(&f.home, AgentRuntime::ClaudeCode),
+        "user-prompt-submit",
+    );
     fs::remove_file(&hook).unwrap();
     let database = fs::read(f.root.join("namedrop.sqlite3")).unwrap();
     let report = diagnose_collaboration(&f.runtime());
@@ -903,7 +930,8 @@ fn doctor_reports_an_install_record_in(endpoint: &'static str, place: &str) {
         !codes(&report).contains(&"ND-INTEGRATION-002".to_owned()),
         "{report:?}"
     );
-    fs::write(&record, "/elsewhere/namedrop\n").unwrap();
+    let elsewhere = f.root.join("elsewhere/namedrop");
+    fs::write(&record, format!("{}\n", elsewhere.display())).unwrap();
     let report = diagnose_collaboration(&f.runtime());
     let issue = report
         .issues
@@ -913,8 +941,9 @@ fn doctor_reports_an_install_record_in(endpoint: &'static str, place: &str) {
     assert_eq!(
         issue.explanation,
         format!(
-            "{} names /elsewhere/namedrop, and an installed hook wrapper writes elsewhere, so Namedrop in a {place} would read a directory its hooks never write.",
-            record.display()
+            "{} names {}, and an installed hook wrapper writes elsewhere, so Namedrop in a {place} would read a directory its hooks never write.",
+            record.display(),
+            elsewhere.display()
         ),
         "{endpoint}"
     );
@@ -1025,18 +1054,29 @@ fn doctor_names_a_wrapper_without_its_runtime_only_in_a_rex_space() {
         assert!(
             issues_named(&diagnose_collaboration(&f.runtime()), "ND-INTEGRATION-003").is_empty()
         );
-        let wrapper =
-            package_directory(&f.home, AgentRuntime::ClaudeCode).join("scripts/session-start");
-        let current = fs::read_to_string(&wrapper).unwrap();
-        assert!(
-            current.contains("$(NAMEDROP_HOOK_RUNTIME=claude-code '"),
-            "{current}"
+        let wrapper = crate::binary::hook_script(
+            &package_directory(&f.home, AgentRuntime::ClaudeCode),
+            "session-start",
         );
-        fs::write(
-            &wrapper,
-            current.replace("NAMEDROP_HOOK_RUNTIME=claude-code ", ""),
-        )
-        .unwrap();
+        let current = fs::read_to_string(&wrapper).unwrap();
+        #[cfg(unix)]
+        {
+            assert!(
+                current.contains("$(NAMEDROP_HOOK_RUNTIME=claude-code '"),
+                "{current}"
+            );
+            fs::write(
+                &wrapper,
+                current.replace("NAMEDROP_HOOK_RUNTIME=claude-code ", ""),
+            )
+            .unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let marker = "  $psi.EnvironmentVariables['NAMEDROP_HOOK_RUNTIME'] = 'claude-code'\n";
+            assert!(current.contains(marker), "{current}");
+            fs::write(&wrapper, current.replace(marker, "")).unwrap();
+        }
         let report = diagnose_collaboration(&f.runtime());
         let issues = issues_named(&report, "ND-INTEGRATION-003");
         if endpoint == REX {
@@ -1055,7 +1095,6 @@ fn doctor_names_a_wrapper_without_its_runtime_only_in_a_rex_space() {
 
 #[test]
 fn doctor_reports_missing_stale_and_nonexecutable_subagent_hooks() {
-    use std::os::unix::fs::PermissionsExt;
     for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
         for mutation in ["missing", "stale", "nonexecutable"] {
             let f = Fixture::new();
@@ -1063,7 +1102,7 @@ fn doctor_reports_missing_stale_and_nonexecutable_subagent_hooks() {
             install_integration_package(
                 &f.home,
                 runtime,
-                &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+                &namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
                 &f.root,
             )
             .unwrap();
@@ -1084,11 +1123,14 @@ fn doctor_reports_missing_stale_and_nonexecutable_subagent_hooks() {
                     })
                     .unwrap();
             }
-            let hook = package_directory(&f.home, runtime).join("scripts/subagent");
+            let hook = crate::binary::hook_script(&package_directory(&f.home, runtime), "subagent");
             match mutation {
                 "missing" => fs::remove_file(&hook).unwrap(),
                 "stale" => fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap(),
-                _ => fs::set_permissions(&hook, fs::Permissions::from_mode(0o600)).unwrap(),
+                _ => {
+                    let wrong_mode = if cfg!(windows) { 0o400 } else { 0o600 };
+                    namedrop::platform::fs::set_mode(&hook, wrong_mode).unwrap();
+                }
             }
             let database = fs::read(f.root.join("namedrop.sqlite3")).unwrap();
             let report = diagnose_collaboration(&f.runtime());
@@ -1102,6 +1144,9 @@ fn doctor_reports_missing_stale_and_nonexecutable_subagent_hooks() {
                 .unwrap_or_else(|| panic!("{mutation} {runtime:?}: {report:?}"));
             assert_eq!(issue.diagnostic["runtime"], runtime.as_str());
             assert_eq!(fs::read(f.root.join("namedrop.sqlite3")).unwrap(), database);
+            if mutation == "nonexecutable" && cfg!(windows) {
+                let _ = namedrop::platform::fs::set_mode(&hook, 0o600);
+            }
         }
     }
 }
@@ -1341,6 +1386,7 @@ fn doctor_keeps_secret_shaped_targets_and_repair_commands_exact() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn human_doctor_shows_exact_targets_quoted_commands_and_hook_setup_steps() {
     let f = Fixture::new();
     f.register();
@@ -1457,9 +1503,16 @@ fn doctor_reports_unsupported_codex_without_preparing_its_home() {
 
 #[test]
 fn doctor_keeps_secret_shaped_paths_and_setup_commands_exact() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     let alias = f.root.join("alias");
-    std::os::unix::fs::symlink(fs::canonicalize(&f.root).unwrap(), &alias).unwrap();
+    namedrop::platform::fs::symlink(
+        namedrop::platform::fs::canonicalize(&f.root).unwrap(),
+        &alias,
+    )
+    .unwrap();
     let state = alias.join("state");
     fs::create_dir(&state).unwrap();
     let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -1477,7 +1530,7 @@ fn doctor_keeps_secret_shaped_paths_and_setup_commands_exact() {
     install_integration_package(
         &home,
         AgentRuntime::Codex,
-        &fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
+        &namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap(),
         &state,
     )
     .unwrap();
@@ -1498,7 +1551,7 @@ fn doctor_keeps_secret_shaped_paths_and_setup_commands_exact() {
         home.join(".codex/config.toml"),
         format!(
             "[sandbox_workspace_write]\nwritable_roots = [{:?}]\n",
-            fs::canonicalize(&state)
+            namedrop::platform::fs::canonicalize(&state)
                 .unwrap()
                 .join("deferred-commands")
                 .to_str()
@@ -1514,7 +1567,10 @@ fn doctor_keeps_secret_shaped_paths_and_setup_commands_exact() {
         .unwrap_or_else(|| panic!("missing hook setup diagnostic: {report:?}"));
     let expected_step = format!(
         "codex plugin marketplace add '{}' --json",
-        home.join(".agents/skills/namedrop").display()
+        home.join(".agents")
+            .join("skills")
+            .join("namedrop")
+            .display()
     );
     assert!(
         hook.diagnostic["steps"]
@@ -1706,6 +1762,7 @@ fn hc_doctor_sends_oversized_idle_guidance_without_a_saved_request() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_assistance_prompts_only_the_bound_live_session_and_never_claims_delivery() {
     let f = Fixture::new();
     f.register();
@@ -1758,9 +1815,8 @@ fn doctor_assistance_prompts_only_the_bound_live_session_and_never_claims_delive
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_assistance_explains_unsafe_lock_permissions_without_internal_terms() {
-    use std::os::unix::fs::PermissionsExt;
-
     let f = Fixture::new();
     f.register();
     let runtime = LifecycleRuntime {
@@ -1770,7 +1826,7 @@ fn doctor_assistance_explains_unsafe_lock_permissions_without_internal_terms() {
     execute_control_operation("worktree.pause", json!({}), &runtime).unwrap();
     let directory = f.root.join("pane-effects");
     fs::create_dir_all(&directory).unwrap();
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
+    namedrop::platform::fs::set_mode(&directory, 0o777).unwrap();
 
     for (pane_id, target) in [("pane-1", "@reviewer"), ("unnamed-pane", "unnamed-pane")] {
         let runtime = LifecycleRuntime {
@@ -1920,6 +1976,9 @@ fn doctor_after_reconciliation_clears_only_completed_settled_report_attention() 
 
 #[test]
 fn doctor_flags_a_reinstalled_build_the_active_release_does_not_run() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     f.register();
     let root = f.stage_runtime(b"old build", Some(b"old build\n"), true);
@@ -1945,6 +2004,9 @@ fn doctor_flags_a_reinstalled_build_the_active_release_does_not_run() {
 
 #[test]
 fn doctor_flags_a_same_size_rebuild_by_digest() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     f.register();
     f.stage_runtime(b"old!", Some(b"new!"), true);
@@ -1953,6 +2015,9 @@ fn doctor_flags_a_same_size_rebuild_by_digest() {
 
 #[test]
 fn doctor_stays_quiet_when_the_active_release_is_the_built_one() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     f.register();
     let baseline = serde_json::to_value(diagnose_collaboration(&f.runtime())).unwrap();
@@ -1966,6 +2031,9 @@ fn doctor_stays_quiet_when_the_active_release_is_the_built_one() {
 
 #[test]
 fn doctor_ignores_a_root_without_a_staged_build() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     f.register();
     let root = f.stage_runtime(b"old build", None, true);
@@ -1978,6 +2046,9 @@ fn doctor_ignores_a_root_without_a_staged_build() {
 
 #[test]
 fn doctor_skips_the_runtime_check_without_a_launcher() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     f.register();
     f.stage_runtime(b"old build", Some(b"new build"), false);
@@ -1991,6 +2062,9 @@ fn doctor_skips_the_runtime_check_without_a_launcher() {
 
 #[test]
 fn doctor_skips_the_runtime_check_when_herdr_has_no_plugin_root() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     f.register();
     f.stage_runtime(b"old build", Some(b"new build"), true);
@@ -2092,6 +2166,7 @@ fn doctor_shows_a_saved_channels_idle_setting_as_information() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_reports_a_saved_channels_idle_setting_it_cannot_read() {
     let f = Fixture::new();
     if update_profile::isolate(&f.root, &f.home) {
@@ -2137,6 +2212,7 @@ fn doctor_reports_a_saved_channels_idle_setting_it_cannot_read() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_reports_a_shared_codex_app_server_once_with_only_its_remedy() {
     let f = Fixture::new();
     let codex_home = f.home.join(".codex");
@@ -2232,6 +2308,7 @@ fn doctor_reports_a_shared_codex_app_server_once_with_only_its_remedy() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_names_a_server_that_outlived_turning_its_setting_off() {
     let f = Fixture::new();
     let codex_home = f.home.join(".codex");
@@ -2285,6 +2362,7 @@ fn doctor_keeps_the_session_issues_when_codex_runs_in_process() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_leaves_no_daemon_codex_panes_alone_beside_a_running_server() {
     let f = Fixture::new();
     let _server = codex_app_server::start_server(&f.home.join(".codex"));
@@ -2300,6 +2378,7 @@ fn doctor_leaves_no_daemon_codex_panes_alone_beside_a_running_server() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_assistance_names_the_shared_app_server_for_a_pane_without_a_session() {
     let f = Fixture::new();
     let _server = codex_app_server::start_server(&f.home.join(".codex"));

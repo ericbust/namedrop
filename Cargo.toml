@@ -1,6 +1,6 @@
 [package]
 name = "namedrop"
-version = "1.14.3"
+version = "1.15.0"
 edition = "2024"
 rust-version = "1.97"
 description = "Name and @mention AI agents and terminal panes to collaborate inside Herdr"
@@ -32,6 +32,21 @@ unicode-width = { version = "0.2.2", default-features = false }
 serde_yaml_ng = "0.10.0"
 semver = "1.0.28"
 qrcode = { version = "0.14.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
 
 [features]
 # `mux::fake`, the in-memory multiplexer that the tests in `tests/` build on.

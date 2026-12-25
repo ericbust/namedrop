@@ -41,6 +41,7 @@ fn hook(root: &Path, event: &str, runtime: Option<&str>) -> Output {
         .env("HERDR_BIN_PATH", root.join("no-herdr"))
         .env_remove("NAMEDROP_STATE_DIR")
         .env_remove("HERDR_PLUGIN_STATE_DIR")
+        .env_remove("NAMEDROP_HOOK_RUNTIME")
         .env("CLAUDE_CODE_ENTRYPOINT", "cli")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -66,21 +67,32 @@ fn hook(root: &Path, event: &str, runtime: Option<&str>) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// Only a Rex block binds a session. A Herdr pane's hooks take the wrapper's
-/// `NAMEDROP_HOOK_RUNTIME`, answer as they answer without it, and write no
-/// binding.
+/// Only a Rex block binds a session. A shared Codex server can independently
+/// provide a SessionStart notice, which a nested Claude session must not get.
 #[test]
-fn a_herdr_home_ignores_the_runtime_and_writes_no_binding() {
+fn a_herdr_home_writes_no_binding_for_either_runtime() {
     let scratch = Scratch::new("herdr");
     for event in ["session-start", "user-prompt-submit"] {
-        let with = hook(&scratch.0, event, Some("claude-code"));
+        let claude = hook(&scratch.0, event, Some("claude-code"));
+        let codex = hook(&scratch.0, event, Some("codex"));
         let without = hook(&scratch.0, event, None);
-        assert!(with.status.success(), "{with:?}");
+        assert!(
+            claude.status.success() && claude.stdout.is_empty(),
+            "{claude:?}"
+        );
+        assert!(codex.status.success(), "{codex:?}");
         assert_eq!(
-            (with.status, &with.stdout),
+            (codex.status, &codex.stdout),
             (without.status, &without.stdout),
             "{event}"
         );
+        match (event, namedrop::test_expected_server_notice()) {
+            ("session-start", Some(notice)) => assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&codex.stdout).unwrap(),
+                notice
+            ),
+            _ => assert!(codex.stdout.is_empty(), "{codex:?}"),
+        }
         assert!(
             !scratch.0.join("state/rex").exists(),
             "{event} wrote under the state directory's rex/"

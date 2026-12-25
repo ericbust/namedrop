@@ -341,6 +341,7 @@ fn complete_rechecks_caller_after_live_validation() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn deferred_reminder_retry_recovers_absolute_deadline_after_caller_rotates() {
     let f = Fixture::new();
     let lock = fs::OpenOptions::new()

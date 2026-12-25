@@ -7,6 +7,9 @@ mod popup_chrome;
 mod popup_input;
 mod prompt_hook;
 mod stop_hook;
+#[cfg(windows)]
+mod windows_tab;
+use namedrop::platform::fs::OpenOptionsExt;
 use namedrop::{
     Clock, CommandResult, LifecycleRuntime, ProcessIds, SystemClock, agent_result_view,
     cli::{Cli, ResultFormat, RuntimeOptions},
@@ -25,30 +28,43 @@ use namedrop::{
     status_queue::{self, Marker},
     validate_message_input,
 };
+#[cfg(test)]
+use std::time::SystemTime;
 use std::{
     env, fs,
     io::{self, IsTerminal, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
     sync::Arc,
     thread,
     time::{Duration, Instant},
 };
-#[cfg(test)]
-use std::{os::unix::fs::PermissionsExt, time::SystemTime};
 
 /// The runtime every command builds: Herdr, the system clock, and process IDs.
 type Runtime<'a> = LifecycleRuntime<'a, Arc<dyn Mux>, SystemClock, ProcessIds>;
 
 fn main() -> ExitCode {
+    namedrop::platform::keep_stdio_private();
+    // Explorer and native Windows terminals normally set USERPROFILE only.
+    #[cfg(windows)]
+    if env::var_os("HOME").is_none()
+        && let Some(profile) = env::var_os("USERPROFILE")
+        && std::path::Path::new(&profile).is_absolute()
+    {
+        // SAFETY: no threads have started yet. Preserve explicit HOME overrides.
+        unsafe { env::set_var("HOME", profile) };
+    }
+    let inherited: &dyn Inherited = &namedrop::mux::home::ThisProcess;
+    #[cfg(windows)]
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--windows-tab")) {
+        return windows_tab::run(inherited);
+    }
     let attempt = env::var_os(namedrop::RUNTIME_REEXEC_ATTEMPT);
     if attempt.is_some() {
         // SAFETY: no threads have started yet.
         unsafe { env::remove_var(namedrop::RUNTIME_REEXEC_ATTEMPT) };
     }
     namedrop::runtime_remember_reexec_attempt(attempt);
-    let inherited: &dyn Inherited = &namedrop::mux::home::ThisProcess;
     // The contract query reads no state and makes no Rex call, so an
     // updater can ask it of any runtime, a retired state's included.
     if env::args_os().skip(1).eq(["--runtime-info"]) {
@@ -167,7 +183,7 @@ fn main() -> ExitCode {
     // Activation invokes this only behind the exclusive runtime command gate.
     // It performs the existing atomic migration without host or package actions.
     if arguments.len() == 2 && arguments[0] == "--migrate-runtime-state" {
-        use std::os::unix::fs::MetadataExt;
+        use namedrop::platform::fs::MetadataExt;
         let state = Path::new(&arguments[1]);
         let inherited_gate = env::var("NAMEDROP_MIGRATION_GATE_FD")
             .ok()
@@ -340,7 +356,7 @@ fn main() -> ExitCode {
         );
     }
     if cli.rex_ensure_from_server() {
-        let parent = unsafe { libc::getppid() } as u32;
+        let parent = namedrop::platform::process::parent_id();
         let Some(endpoint) = namedrop::rex_ui::server_start_endpoint(
             inherited,
             parent,
@@ -1314,7 +1330,19 @@ fn finish_for(
     kind: namedrop::mux::MuxKind,
 ) -> ExitCode {
     match result {
-        Ok(data) => {
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        Ok(mut data) => {
+            // On macOS and Linux scripts/runtime.py, which runs these
+            // commands, adds the Codex plugin.
+            #[cfg(windows)]
+            if matches!(operation, "install" | "hc.install" | "activate") {
+                let directories = namedrop::InheritedDirectories::from_environment();
+                namedrop::finish_codex_setup(
+                    &mut data,
+                    directories.home(),
+                    directories.agent_config(),
+                );
+            }
             // Workspace activation can succeed while a shared integration has
             // a conflict, and shortcut repair can add some keys while another
             // is taken. Keep the complete report, but fail the command.
@@ -1433,8 +1461,12 @@ fn activation_complete(data: &serde_json::Value) -> bool {
 }
 
 fn rex_activate(runtime: &Runtime<'_>) -> Result<serde_json::Value, String> {
-    let report =
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut report =
         execute_lifecycle_operation("activate", serde_json::json!({"confirmed":true}), runtime)?;
+    // Before Doctor opens, which reports a missing Codex plugin.
+    #[cfg(windows)]
+    namedrop::finish_codex_setup(&mut report, runtime.home_directory, runtime.agent_config);
     if report["tour"]["shown"] != true {
         naming_ui::launch_in_runtime(runtime, namedrop::cli::UiMode::Doctor)?;
     }
@@ -1846,7 +1878,13 @@ fn run_context_hook(
         state_directory,
         env::var_os("PLUGIN_ROOT").as_deref().map(Path::new),
     );
-    let mut output = namedrop::execute_codex_app_server_hook(&input, kind).or_else(|| {
+    // A nested Claude session can inherit a Codex daemon ancestor. Its own
+    // wrapper identifies the host and cannot forward Codex's server notice.
+    let server_notice = match inherited.var(home::HOOK_RUNTIME) {
+        Some(host) if host == namedrop::AgentRuntime::ClaudeCode.as_str() => None,
+        _ => namedrop::execute_codex_app_server_hook(&input, kind),
+    };
+    let mut output = server_notice.or_else(|| {
         with_runtime_at(state_directory, inherited, |runtime| {
             let _ = namedrop::deferred_commands::ensure_worker(
                 runtime.state_directory,
@@ -2103,7 +2141,7 @@ fn pending_agent_status_reconciliations_with_retry(
 
 fn retryable_queue_scan(error: &io::Error) -> bool {
     matches!(
-        error.raw_os_error(),
+        namedrop::platform::errno(error),
         Some(libc::EMFILE | libc::ENFILE | libc::EINTR | libc::EAGAIN | libc::ENOMEM)
     )
 }
@@ -2215,7 +2253,10 @@ fn permanently_unreadable_marker(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidData | io::ErrorKind::IsADirectory
-    ) || matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
+    ) || matches!(
+        namedrop::platform::errno(error),
+        Some(libc::ENOTDIR | libc::ELOOP)
+    )
 }
 
 const REJECTED_MARKER_RETENTION: usize = 8;
@@ -2234,6 +2275,9 @@ fn prune_rejected_markers(directory: &Path) -> io::Result<()> {
     for (_, path, is_directory) in rejected.into_iter().skip(REJECTED_MARKER_RETENTION) {
         let _ = if is_directory {
             fs::remove_dir_all(&path)
+        } else if cfg!(windows) {
+            // Windows removes a link to a directory as an empty directory.
+            fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
         } else {
             fs::remove_file(&path)
         };
@@ -2736,7 +2780,7 @@ mod worker_shutdown_tests {
                 &mut |directory| {
                     scans += 1;
                     if scans == 1 {
-                        Err(io::Error::from_raw_os_error(errno))
+                        Err(namedrop::platform::os_error(errno))
                     } else {
                         pending_agent_status_reconciliations(directory)
                     }
@@ -2755,7 +2799,7 @@ mod worker_shutdown_tests {
             libc::ENOENT,
             libc::EIO,
             libc::ENOSPC,
-            libc::EDQUOT,
+            namedrop::platform::EDQUOT,
         ] {
             let mut scans = 0;
             let result = pending_agent_status_reconciliations_with_retry(
@@ -2764,13 +2808,13 @@ mod worker_shutdown_tests {
                 &mut |_| {
                     scans += 1;
                     if scans == 1 {
-                        Err(io::Error::from_raw_os_error(errno))
+                        Err(namedrop::platform::os_error(errno))
                     } else {
                         Ok(Vec::new())
                     }
                 },
             );
-            assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+            assert_eq!(namedrop::platform::errno(&result.unwrap_err()), Some(errno));
             assert_eq!(scans, 1, "permanent errno={errno} was retried");
         }
     }
@@ -2803,7 +2847,7 @@ mod worker_shutdown_tests {
         for mode in ["complete", "retry", "grace", "check-in", "error"] {
             let queue = QueueFixture::new(&format!("deadline-{mode}"));
             let lock = queue.lock();
-            fs::set_permissions(&queue.0, fs::Permissions::from_mode(0o500)).unwrap();
+            namedrop::platform::fs::set_mode(&queue.0, 0o500).unwrap();
             let mut drains = 0;
             let mut scans = 0;
             let result = run_agent_status_worker_queue_with_io(
@@ -2845,7 +2889,7 @@ mod worker_shutdown_tests {
                     Ok(serde_json::to_value(report).unwrap())
                 },
             );
-            fs::set_permissions(&queue.0, fs::Permissions::from_mode(0o700)).unwrap();
+            namedrop::platform::fs::set_mode(&queue.0, 0o700).unwrap();
             assert_eq!(result, ExitCode::SUCCESS);
             assert_eq!(drains, if mode == "complete" { 1 } else { 2 });
             queue.lock();
@@ -2930,7 +2974,12 @@ mod worker_shutdown_tests {
 
     #[test]
     fn transient_marker_reads_retry_without_quarantining_work() {
-        for errno in [libc::EIO, libc::ESTALE, libc::ETIMEDOUT, libc::EMFILE] {
+        for errno in [
+            libc::EIO,
+            namedrop::platform::ESTALE,
+            libc::ETIMEDOUT,
+            libc::EMFILE,
+        ] {
             let queue = QueueFixture::new(&format!("marker-transient-{errno}"));
             let marker = queue.0.join("pending-work");
             fs::write(&marker, b"{}").unwrap();
@@ -2946,7 +2995,7 @@ mod worker_shutdown_tests {
                     |path| {
                         reads += 1;
                         if reads == 1 {
-                            Err(io::Error::from_raw_os_error(errno))
+                            Err(namedrop::platform::os_error(errno))
                         } else {
                             fs::read(path)
                         }
@@ -2985,7 +3034,7 @@ mod worker_shutdown_tests {
                     if path == marker {
                         reads.set(reads.get() + 1);
                         assert!(reads.get() <= 5, "persistent EIO starved the later marker");
-                        Err(io::Error::from_raw_os_error(libc::EIO))
+                        Err(namedrop::platform::os_error(libc::EIO))
                     } else {
                         fs::read(path)
                     }
@@ -3045,7 +3094,7 @@ mod worker_shutdown_tests {
                     let count = reads.entry(path.to_path_buf()).or_insert(0);
                     *count += 1;
                     if *count <= 3 {
-                        Err(io::Error::from_raw_os_error(libc::EIO))
+                        Err(namedrop::platform::os_error(libc::EIO))
                     } else {
                         fs::read(path)
                     }
@@ -3107,15 +3156,18 @@ mod worker_shutdown_tests {
 
     #[test]
     fn idle_worker_retains_only_newest_rejections_without_following_symlinks() {
+        if !namedrop::platform::testing::can_symlink() {
+            return;
+        }
         let queue = QueueFixture::new("rejected-retention");
         let evidence = queue.0.join("external-evidence");
         fs::create_dir(&evidence).unwrap();
         fs::write(evidence.join("keep"), b"keep").unwrap();
         let old = queue.0.join("rejected-old-directory");
         fs::create_dir(&old).unwrap();
-        std::os::unix::fs::symlink(&evidence, old.join("linked-evidence")).unwrap();
+        namedrop::platform::fs::symlink(&evidence, old.join("linked-evidence")).unwrap();
         let old_link = queue.0.join("rejected-old-link");
-        std::os::unix::fs::symlink(&evidence, &old_link).unwrap();
+        namedrop::platform::fs::symlink(&evidence, &old_link).unwrap();
         for index in 0..REJECTED_MARKER_RETENTION {
             let path = queue.0.join(format!("rejected-new-{index}"));
             let file = fs::File::create(path).unwrap();
@@ -3146,6 +3198,10 @@ mod worker_shutdown_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows has no Unix permission bits (docs/windows.md)"
+    )]
     fn unreadable_markers_do_not_block_later_queue_work() {
         for name in ["mode-zero", "directory", "removed"] {
             let queue = QueueFixture::new(&format!("marker-read-{name}"));
@@ -3156,7 +3212,7 @@ mod worker_shutdown_tests {
                 fs::write(marker.join("evidence"), b"preserve me").unwrap();
             } else {
                 fs::write(&marker, b"unreadable").unwrap();
-                fs::set_permissions(&marker, fs::Permissions::from_mode(0o000)).unwrap();
+                namedrop::platform::fs::set_mode(&marker, 0o000).unwrap();
             }
             fs::write(&later, b"invalid marker").unwrap();
             let mut scans = 0;
@@ -3441,7 +3497,7 @@ mod worker_shutdown_tests {
             libc::ENOENT,
             libc::EIO,
             libc::ENOSPC,
-            libc::EDQUOT,
+            namedrop::platform::EDQUOT,
         ] {
             let queue = QueueFixture::new(&format!("worker-permanent-{errno}"));
             let lock = queue.lock();
@@ -3450,7 +3506,7 @@ mod worker_shutdown_tests {
                 run_agent_status_worker_queue(&queue.0, lock, None, &Unclaimed, |_| {
                     scans += 1;
                     if scans == 1 {
-                        Err(io::Error::from_raw_os_error(errno))
+                        Err(namedrop::platform::os_error(errno))
                     } else {
                         Ok(Vec::new())
                     }
@@ -3485,7 +3541,7 @@ mod worker_shutdown_tests {
                             .expect("handoff scan must release worker ownership");
                         observer.unlock().unwrap();
                         fs::write(&marker, b"invalid marker").unwrap();
-                        Err(io::Error::from_raw_os_error(errno))
+                        Err(namedrop::platform::os_error(errno))
                     } else {
                         pending_agent_status_reconciliations(directory)
                     }
@@ -3517,7 +3573,7 @@ mod worker_shutdown_tests {
                         .try_lock()
                         .expect("successor must acquire released worker lock");
                     fs::write(&marker, b"invalid marker").unwrap();
-                    Err(io::Error::from_raw_os_error(libc::EMFILE))
+                    Err(namedrop::platform::os_error(libc::EMFILE))
                 } else {
                     pending_agent_status_reconciliations(directory)
                 }
@@ -3548,7 +3604,7 @@ mod worker_shutdown_tests {
             libc::ENOENT,
             libc::EIO,
             libc::ENOSPC,
-            libc::EDQUOT,
+            namedrop::platform::EDQUOT,
         ] {
             let queue = QueueFixture::new(&format!("unlock-permanent-{errno}"));
             let lock = queue.lock();
@@ -3557,7 +3613,7 @@ mod worker_shutdown_tests {
                 run_agent_status_worker_queue(&queue.0, lock, None, &Unclaimed, |_| {
                     scans += 1;
                     if scans == 2 {
-                        Err(io::Error::from_raw_os_error(errno))
+                        Err(namedrop::platform::os_error(errno))
                     } else {
                         Ok(Vec::new())
                     }
@@ -3580,7 +3636,7 @@ mod worker_shutdown_tests {
         ] {
             let due = Instant::now() + Duration::from_millis(250);
             wait_for_marker_or_deadline(Path::new("unused"), due, &mut |_| {
-                Err(io::Error::from_raw_os_error(errno))
+                Err(namedrop::platform::os_error(errno))
             });
             assert!(
                 Instant::now() >= due,
@@ -3597,7 +3653,7 @@ mod worker_shutdown_tests {
             libc::ENOENT,
             libc::EIO,
             libc::ENOSPC,
-            libc::EDQUOT,
+            namedrop::platform::EDQUOT,
         ] {
             let mut scans = 0;
             wait_for_marker_or_deadline(
@@ -3606,7 +3662,7 @@ mod worker_shutdown_tests {
                 &mut |_| {
                     scans += 1;
                     if scans == 1 {
-                        Err(io::Error::from_raw_os_error(errno))
+                        Err(namedrop::platform::os_error(errno))
                     } else {
                         Ok(vec![PathBuf::from("pending-test")])
                     }
@@ -3639,7 +3695,7 @@ mod worker_shutdown_tests {
                     if reader_available.load(Ordering::Acquire) {
                         pending_agent_status_reconciliations(directory)
                     } else {
-                        Err(io::Error::from_raw_os_error(libc::EMFILE))
+                        Err(namedrop::platform::os_error(libc::EMFILE))
                     }
                 },
             );
@@ -3738,20 +3794,11 @@ fn retryable_agent_status_reconciliation(error: &str) -> bool {
 /// The width of the terminal a person reads `output` on. `None` when it is
 /// not a terminal or reports no width, and when an agent's shell runs this
 /// command: that shell can be a pseudo-terminal with a width.
-fn reader_columns(output: &impl std::os::fd::AsRawFd) -> Option<usize> {
+fn reader_columns() -> Option<usize> {
     if namedrop::runs_in_agent_session() {
         return None;
     }
-    let mut size = std::mem::MaybeUninit::<libc::winsize>::uninit();
-    // SAFETY: TIOCGWINSZ only reads this open descriptor, and fills the
-    // winsize allocation when it succeeds.
-    let size = unsafe {
-        if libc::ioctl(output.as_raw_fd(), libc::TIOCGWINSZ, size.as_mut_ptr()) != 0 {
-            return None;
-        }
-        size.assume_init()
-    };
-    (size.ws_col > 0).then_some(usize::from(size.ws_col))
+    namedrop::platform::stdout_columns()
 }
 
 fn write_result(result: &CommandResult, exit_code: u8, format: ResultFormat) -> ExitCode {
@@ -3765,7 +3812,7 @@ fn write_result_for(
     kind: namedrop::mux::MuxKind,
 ) -> ExitCode {
     if format == ResultFormat::Human {
-        let text = render_command_result_to_text_for(result, reader_columns(&io::stdout()), kind);
+        let text = render_command_result_to_text_for(result, reader_columns(), kind);
         let written = if exit_code == 0 {
             writeln!(io::stdout().lock(), "{text}")
         } else {

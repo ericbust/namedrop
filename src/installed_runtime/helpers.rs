@@ -36,7 +36,7 @@ fn stop_scope(state: &Path, scope: Scope) -> Result<(), String> {
             continue;
         };
         let releases = state.join("runtime/releases");
-        if !executable.starts_with(fs::canonicalize(&releases).unwrap_or(releases))
+        if !executable.starts_with(crate::platform::fs::canonicalize(&releases).unwrap_or(releases))
             || executable.file_name().is_none_or(|name| name != "namedrop")
         {
             continue;
@@ -53,9 +53,7 @@ fn stop_scope(state: &Path, scope: Scope) -> Result<(), String> {
         {
             continue;
         }
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
+        crate::platform::terminate(pid);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while local.read(pid) == LocalRead::Alive(before.clone())
             && std::time::Instant::now() < until
@@ -66,9 +64,7 @@ fn stop_scope(state: &Path, scope: Scope) -> Result<(), String> {
             && local.executable(pid).as_ref() == Some(&executable)
             && arguments(pid).as_ref() == Some(&(argv, environment))
         {
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
+            crate::platform::kill(pid);
         }
     }
     Ok(())

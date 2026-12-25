@@ -16,6 +16,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-7de2d1"></a>
   <img alt="Platform: macOS on Apple silicon" src="https://img.shields.io/badge/macOS-Apple%20silicon-a5b4ff">
   <img alt="Platform: Linux on x86_64" src="https://img.shields.io/badge/Linux-x86__64-a5b4ff">
+  <a href="#install-on-windows-beta"><img alt="Platform: Windows on x86_64, beta" src="https://img.shields.io/badge/Windows-x86__64%20beta-a5b4ff"></a>
   <a href="https://herdr.dev"><img alt="Requires Herdr 0.7.5 or newer" src="https://img.shields.io/badge/Herdr-0.7.5%2B-f0abfc"></a>
   <a href="docs/rex.md"><img alt="Rex support: beta" src="https://img.shields.io/badge/Rex-beta-f0abfc"></a>
   <a href="docs/herdr-app.md"><img alt="Herdr app support: beta" src="https://img.shields.io/badge/Herdr%20app-beta-f0abfc"></a>
@@ -26,6 +27,7 @@
   <a href="docs/herdr.md">Herdr guide</a> ·
   <a href="docs/rex.md">Rex guide (beta)</a> ·
   <a href="docs/herdr-app.md">Herdr app guide (beta)</a> ·
+  <a href="#install-on-windows-beta">Windows (beta)</a> ·
   <a href="#examples">Examples</a> ·
   <a href="#mention-agents-in-other-workspaces">Other workspaces</a> ·
   <a href="#agent-status">Agent status</a> ·
@@ -100,13 +102,34 @@ Namedrop runs inside a terminal that hosts your agents' panes. Pick the one you 
 | [Rex](https://www.superlogical.com/rex/docs) | **Beta**, under active development | [Run Namedrop on Rex](docs/rex.md) installs a release archive in Rex without Herdr, and covers the palette, keys, updates, removal, and mentions to agents on another machine |
 | Herdr app 0.1.20 or newer, with herdr-core 0.1.23 or newer | **Beta**, under active development | [Run Namedrop on Herdr app](docs/herdr-app.md) installs Namedrop for the app's local terminals, and covers the palette, keys, Doctor checks, and limits |
 
-In Herdr and Rex, Namedrop runs on macOS on Apple silicon and on Linux with glibc, with Claude Code, Codex, or both. Herdr app support has been tested only on macOS on Apple silicon. Each guide lists what else you need.
+In Herdr and Rex, Namedrop runs on macOS on Apple silicon and on Linux with glibc, with Claude Code, Codex, or both. Each guide lists what else you need.
+
+**Windows support is beta**, on x86_64, for Rex, Herdr, and the Herdr app. It has its own installer, so on Windows follow [Install on Windows](#install-on-windows-beta) instead of the guides' install steps.
 
 **Rex support is beta and under active development.** Namedrop 1.12.0 is the first release that includes it. Rex Server is itself a preview, so a new Rex preview can change behavior that Namedrop relies on. [Compatibility](docs/compatibility.md#rex-beta) lists the Rex versions that were tested, and [Limits of Rex support](docs/rex-reference.md#limits-of-rex-support) lists what doesn't work on Rex yet.
 
 You can use more than one of them on one machine. They share one Namedrop, as [Use Herdr and Rex on one machine](docs/rex.md#use-herdr-and-rex-on-one-machine) and [Use Namedrop already installed in Herdr](docs/herdr-app.md#use-namedrop-already-installed-in-herdr) describe.
 
 The rest of this page describes Namedrop in Herdr and Rex. [Herdr app (beta)](#herdr-app-beta) summarizes setup in the app, and [Compatibility](docs/compatibility.md#herdr-app-beta) lists what has been tested there. In Rex, a workspace is a Rex session, and a pane is a Rex pane. Some features on this page, such as mentions to another workspace, groups and reminders, have not been tested on Rex yet. The list at the end of [What has been tested on Rex](docs/compatibility.md#what-has-been-tested-on-rex) names them.
+
+## Install on Windows (beta)
+
+Namedrop 1.15.0 is the first release that includes Windows. You need x86_64 Windows, Claude Code or Codex, and one of these terminals: Rex, Herdr, or the Herdr app. For Claude Code, also install [Git for Windows](https://git-scm.com/downloads/win), so agents can run Namedrop's commands without asking you each time. Setup installs for your user only and needs no administrator rights, Rust, or Python.
+
+1. Download `Namedrop-Setup.exe` from the [latest release](https://github.com/ericbust/namedrop/releases/latest).
+2. The file isn't code-signed yet, so Windows may warn you about it. To check that the download is intact, compare its hash with `Namedrop-Setup.exe.sha256` from the same release:
+
+   ```powershell
+   Get-FileHash .\Namedrop-Setup.exe -Algorithm SHA256
+   ```
+
+3. Start Rex or Herdr, then run `Namedrop-Setup.exe`. Select the apps to connect. Connecting one can change Claude Code permissions and Codex rules and plugin settings. Choose **Install Namedrop**.
+4. In a Rex session or a Herdr workspace, run **Activate Namedrop**. In the Herdr app, run **Namedrop: Activate** from the command palette.
+5. Start new agent sessions so they load Namedrop's hooks, then name your panes. Start Codex as `codex --no-daemon`, because Namedrop can't tell which pane a session of Codex's [shared app-server](docs/compatibility.md#codex-0162-and-later-the-shared-app-server) runs in. Approve Namedrop's hooks in Codex's `/hooks` if it asks.
+
+If an agent doesn't get its messages, run `namedrop doctor`. It lists what is left to set up.
+
+To install from the ZIP or build from source, see [Namedrop on Windows](docs/windows.md). It also covers what works, what differs from macOS and Linux, and the known limits. Some of Namedrop's tests don't run on Windows yet, so please [report problems](https://github.com/ericbust/namedrop/issues).
 
 ## Herdr app (beta)
 
@@ -404,6 +427,7 @@ An installation that can be updated checks for a newer version in the background
 
 - **Herdr.** Run **Update Namedrop**. [Update Namedrop in Herdr](docs/herdr.md#update-namedrop) covers settings, older installations, and reinstalling.
 - **Rex.** Download the new release and run `sh scripts/install.sh` from it. [Update Namedrop on Rex](docs/rex.md#update-namedrop) gives the steps. If Herdr owns your installation, update it in Herdr instead.
+- **Windows.** Download and run the newer `Namedrop-Setup.exe`, then choose **Update Namedrop**. For a ZIP installation, follow [Check for updates](docs/windows.md#check-for-updates).
 
 Start new agent sessions after an update, so they load the updated instructions. The [upgrade guide](docs/operations.md#upgrade) covers migration, backups, and recovery.
 
@@ -440,6 +464,7 @@ Removing Namedrop keeps your names, groups, and message history, so a reinstall 
 
 - **Herdr.** Follow [Uninstall from Herdr](docs/herdr.md#uninstall).
 - **Rex.** Follow [Remove Namedrop from Rex](docs/rex.md#remove-namedrop-from-rex).
+- **Windows.** Open **Settings → Apps → Installed apps → Namedrop** and choose **Uninstall**. For a ZIP installation, remove its [Rex](docs/windows.md#register-with-rex) or [Herdr](docs/windows.md#register-with-herdr-tui) registration first, then [remove its files](docs/windows.md#developer-zip-build-and-installation).
 
 ## Contributing
 

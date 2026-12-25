@@ -64,7 +64,7 @@ struct CapturedFile {
 
 impl CapturedFile {
     fn unchanged(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
+        use crate::platform::fs::MetadataExt;
         std::fs::symlink_metadata(&self.path).is_ok_and(|current| {
             current.is_file()
                 && current.dev() == self.metadata.dev()
@@ -78,7 +78,7 @@ impl CapturedFile {
     }
 
     fn expire(&self, directory: &Path, now_ms: i64, grace_ms: i64) {
-        use std::os::unix::fs::MetadataExt;
+        use crate::platform::fs::MetadataExt;
         if !self.unchanged() {
             return;
         }
@@ -265,7 +265,6 @@ pub fn maintain(
     now_ms: i64,
     presence: impl Fn(&ParentIdentity) -> ParentPresence,
 ) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
     let root = state.join("subagents");
     if !real_directory(&root) {
         return Ok(());
@@ -275,10 +274,10 @@ pub fn maintain(
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(root.join(".maintenance.lock"))?;
     // Only collectors coordinate. Hooks never acquire or wait for this lock.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+    if lock.try_lock().is_err() {
         return Ok(());
     }
     let parents = root.join("v1");
@@ -648,7 +647,9 @@ mod tests {
     }
 
     fn modified_at(path: &Path, at_ms: i64) {
-        fs::File::open(path)
+        fs::File::options()
+            .write(true)
+            .open(path)
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(
                 std::time::UNIX_EPOCH + std::time::Duration::from_millis(at_ms as u64),
@@ -758,6 +759,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "not yet ported to Windows")]
     fn orphan_cleanup_preserves_files_published_replaced_or_changed_after_capture() {
         let state = State::new();
         let directory = state.parent().directory(&state.0);
@@ -794,7 +796,10 @@ mod tests {
 
     #[test]
     fn orphan_cleanup_only_visits_regular_files_and_known_subdirectories() {
-        use std::os::unix::fs::symlink;
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
+        use crate::platform::fs::symlink;
         let state = State::new();
         let directory = state.parent().directory(&state.0);
         create_directory(&directory).unwrap();
@@ -1047,7 +1052,10 @@ mod tests {
 
     #[test]
     fn symlinked_parent_or_marker_directory_is_never_followed() {
-        use std::os::unix::fs::symlink;
+        if !crate::platform::testing::can_symlink() {
+            return;
+        }
+        use crate::platform::fs::symlink;
         let state = State::new();
         state.record(start("live", None), 1);
         let dir = state.parent().directory(&state.0);
@@ -1057,7 +1065,7 @@ mod tests {
         symlink(&outside, dir.join("tombstones")).unwrap();
         state.clean(RETENTION_MS + 1, ParentPresence::Absent);
         assert_eq!(fs::read_to_string(outside.join("keep")).unwrap(), "keep");
-        fs::remove_file(dir.join("tombstones")).unwrap();
+        crate::platform::testing::remove_directory_link(&dir.join("tombstones")).unwrap();
         let saved = state.0.join("saved");
         fs::rename(&dir, &saved).unwrap();
         symlink(&saved, &dir).unwrap();
@@ -1152,7 +1160,6 @@ mod tests {
 
     #[test]
     fn collector_lock_never_blocks_hook_publication_or_loses_a_stop() {
-        use std::os::fd::AsRawFd;
         let state = State::new();
         state.record(start("done", None), 1);
         let lock = fs::OpenOptions::new()
@@ -1161,10 +1168,7 @@ mod tests {
             .truncate(false)
             .open(state.0.join("subagents/.maintenance.lock"))
             .unwrap();
-        assert_eq!(
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        lock.try_lock().unwrap();
         state.record(stop("done", None), 2);
         state.record(start("live", None), 3);
         state.clean(FINISHED_GRACE_MS + 2, ParentPresence::Present);

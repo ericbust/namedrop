@@ -101,7 +101,7 @@ pub(super) fn pane_agent(observed: Observed<'_>) -> PaneAgent {
         locality,
     } = observed;
     let Some(record) = record else {
-        return unreported_kind(binding, &locality);
+        return unreported_kind(foreground, binding, &locality);
     };
     let speaks = foreground.is_some_and(|foreground| {
         record
@@ -116,7 +116,7 @@ pub(super) fn pane_agent(observed: Observed<'_>) -> PaneAgent {
     let (true, Some(kind)) = (speaks, kind) else {
         return PaneAgent::FREE;
     };
-    let (foreground, bound_agent) = match locality {
+    let (foreground_local, bound_agent) = match locality {
         Locality::NotLocal
         | Locality::Local {
             foreground: LocalRead::Unreadable,
@@ -127,20 +127,26 @@ pub(super) fn pane_agent(observed: Observed<'_>) -> PaneAgent {
             ..
         } => return PaneAgent::FREE,
         Locality::Local {
-            foreground: LocalRead::Alive(foreground),
+            foreground: LocalRead::Alive(foreground_local),
             bound_agent,
-        } => (foreground, bound_agent),
+        } => (foreground_local, bound_agent),
     };
-    let Some(binding) = binding.filter(|binding| binding.foreground == foreground.incarnation.0)
+    if foreground_local.group.is_none() && is_shell_proc(foreground) {
+        return PaneAgent::FREE;
+    }
+    let Some(binding) =
+        binding.filter(|binding| binding.foreground == foreground_local.incarnation.0)
     else {
-        let incarnation = foreground.incarnation;
+        let incarnation = foreground_local.incarnation;
         return PaneAgent::known(
             kind,
             SessionClaim::Unreported { incarnation },
             &record.state,
         );
     };
-    if lives(binding, foreground.group, bound_agent.as_ref()) && binding.runtime == kind.as_str() {
+    if lives(binding, foreground_local.group, bound_agent.as_ref())
+        && binding.runtime == kind.as_str()
+    {
         let session = SessionClaim::Reported(AgentSessionId::new(&binding.session));
         PaneAgent::known(kind, session, &record.state)
     } else {
@@ -148,9 +154,24 @@ pub(super) fn pane_agent(observed: Observed<'_>) -> PaneAgent {
     }
 }
 
+/// Whether `process` names a shell by its reported path or executable name.
+fn is_shell_proc(process: Option<&Proc>) -> bool {
+    process.is_some_and(|process| {
+        process
+            .path
+            .as_deref()
+            .is_some_and(|path| is_shell(Path::new(path)))
+            || is_shell(Path::new(&process.name))
+    })
+}
+
 /// No record yet, as when a hook beats its agent's first report: a binding
 /// to the live foreground still names the session, with no kind or state.
-fn unreported_kind(binding: Option<&Binding>, locality: &Locality) -> PaneAgent {
+fn unreported_kind(
+    foreground_proc: Option<&Proc>,
+    binding: Option<&Binding>,
+    locality: &Locality,
+) -> PaneAgent {
     let Locality::Local {
         foreground: LocalRead::Alive(foreground),
         bound_agent,
@@ -158,6 +179,9 @@ fn unreported_kind(binding: Option<&Binding>, locality: &Locality) -> PaneAgent 
     else {
         return PaneAgent::FREE;
     };
+    if foreground.group.is_none() && is_shell_proc(foreground_proc) {
+        return PaneAgent::FREE;
+    }
     match binding {
         Some(binding)
             if binding.foreground == foreground.incarnation.0
@@ -178,13 +202,16 @@ fn unreported_kind(binding: Option<&Binding>, locality: &Locality) -> PaneAgent 
 }
 
 /// The bound agent is the foreground itself, or it is alive with its bound
-/// start time in the foreground's group.
-fn lives(binding: &Binding, group: u32, bound_agent: Option<&LocalRead>) -> bool {
+/// start time in the foreground's proven process group.
+fn lives(binding: &Binding, group: Option<u32>, bound_agent: Option<&LocalRead>) -> bool {
     if binding.agent == binding.foreground {
         return true;
     }
+    let Some(group) = group else {
+        return false;
+    };
     matches!(bound_agent, Some(LocalRead::Alive(agent))
-        if agent.incarnation.0 == binding.agent && agent.group == group)
+        if agent.incarnation.0 == binding.agent && agent.group == Some(group))
 }
 
 /// The block's shell, or `None`. The candidate is the child, or, when the
@@ -196,6 +223,8 @@ fn lives(binding: &Binding, group: u32, bound_agent: Option<&LocalRead>) -> bool
 /// shell runs its commands in its own group. `None` also when Rex leaves the
 /// ancestors out, or the group could not be listed, for that read only.
 pub(super) fn shell_of(process: &ProcessReply, foreground_pids: Option<&[u32]>) -> Option<u32> {
+    #[cfg(windows)]
+    foreground_pids?;
     let child = process.child.as_ref()?;
     let foreground = process.foreground.as_ref()?;
     let candidate = if child.name == "login" {

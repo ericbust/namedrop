@@ -65,8 +65,52 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
 
+  windows-archive:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: '1'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy, rustfmt
+      - name: Verify Windows and package the ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $gitRoot = Split-Path -Parent (Split-Path -Parent (Get-Command git.exe).Source)
+          $env:PATH = "$env:PATH;$gitRoot\bin;$gitRoot\usr\bin"
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo build --locked
+          cargo test --locked --all-targets -- --test-threads=2
+          python -B tests/install_windows.py -v
+          python -B tests/update_windows.py -v
+          python -B scripts/package_windows.py --output target/dist
+          $archive = (Get-ChildItem -LiteralPath target/dist -Filter '*.zip').FullName
+          python -B scripts/install_windows.py verify-archive --archive $archive --require-checksum
+          python -B scripts/package_windows.py --for-setup --output target/setup-zip
+          $payload = (Get-ChildItem -LiteralPath target/setup-zip -Filter '*.zip').FullName
+          $runtime = 'python-3.13.17-embed-amd64.zip'
+          Invoke-WebRequest "https://www.python.org/ftp/python/3.13.17/$runtime" -OutFile "target/$runtime"
+          python -B scripts/build_windows_setup.py --archive $payload --runtime "target/$runtime" --runtime-sha256 9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38 --output target/dist
+          python -B tests/setup_windows.py target/dist/Namedrop-Setup.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: namedrop-release-windows-x86_64
+          path: |
+            target/dist/*.zip*
+            target/dist/Namedrop-Setup.exe*
+          if-no-files-found: error
+
   publish:
-    needs: [plan, archive]
+    needs: [plan, archive, windows-archive]
     # A manual run on another branch builds the archives without publishing them.
     if: needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -84,4 +128,4 @@ jobs:
         run: |
           sh scripts/release.sh notes "$VERSION" > "$RUNNER_TEMP/notes.md"
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Namedrop $VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" dist/*.tar.gz dist/*.tar.gz.sha256
+            --notes-file "$RUNNER_TEMP/notes.md" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 dist/Namedrop-Setup.exe dist/Namedrop-Setup.exe.sha256

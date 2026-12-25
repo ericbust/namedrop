@@ -15,7 +15,7 @@ pub fn sessions(
         None => Endpoint::parse(&format!(
             "rex:{}",
             mux::home::rex_socket(inherited)
-                .ok_or("Start Rex, or set REX_SERVER to its Unix socket.")?
+                .ok_or(super::START_REX_SESSIONS)?
                 .display()
         )),
     };

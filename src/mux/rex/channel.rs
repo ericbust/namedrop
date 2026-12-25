@@ -6,17 +6,18 @@ use super::{
     agent::{Locality, Observed, pane_agent},
     binding::{Binding, Bindings},
     control::Event,
-    wire::{self, ProcessReply, block_call, terminal_method},
+    wire::{self, Proc, ProcessReply, block_call, terminal_method},
 };
 use crate::mux::{
     AgentIdentity, AgentState, Gone, MuxError, PaneId,
     gate::{ChannelError, RawChannel, StatusTap, TapChange},
-    processes::{LocalProcesses, LocalRead},
+    processes::{LocalProcesses, LocalRead, is_shell},
 };
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::VecDeque,
+    path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -46,7 +47,7 @@ struct Seen {
 struct Watched {
     pid: u32,
     incarnation: String,
-    group: u32,
+    group: Option<u32>,
 }
 
 pub(super) struct RexChannel<'a, 'w> {
@@ -147,7 +148,12 @@ impl<'a, 'w> RawChannel for RexChannel<'a, 'w> {
             process.foreground.as_ref(),
             binding.as_ref(),
         );
-        let watched = watched(&locality, binding.as_ref());
+        let watched = watched(
+            &locality,
+            process.foreground.as_ref(),
+            binding.as_ref(),
+            self.local,
+        );
         let agent = pane_agent(Observed {
             record: record.as_ref(),
             foreground: process.foreground.as_ref(),
@@ -186,7 +192,11 @@ impl<'a, 'w> RawChannel for RexChannel<'a, 'w> {
         }
         let lives = watched.as_ref().is_some_and(|watched| {
             matches!(self.local.read(watched.pid), LocalRead::Alive(now)
-                if now.incarnation.0 == watched.incarnation && now.group == watched.group)
+                if now.incarnation.0 == watched.incarnation
+                    && (watched.group.is_some_and(|group| now.group == Some(group))
+                        || (watched.group.is_none()
+                            && now.group.is_none()
+                            && Some(watched.pid) == expected)))
         });
         if !lives {
             return Err(ChannelError(format!(
@@ -224,8 +234,14 @@ impl<'a, 'w> RawChannel for RexChannel<'a, 'w> {
 }
 
 /// The process the facts admitted: the bound agent with its bound start and
-/// the foreground's group, or the foreground itself.
-fn watched(locality: &Locality, binding: Option<&Binding>) -> Option<Watched> {
+/// the foreground's group, or the foreground itself. Without a proven Unix
+/// process group, only the exact non-shell foreground process may be watched.
+fn watched(
+    locality: &Locality,
+    foreground_proc: Option<&Proc>,
+    binding: Option<&Binding>,
+    local: &dyn LocalProcesses,
+) -> Option<Watched> {
     let Locality::Local {
         foreground: LocalRead::Alive(foreground),
         ..
@@ -235,8 +251,29 @@ fn watched(locality: &Locality, binding: Option<&Binding>) -> Option<Watched> {
     };
     let bound = binding.filter(|binding| binding.foreground == foreground.incarnation.0);
     let incarnation = bound.map_or(&foreground.incarnation.0, |binding| &binding.agent);
+    let pid: u32 = incarnation.split_once('@')?.0.parse().ok()?;
+    if foreground.group.is_none() {
+        if bound.is_some_and(|binding| binding.agent != binding.foreground) {
+            return None;
+        }
+        let fg_proc = foreground_proc?;
+        if pid != fg_proc.pid {
+            return None;
+        }
+        // Require both views of the executable, and check that the PID
+        // wasn't reused while resolving its path.
+        let local_exe = local.executable(pid)?;
+        let reported = Path::new(fg_proc.path.as_deref()?);
+        if local_exe != reported
+            || is_shell(&local_exe)
+            || is_shell(Path::new(&fg_proc.name))
+            || !matches!(local.read(pid), LocalRead::Alive(now) if now == *foreground)
+        {
+            return None;
+        }
+    }
     Some(Watched {
-        pid: incarnation.split_once('@')?.0.parse().ok()?,
+        pid,
         incarnation: incarnation.clone(),
         group: foreground.group,
     })

@@ -307,4 +307,5 @@ fn one_line(line: &str) -> String {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

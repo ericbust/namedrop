@@ -1,5 +1,6 @@
 use super::*;
 use crate::mux::rex::control::tests::Server;
+use std::os::unix::net::UnixStream;
 use std::{
     fs,
     io::Write,

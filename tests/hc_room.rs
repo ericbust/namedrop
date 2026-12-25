@@ -21,15 +21,16 @@ fn missing_hc_socket_is_unavailable_without_starting_a_core() {
 #[test]
 fn hc_uses_neutral_names_and_the_standalone_state_default() {
     assert_eq!(locator::Name::of(MuxKind::Hc), locator::Name::Neutral);
+    let root = std::env::temp_dir().join(format!("nd-hc-room-{}", std::process::id()));
     let lookup = |name: &str| match name {
-        "HOME" => Some(OsString::from("/scratch/home")),
-        "XDG_STATE_HOME" => Some(OsString::from("/scratch/state")),
+        "HOME" => Some(root.join("home").into_os_string()),
+        "XDG_STATE_HOME" => Some(root.join("state").into_os_string()),
         "HERDR_PLUGIN_STATE_DIR" => Some(OsString::from("/must/not/read")),
         _ => None,
     };
     assert_eq!(
         locator::state_directory(None, MuxKind::Hc, lookup),
-        Some("/scratch/state/namedrop".into())
+        Some(root.join("state/namedrop"))
     );
     assert_eq!(
         locator::state_directory(Some("/flag".into()), MuxKind::Hc, lookup),

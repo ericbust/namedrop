@@ -1,8 +1,8 @@
+use crate::platform::{fs::OpenOptionsExt, process::CommandExt};
 use crate::{Clock, IdGenerator};
 use std::{
     env, fs,
     io::{Read, Seek, SeekFrom},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     process::{Child, Command, Output, Stdio},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     thread,
@@ -197,13 +197,7 @@ impl IdGenerator for ProcessIds {
 /// output descriptors. The signal goes through the syscall because procps
 /// `/bin/kill` parses `-<pid>` as an option and signals the wrong group.
 pub(crate) fn stop_process_group(child: &mut Child) {
-    if let Some(pid) = libc::pid_t::try_from(child.id())
-        .ok()
-        .filter(|pid| *pid > 1)
-    {
-        // SAFETY: kill(2) only takes a pid and a signal.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-    }
+    crate::platform::kill_group(child);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -263,6 +257,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "runs a Unix shell command")]
     fn a_short_answer_is_the_trimmed_stdout_of_a_command_that_succeeds() {
         let timeout = Duration::from_secs(5);
         assert_eq!(
@@ -273,6 +268,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "runs a Unix shell command")]
     fn a_short_answer_holds_at_most_one_kib_on_either_stream() {
         let timeout = Duration::from_secs(5);
         let write = |bytes: usize, redirect: &str| {
@@ -293,6 +289,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "runs a Unix shell command")]
     fn a_short_answer_past_its_timeout_is_none_and_stops_the_command_s_group() {
         let pid_file = env::temp_dir().join(format!(
             ".namedrop-short-answer-test-{}",

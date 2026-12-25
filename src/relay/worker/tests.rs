@@ -2088,6 +2088,7 @@ fn a_server_s_cursor_is_its_own_after_another_answered_as_it() {
 /// Two labels whose addresses Rex dials the same way, however each is
 /// spelled, reach one server, and a different port is another address.
 #[test]
+#[cfg(unix)] // binds a Unix socket
 fn labels_reach_one_server_by_any_spelling_rex_dials_the_same_way() {
     let directory =
         std::env::temp_dir().join(format!("namedrop-relay-spelling-{}", std::process::id()));
@@ -2095,8 +2096,8 @@ fn labels_reach_one_server_by_any_spelling_rex_dials_the_same_way() {
     let socket = directory.join("rex.sock");
     let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let link = directory.join("link.sock");
-    std::os::unix::fs::symlink(&socket, &link).unwrap();
-    let real = fs::canonicalize(&socket).unwrap();
+    crate::platform::fs::symlink(&socket, &link).unwrap();
+    let real = crate::platform::fs::canonicalize(&socket).unwrap();
     let real = real.to_str().unwrap();
     let spelled = [
         format!("unix://{real}"),
@@ -3666,6 +3667,10 @@ fn replaced_within(path: &std::path::Path, image: &mut std::process::Child) -> S
 /// worker's place as soon as the worker takes the command gate, so the
 /// old image writes nothing to the main database after it.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+)]
 fn a_worker_runs_the_selected_runtime_as_soon_as_it_takes_the_gate() {
     if in_image() {
         return;
@@ -3695,6 +3700,10 @@ fn a_worker_runs_the_selected_runtime_as_soon_as_it_takes_the_gate() {
 /// woke, still running, is handed to the new runtime rather than waited
 /// for.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+)]
 fn a_worker_hands_its_running_mailbox_workers_to_the_selected_runtime() {
     if in_image() {
         return;
@@ -3722,7 +3731,7 @@ fn a_worker_hands_its_running_mailbox_workers_to_the_selected_runtime() {
         .unwrap();
     rex.answer_with(answer("accepted", None, json!([])));
     let replaced = replaced_within(&space.state.join("runtime/replaced"), &mut image);
-    let workers: Vec<i32> = replaced
+    let workers: Vec<u32> = replaced
         .trim()
         .trim_start_matches("workers=")
         .split(',')
@@ -3730,12 +3739,11 @@ fn a_worker_hands_its_running_mailbox_workers_to_the_selected_runtime() {
         .collect();
     let running = workers
         .iter()
-        // SAFETY: signal 0 only checks that the process exists.
-        .filter(|pid| unsafe { libc::kill(**pid, 0) } == 0)
+        .filter(|pid| crate::platform::liveness(**pid) == crate::platform::Liveness::Alive)
         .count();
     for pid in &workers {
-        // SAFETY: ends the `sleep 30` this test's image started.
-        unsafe { libc::kill(*pid, libc::SIGKILL) };
+        // Ends the `sleep 30` this test's image started.
+        crate::platform::kill(*pid);
     }
     assert_eq!(workers.len(), 1, "{replaced:?}");
     assert_eq!(running, 1, "the woken worker was not waited for");
@@ -4501,6 +4509,10 @@ fn a_page_read_again_holds_none_of_the_replies_a_took() {
 /// worker over only once it has woken that mail's space, so the reply the
 /// old image inserted is never left unwoken.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "the installed runtime's Windows layout is not built yet (docs/windows.md)"
+)]
 fn a_worker_wakes_its_round_s_mail_before_it_hands_over() {
     if in_image() {
         return;
@@ -4533,15 +4545,15 @@ fn a_worker_wakes_its_round_s_mail_before_it_hands_over() {
         true,
     );
     let replaced = replaced_within(&space.state.join("runtime/replaced"), &mut image);
-    let workers: Vec<i32> = replaced
+    let workers: Vec<u32> = replaced
         .trim()
         .trim_start_matches("workers=")
         .split(',')
         .filter_map(|pid| pid.parse().ok())
         .collect();
     for pid in &workers {
-        // SAFETY: ends the `sleep 30` this test's image started.
-        unsafe { libc::kill(*pid, libc::SIGKILL) };
+        // Ends the `sleep 30` this test's image started.
+        crate::platform::kill(*pid);
     }
     assert_eq!(collected_bodies(&space), [["reply 1"]]);
     assert_eq!(rex.requests().len(), 2);

@@ -6,6 +6,7 @@ mod cleanup;
 use std::fs;
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn xdg_config_home_and_herdr_config_path_apply_only_to_this_users_own_home() {
     let root =
         std::env::temp_dir().join(format!("namedrop-shortcut-config-{}", std::process::id()));

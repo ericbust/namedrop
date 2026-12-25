@@ -100,7 +100,7 @@ esac
             checkout.join("bin/namedrop"),
         );
         fs::create_dir_all(self.0.join("path")).unwrap();
-        std::os::unix::fs::symlink(self.0.join("herdr"), self.0.join("path/herdr")).unwrap();
+        namedrop::platform::fs::symlink(self.0.join("herdr"), self.0.join("path/herdr")).unwrap();
         fs::create_dir_all(self.0.join("state")).unwrap();
         self.host(crate::binary::command("sh").arg(checkout.join("scripts/run.sh")))
             .env("HERDR_PLUGIN_STATE_DIR", self.0.join("state"))
@@ -193,6 +193,10 @@ fn an_explicit_pane_is_the_callers_assertion_and_is_not_checked() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "runs scripts/run.sh; Herdr on Windows runs scripts/run.py"
+)]
 fn herdr_s_activate_action_passes_its_pane_to_activation() {
     // Herdr runs the action as its own child, so the pane's shell is never an
     // ancestor of the runtime that activation starts.
@@ -378,6 +382,7 @@ fn an_empty_session_variable_is_not_counted_as_a_session() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_session_start_inside_codex_s_shared_app_server_gets_its_notice_without_a_runtime() {
     let f = Fixture::new("app-server");
     f.activate();

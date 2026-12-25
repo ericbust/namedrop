@@ -1,3 +1,4 @@
+#![cfg(unix)] // Exercises the Unix-only Herdr app adapter.
 //! Dispatch through the real HC adapter against an isolated RPC peer.
 #![cfg(all(feature = "test-support", target_os = "macos"))]
 use namedrop::{mux::*, *};

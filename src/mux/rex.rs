@@ -8,7 +8,10 @@ mod binding;
 mod channel;
 mod control;
 pub(crate) mod events;
+// The live and socket tests speak over Unix sockets; the Windows named-pipe
+// transport gets its own in the Rex bridge work (docs/windows.md).
 #[cfg(test)]
+#[cfg(unix)]
 mod live;
 mod local;
 mod popup;
@@ -32,7 +35,6 @@ pub(crate) use binding::{Caller, bound, refusal};
 use control::{Control, Fault, Limits, Narrower, Wire};
 use serde_json::{Value, json};
 use std::{
-    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
@@ -210,7 +212,7 @@ impl Wire for Socket {
                 &self.path,
                 until.saturating_duration_since(std::time::Instant::now()),
             ),
-            None => UnixStream::connect(&self.path),
+            None => crate::platform::net::LocalStream::connect(&self.path),
         }
         .map_err(|error| {
             Fault::Closed(format!(
@@ -668,7 +670,7 @@ impl<W: Wire> MuxRead for RexMux<W> {
             .as_ref()
             .map(|foreground| self.local.read(foreground.pid))
         {
-            Some(LocalRead::Alive(foreground)) => Some(foreground.group),
+            Some(LocalRead::Alive(foreground)) => foreground.group,
             _ => None,
         };
         let foreground_pids = group.and_then(|group| members(&*self.local, group));

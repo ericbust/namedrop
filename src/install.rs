@@ -1,5 +1,6 @@
 use crate::installed_runtime::PackageLease;
 use crate::mux::MuxKind;
+use crate::platform::fs::{OpenOptionsExt, PermissionsExt};
 use crate::{
     AgentRuntime, AttentionItemDraft, AttentionItemId, AttentionSourceKind, DiscoveredWorktree,
     LifecycleRuntime, MutationAttribution, StateStore, integration_package,
@@ -9,16 +10,19 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{ErrorKind, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 use toml_edit::{DocumentMut, Item};
 
 mod claude_permissions;
+#[cfg(windows)]
+pub(crate) mod codex_plugin;
 pub(crate) mod codex_sandbox;
 mod command;
 pub(crate) mod transaction;
+#[cfg(any(windows, test))]
+mod windows_hooks;
 pub(crate) use claude_permissions::remove_claude_permissions;
 pub(crate) use command::install_shell_command;
 
@@ -32,10 +36,34 @@ const CODEX_MANIFEST_FILE: &str = ".codex-plugin/plugin.json";
 const CLAUDE_MANIFEST_FILE: &str = ".claude-plugin/plugin.json";
 const HOOKS_FILE: &str = "hooks/hooks.json";
 const REVISION_SLOT: &str = "<namedrop-package-revision>";
-const HOOK_SCRIPT_FILE: &str = "scripts/user-prompt-submit";
-const STOP_SCRIPT_FILE: &str = "scripts/stop";
-const SESSION_START_SCRIPT_FILE: &str = "scripts/session-start";
-const SUBAGENT_SCRIPT_FILE: &str = "scripts/subagent";
+#[cfg(any(unix, test))]
+const UNIX_HOOK_SCRIPT_FILE: &str = "scripts/user-prompt-submit";
+#[cfg(any(unix, test))]
+const UNIX_STOP_SCRIPT_FILE: &str = "scripts/stop";
+#[cfg(any(unix, test))]
+const UNIX_SESSION_START_SCRIPT_FILE: &str = "scripts/session-start";
+#[cfg(any(unix, test))]
+const UNIX_SUBAGENT_SCRIPT_FILE: &str = "scripts/subagent";
+#[cfg(unix)]
+const HOOK_SCRIPT_FILE: &str = UNIX_HOOK_SCRIPT_FILE;
+#[cfg(unix)]
+const STOP_SCRIPT_FILE: &str = UNIX_STOP_SCRIPT_FILE;
+#[cfg(unix)]
+const SESSION_START_SCRIPT_FILE: &str = UNIX_SESSION_START_SCRIPT_FILE;
+#[cfg(unix)]
+const SUBAGENT_SCRIPT_FILE: &str = UNIX_SUBAGENT_SCRIPT_FILE;
+#[cfg(windows)]
+const HOOK_SCRIPT_FILE: &str = windows_hooks::HOOK_SCRIPT_FILE;
+#[cfg(windows)]
+const STOP_SCRIPT_FILE: &str = windows_hooks::STOP_SCRIPT_FILE;
+#[cfg(windows)]
+const SESSION_START_SCRIPT_FILE: &str = windows_hooks::SESSION_START_SCRIPT_FILE;
+#[cfg(windows)]
+const SUBAGENT_SCRIPT_FILE: &str = windows_hooks::SUBAGENT_SCRIPT_FILE;
+#[cfg(unix)]
+const SCRIPT_MODE: Option<u32> = Some(0o700);
+#[cfg(windows)]
+const SCRIPT_MODE: Option<u32> = Some(0o600);
 const SUBAGENT_OWNERSHIP_FILE: &str = ".namedrop-subagent-hook.json";
 
 #[derive(Clone, Copy)]
@@ -54,7 +82,17 @@ impl HookScript {
             Self::Stop => STOP_SCRIPT_FILE,
         }
     }
-    fn render(
+    #[cfg(test)]
+    fn unix_file(self) -> &'static str {
+        match self {
+            Self::Prompt => UNIX_HOOK_SCRIPT_FILE,
+            Self::Session => UNIX_SESSION_START_SCRIPT_FILE,
+            Self::Subagent => UNIX_SUBAGENT_SCRIPT_FILE,
+            Self::Stop => UNIX_STOP_SCRIPT_FILE,
+        }
+    }
+    #[cfg(any(unix, test))]
+    fn render_unix(
         self,
         runtime: AgentRuntime,
         executable: &Path,
@@ -66,6 +104,22 @@ impl HookScript {
             Self::Session => session_start_script(runtime, executable, state, hosts.hc),
             Self::Subagent => subagent_script(runtime, executable, state),
             Self::Stop => stop_script(executable, state),
+        }
+    }
+    fn render(
+        self,
+        runtime: AgentRuntime,
+        executable: &Path,
+        state: &Path,
+        hosts: crate::installed_runtime::packages::Hosts,
+    ) -> Result<String, String> {
+        #[cfg(unix)]
+        {
+            self.render_unix(runtime, executable, state, hosts)
+        }
+        #[cfg(windows)]
+        {
+            windows_hooks::render(self, runtime, executable, state, hosts)
         }
     }
 }
@@ -230,6 +284,11 @@ pub(crate) fn package_targets(
     config: AgentConfigDirectories<'_>,
 ) -> Vec<(&'static str, PathBuf)> {
     let mut targets = vec![("Shell command", home.join(".local/bin/namedrop"))];
+    #[cfg(windows)]
+    targets.push((
+        "Windows shell command",
+        home.join(".local/bin/namedrop.cmd"),
+    ));
     for file in command::shell_startup_files(home) {
         targets.push(("PATH lines", file));
     }
@@ -433,16 +492,17 @@ fn codex_snapshot_matches(installed: &Path, cached: &Path) -> bool {
             .map(HookScript::file)
             .all(|script| {
                 fs::metadata(cached.join(script)).is_ok_and(|metadata| {
-                    metadata.is_file() && metadata.permissions().mode() & 0o100 != 0
+                    metadata.is_file()
+                        && (cfg!(windows) || metadata.permissions().mode() & 0o100 != 0)
                 })
             })
 }
 
 fn paths_resolve_to_same_target(configured: &Path, installed: &Path) -> bool {
     configured == installed
-        || fs::canonicalize(configured)
+        || crate::platform::fs::canonicalize(configured)
             .ok()
-            .zip(fs::canonicalize(installed).ok())
+            .zip(crate::platform::fs::canonicalize(installed).ok())
             .is_some_and(|(configured, installed)| configured == installed)
 }
 
@@ -603,7 +663,7 @@ fn prepare_integration_package(
             Ok((
                 script.file(),
                 script.render(runtime, executable, state_directory, hosts)?,
-                Some(0o700),
+                SCRIPT_MODE,
             ))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -700,10 +760,16 @@ pub(crate) fn install_record_mismatch(
 /// Whether an installed SessionStart wrapper bakes another state directory
 /// than `state`.
 pub(crate) fn packages_bake_another_state(home: &Path, state: &Path) -> bool {
-    let Some(baked) = state
-        .to_str()
-        .map(|state| format!("--state-directory {}", shell_single_quote(state)))
-    else {
+    let Some(baked) = state.to_str().map(|state| {
+        #[cfg(unix)]
+        {
+            format!("--state-directory {}", shell_single_quote(state))
+        }
+        #[cfg(windows)]
+        {
+            windows_hooks::baked_state_marker(state)
+        }
+    }) else {
         return false;
     };
     [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
@@ -727,7 +793,14 @@ pub(crate) fn wrappers_without_runtime(home: &Path) -> Vec<PathBuf> {
         })
         .filter(|path| {
             fs::read_to_string(path).is_ok_and(|wrapper| {
-                !wrapper.contains(&format!("{}=", crate::mux::home::HOOK_RUNTIME))
+                #[cfg(unix)]
+                {
+                    !wrapper.contains(&format!("{}=", crate::mux::home::HOOK_RUNTIME))
+                }
+                #[cfg(windows)]
+                {
+                    !windows_hooks::wrapper_sets_runtime(&wrapper)
+                }
             })
         })
         .collect()
@@ -816,15 +889,25 @@ fn claude_allow_rules(executable: &Path, state: &Path) -> Result<Vec<String>, St
     if !state
         .to_string_lossy()
         .contains(['?', '[', ']', '{', '}', '(', ')'])
+        && let Some(images) =
+            claude_rule_path(&state.join(crate::dashboard::CHANNEL_IMAGES_DIRECTORY))
     {
-        rules.push(format!(
-            "Read(/{}/**)",
-            state
-                .join(crate::dashboard::CHANNEL_IMAGES_DIRECTORY)
-                .display()
-        ));
+        rules.push(format!("Read(/{images}/**)"));
     }
     Ok(rules)
+}
+
+/// `path` as Claude Code compares it in a permission rule. It writes a Windows
+/// path as `/c/Users/...`, and a path without a drive letter gets no rule.
+fn claude_rule_path(path: &Path) -> Option<String> {
+    let text = path.to_string_lossy();
+    if cfg!(not(windows)) {
+        return Some(text.into_owned());
+    }
+    let text = text.replace('\\', "/");
+    let (drive, rest) = text.split_once(":/")?;
+    (drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic())
+        .then(|| format!("/{}/{rest}", drive.to_ascii_lowercase()))
 }
 
 fn prepare_codex_policy(
@@ -1229,6 +1312,18 @@ fn claude_manifest(version: &str) -> String {
 }
 
 fn hooks_manifest(package_directory: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        windows_hooks::hooks_manifest(package_directory)
+    }
+    #[cfg(unix)]
+    {
+        hooks_manifest_unix(package_directory)
+    }
+}
+
+#[cfg(unix)]
+fn hooks_manifest_unix(package_directory: &Path) -> Result<String, String> {
     let launch = |script: &str| -> Result<String, String> {
         let fallback = package_directory.join(script);
         let fallback = fallback.to_str().ok_or_else(|| {
@@ -1277,6 +1372,7 @@ fn marketplace_manifest() -> String {
     )
 }
 
+#[cfg(any(unix, test))]
 fn subagent_script(
     runtime: AgentRuntime,
     executable: &Path,
@@ -1455,6 +1551,7 @@ pub(crate) fn remove_subagent_hooks(
     Ok(removed)
 }
 
+#[cfg(any(unix, test))]
 fn stop_script(executable: &Path, state_directory: &Path) -> Result<String, String> {
     let executable = shell_single_quote(
         executable
@@ -1471,6 +1568,7 @@ fn stop_script(executable: &Path, state_directory: &Path) -> Result<String, Stri
     ))
 }
 
+#[cfg(any(unix, test))]
 fn hook_script(
     runtime: AgentRuntime,
     executable: &Path,
@@ -1520,6 +1618,7 @@ fn hook_script(
 
 /// The shell that forwards one dynamic context, recognized by the serialized
 /// text either side of its fixed marker, which no other output carries.
+#[cfg(any(unix, test))]
 fn forward_marked_context(event: &str, marker: &str) -> String {
     let (opening, closing) = crate::hook::context_bounds(event, marker);
     format!(
@@ -1531,6 +1630,7 @@ fn forward_marked_context(event: &str, marker: &str) -> String {
 
 /// The session-start wrapper. It forwards only what the plugin produced: the
 /// selection policy, a numeric update notice, and Codex's shared-server advice.
+#[cfg(any(unix, test))]
 fn session_start_script(
     runtime: AgentRuntime,
     executable: &Path,
@@ -1587,10 +1687,12 @@ fn session_start_script(
     ))
 }
 
+#[cfg(any(unix, test))]
 fn forward_update_notice(runtime: AgentRuntime) -> String {
     forward_update_notice_for(runtime, &[MuxKind::Herdr, MuxKind::Rex])
 }
 
+#[cfg(any(unix, test))]
 fn forward_update_notice_for(runtime: AgentRuntime, kinds: &[MuxKind]) -> String {
     let (policy_start, policy_end) =
         crate::hook::context_bounds("SessionStart", crate::persona::POLICY_MARKER);
@@ -1610,7 +1712,7 @@ fn forward_update_notice_for(runtime: AgentRuntime, kinds: &[MuxKind]) -> String
         } else {
             shell_single_quote(&format!(
                 "). Update: {}\"}}",
-                crate::update_check::UPDATE_COMMAND
+                crate::update_check::UNIX_UPDATE_COMMAND
             ))
         };
         let mut patterns = vec![
@@ -1809,7 +1911,7 @@ fn replace_with_status(
                 .map_err(|error| conflict(target, &format!("cannot be inspected: {error}")))?
                 .permissions();
             if permissions.mode() & 0o7777 != mode {
-                fs::set_permissions(target, fs::Permissions::from_mode(mode)).map_err(|error| {
+                crate::platform::fs::set_mode(target, mode).map_err(|error| {
                     conflict(target, &format!("permissions cannot be updated: {error}"))
                 })?;
             }
@@ -1827,7 +1929,7 @@ fn replace_with_status(
         .and_then(|mut file| {
             file.write_all(contents.as_bytes())?;
             if let Some(mode) = mode {
-                file.set_permissions(fs::Permissions::from_mode(mode))?;
+                crate::platform::fs::set_file_mode(&file, mode)?;
             }
             file.sync_all()
         })
@@ -1836,13 +1938,15 @@ fn replace_with_status(
         let _ = fs::remove_file(&staged);
         return Err(conflict(target, &format!("cannot be replaced: {error}")).into());
     }
-    let sync_result = (|| {
-        #[cfg(test)]
-        if FAIL_DIRECTORY_SYNC.with(|path| path.borrow().as_deref() == Some(target)) {
-            return Err(std::io::Error::other("injected directory sync failure"));
-        }
-        fs::File::open(target.parent().expect("target parent"))?.sync_all()
-    })();
+    #[cfg(test)]
+    let injected = FAIL_DIRECTORY_SYNC.with(|path| path.borrow().as_deref() == Some(target));
+    #[cfg(not(test))]
+    let injected = false;
+    let sync_result = if injected {
+        Err(std::io::Error::other("injected directory sync failure"))
+    } else {
+        crate::platform::fs::sync_directory(target.parent().expect("target parent"))
+    };
     sync_result.map_err(|error| ReplacementError {
         message: conflict(
             target,
@@ -1933,7 +2037,7 @@ mod permission_tests {
                 let package = prepare_integration_package(
                     &home,
                     runtime,
-                    Path::new("/test/namedrop"),
+                    &state.join("namedrop"),
                     &state,
                     AgentConfigDirectories::default(),
                 )
@@ -1991,37 +2095,105 @@ mod permission_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn run_hook_wrapper(wrapper: &Path) -> std::process::Command {
+        #[cfg(unix)]
+        {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg(wrapper);
+            command
+        }
+        #[cfg(windows)]
+        {
+            let mut command = std::process::Command::new("powershell.exe");
+            command
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(wrapper);
+            command
+        }
+    }
+
+    fn write_stdout_fake(path: &Path, text: &str) {
+        #[cfg(unix)]
+        crate::executable::write_executable(
+            path,
+            format!(
+                "#!/bin/sh\nprintf '%s' '{}'\n",
+                text.replace('\'', "'\"'\"'")
+            ),
+        );
+        #[cfg(windows)]
+        crate::executable::write_executable(
+            path,
+            format!(
+                "#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write({:?}.encode('utf-8'))\n",
+                text
+            ),
+        );
+    }
+
     #[test]
     fn hc_session_wrapper_forwards_app_notice_and_update() {
         let root = std::env::temp_dir().join(format!("nd-hc-hook-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("runtime")).unwrap();
         fs::write(root.join("runtime/owner"), "standalone\n").unwrap();
         let executable = root.join("fake-hook");
+        #[cfg(unix)]
         crate::executable::write_executable(
             &executable,
             "#!/bin/sh\nprintf '%s' \"$HC_TEST_OUTPUT\"\n",
         );
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
-        let wrapper = root.join("session-start");
+        #[cfg(windows)]
+        crate::executable::write_executable(
+            &executable,
+            "#!/usr/bin/env python3\nimport os, sys\nsys.stdout.buffer.write(os.environ.get('HC_TEST_OUTPUT', '').encode('utf-8'))\n",
+        );
+        crate::platform::fs::set_mode(&executable, 0o700).unwrap();
+        let wrapper = root.join(if cfg!(windows) {
+            "session-start.ps1"
+        } else {
+            "session-start"
+        });
         fs::write(
             &wrapper,
-            session_start_script(AgentRuntime::Codex, &executable, &root, true).unwrap(),
+            HookScript::Session
+                .render(
+                    AgentRuntime::Codex,
+                    &executable,
+                    &root,
+                    crate::installed_runtime::packages::Hosts {
+                        rex: false,
+                        hc: true,
+                    },
+                )
+                .unwrap(),
         )
         .unwrap();
         let mut notice = crate::hook::codex_app_server_hook_output(MuxKind::Hc);
         for updated in [false, true] {
             if updated {
                 notice["systemMessage"] = serde_json::json!(format!(
-                    "{}\nNamedrop 2.0.0 is available (you have 1.13.0). Update: download Namedrop 2.0.0 and run sh scripts/install.sh",
-                    notice["systemMessage"].as_str().unwrap()
+                    "{}\nNamedrop 2.0.0 is available (you have 1.13.0). Update: download Namedrop 2.0.0 and run {}",
+                    notice["systemMessage"].as_str().unwrap(),
+                    if cfg!(windows) {
+                        "python scripts/update_windows.py --dest $PWD"
+                    } else {
+                        "sh scripts/install.sh"
+                    }
                 ));
             }
-            let output = std::process::Command::new("/bin/sh")
-                .arg(&wrapper)
+            let output = run_hook_wrapper(&wrapper)
                 .env("HC_TEST_OUTPUT", notice.to_string())
                 .output()
                 .unwrap();
-            assert!(output.status.success());
+            assert!(output.status.success(), "{output:?}");
             assert_eq!(output.stdout, notice.to_string().as_bytes());
         }
         fs::remove_dir_all(root).unwrap();
@@ -2033,9 +2205,9 @@ mod permission_tests {
             .into_iter()
             .map(|script| {
                 (
-                    script.file(),
+                    script.unix_file(),
                     script
-                        .render(
+                        .render_unix(
                             AgentRuntime::Codex,
                             Path::new("/test/namedrop"),
                             Path::new("/test/state"),
@@ -2075,14 +2247,18 @@ mod permission_tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let executable = root.join("hook-result");
-        let wrapper = root.join("session-start");
+        let wrapper = root.join(if cfg!(windows) {
+            "session-start.ps1"
+        } else {
+            "session-start"
+        });
         fs::write(
             &wrapper,
             HookScript::Session
                 .render(
                     AgentRuntime::Codex,
                     &executable,
-                    Path::new("/s"),
+                    &root.join("state"),
                     Default::default(),
                 )
                 .unwrap(),
@@ -2095,7 +2271,11 @@ mod permission_tests {
                 composed["systemMessage"].as_str().unwrap(),
                 env!("CARGO_PKG_VERSION"),
                 if standalone {
-                    "download Namedrop 9.0.0 and run sh scripts/install.sh"
+                    if cfg!(windows) {
+                        "download Namedrop 9.0.0 and run python scripts/update_windows.py --dest $PWD"
+                    } else {
+                        "download Namedrop 9.0.0 and run sh scripts/install.sh"
+                    }
                 } else {
                     crate::update_check::UPDATE_COMMAND
                 }
@@ -2113,17 +2293,9 @@ mod permission_tests {
             (format!("{rex} "), false),
             (rex.replacen("Namedrop", "Nomedrop", 1), false),
         ] {
-            crate::executable::write_executable(
-                &executable,
-                format!(
-                    "#!/bin/sh\nprintf '%s' '{}'\n",
-                    output.replace('\'', "'\"'\"'")
-                ),
-            );
-            let result = std::process::Command::new("/bin/sh")
-                .arg(&wrapper)
-                .output()
-                .unwrap();
+            write_stdout_fake(&executable, &output);
+            let result = run_hook_wrapper(&wrapper).output().unwrap();
+            assert!(result.status.success(), "{result:?}");
             assert_eq!(
                 String::from_utf8(result.stdout).unwrap(),
                 if forward { output } else { String::new() }
@@ -2140,7 +2312,7 @@ mod permission_tests {
     fn the_context_wrappers_name_their_runtime_and_start_no_wake() {
         for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
             let wrapper = HookScript::Prompt
-                .render(
+                .render_unix(
                     runtime,
                     Path::new("/x/namedrop"),
                     Path::new("/s"),
@@ -2161,7 +2333,7 @@ mod permission_tests {
             assert!(wrapper.starts_with(&prompt), "{wrapper}");
             assert!(!wrapper.contains("mailbox-wake"), "{wrapper}");
             let session = HookScript::Session
-                .render(
+                .render_unix(
                     runtime,
                     Path::new("/x/namedrop"),
                     Path::new("/s"),
@@ -2173,6 +2345,57 @@ mod permission_tests {
                 runtime.as_str()
             );
             assert!(session.starts_with(&start), "{session}");
+
+            let win_prompt = windows_hooks::render(
+                HookScript::Prompt,
+                runtime,
+                Path::new(r"C:\x\namedrop.exe"),
+                Path::new(r"C:\s"),
+                Default::default(),
+            )
+            .unwrap();
+            assert!(
+                win_prompt.contains(&format!(
+                    "$psi.EnvironmentVariables['NAMEDROP_HOOK_RUNTIME'] = '{}'",
+                    runtime.as_str()
+                )),
+                "{win_prompt}"
+            );
+            assert!(!win_prompt.contains("mailbox-wake"), "{win_prompt}");
+            let win_session = windows_hooks::render(
+                HookScript::Session,
+                runtime,
+                Path::new(r"C:\x\namedrop.exe"),
+                Path::new(r"C:\s"),
+                Default::default(),
+            )
+            .unwrap();
+            assert!(
+                win_session.contains(&format!(
+                    "$psi.EnvironmentVariables['NAMEDROP_HOOK_RUNTIME'] = '{}'",
+                    runtime.as_str()
+                )),
+                "{win_session}"
+            );
+            assert!(!win_session.contains("mailbox-wake"), "{win_session}");
+            assert!(windows_hooks::wrapper_sets_runtime(&win_session));
+            assert!(win_session.contains(&windows_hooks::baked_state_marker(r"C:\s")));
+            let manifest = windows_hooks::hooks_manifest(Path::new(r"C:\agent package")).unwrap();
+            let manifest: Value = serde_json::from_str(&manifest).unwrap();
+            for (event, script, silent) in HOOK_EVENTS {
+                let handlers = manifest["hooks"][event].as_array().unwrap();
+                assert!(
+                    handlers.iter().any(|handler| {
+                        let hook = &handler["hooks"][0];
+                        hook["async"].as_bool().unwrap_or(false) == silent
+                            && hook["command"]
+                                .as_str()
+                                .unwrap()
+                                .contains(windows_hooks::script_file(script))
+                    }),
+                    "{event}: {handlers:?}"
+                );
+            }
         }
     }
 
@@ -2187,15 +2410,24 @@ mod permission_tests {
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&state).unwrap();
         let recorder = root.join("namedrop");
+        let env_file = root.join("namedrop.env");
+        #[cfg(unix)]
         crate::executable::write_executable(
             &recorder,
             "#!/bin/sh\nenv | grep _TIMEOUT_MS= | sort > \"$0.env\"\n",
         );
+        #[cfg(windows)]
+        crate::executable::write_executable(
+            &recorder,
+            format!(
+                "#!/usr/bin/env python3\nimport os\nlines = sorted(f'{{k}}={{v}}\\n' for k, v in os.environ.items() if '_TIMEOUT_MS' in k)\nopen({:?}, 'w', encoding='utf-8', newline='\\n').writelines(lines)\n",
+                env_file.to_string_lossy()
+            ),
+        );
         let package =
             install_integration_package(&home, AgentRuntime::ClaudeCode, &recorder, &state)
                 .unwrap();
-        let status = std::process::Command::new("/bin/sh")
-            .arg(package.join(STOP_SCRIPT_FILE))
+        let status = run_hook_wrapper(&package.join(STOP_SCRIPT_FILE))
             .env_remove("NAMEDROP_HERDR_TIMEOUT_MS")
             .env_remove("NAMEDROP_REX_TIMEOUT_MS")
             .stdin(std::process::Stdio::null())
@@ -2203,7 +2435,7 @@ mod permission_tests {
             .unwrap();
         assert!(status.success());
         assert_eq!(
-            fs::read_to_string(root.join("namedrop.env")).unwrap(),
+            fs::read_to_string(&env_file).unwrap(),
             "NAMEDROP_HERDR_TIMEOUT_MS=250\nNAMEDROP_REX_TIMEOUT_MS=250\n"
         );
         assert_eq!(
@@ -2214,18 +2446,16 @@ mod permission_tests {
             install_record_mismatch(&home, AgentConfigDirectories::default()),
             None
         );
+        let elsewhere = root.join("elsewhere");
         crate::locator::write_install_record(
             &crate::installed_runtime::test_package_lease(),
             &home.join(".config/namedrop/state-directory"),
-            Path::new("/elsewhere"),
+            &elsewhere,
         )
         .unwrap();
         assert_eq!(
             install_record_mismatch(&home, AgentConfigDirectories::default()),
-            Some((
-                home.join(".config/namedrop/state-directory"),
-                PathBuf::from("/elsewhere")
-            ))
+            Some((home.join(".config/namedrop/state-directory"), elsewhere))
         );
         fs::remove_dir_all(&root).unwrap();
     }
@@ -2244,7 +2474,7 @@ mod permission_tests {
         let package = prepare_integration_package(
             &home,
             AgentRuntime::Codex,
-            Path::new("/test/namedrop"),
+            &root.join("namedrop"),
             &state,
             config,
         )
@@ -2301,13 +2531,13 @@ mod permission_tests {
         let _ = fs::remove_dir_all(&root);
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
-        let executable = Path::new("/test/namedrop");
+        let executable = root.join("namedrop");
         for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
-            install_integration_package(&home, runtime, executable, &root).unwrap();
+            install_integration_package(&home, runtime, &executable, &root).unwrap();
         }
         let claude = package_directory(&home, AgentRuntime::ClaudeCode);
         let codex = package_directory(&home, AgentRuntime::Codex);
-        fs::write(claude.join("scripts/subagent"), "user edited script\n").unwrap();
+        fs::write(claude.join(SUBAGENT_SCRIPT_FILE), "user edited script\n").unwrap();
         fs::write(codex.join("user-file"), "keep me").unwrap();
         let path = codex.join(HOOKS_FILE);
         let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -2384,7 +2614,92 @@ mod permission_tests {
         drop(store);
         fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
+    fn codex_snapshot_and_remove_all_handle_installed_platform_hooks() {
+        fn copy_dir_all(src: &Path, dst: &Path) {
+            fs::create_dir_all(dst).unwrap();
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let target = dst.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_dir_all(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), target).unwrap();
+                }
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "namedrop-codex-snapshot-remove-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let state = root.join("state");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let executable = root.join("namedrop");
+        for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
+            install_integration_package(&home, runtime, &executable, &state).unwrap();
+        }
+        let codex_pkg = package_directory(&home, AgentRuntime::Codex);
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(codex_pkg.join(CODEX_MANIFEST_FILE)).unwrap())
+                .unwrap();
+        let version = manifest["version"].as_str().unwrap();
+        let codex_home = home.join(".codex");
+        let cache = codex_home
+            .join("plugins/cache/namedrop/namedrop")
+            .join(version);
+        copy_dir_all(&codex_pkg, &cache);
+        fs::write(
+            codex_home.join("config.toml"),
+            format!(
+                "[marketplaces.namedrop]\nsource_type = \"local\"\nsource = {:?}\n\n[plugins.\"namedrop@namedrop\"]\nenabled = true\n",
+                codex_pkg.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert!(codex_configuration_current(
+            &home,
+            AgentConfigDirectories::default()
+        ));
+        fs::write(cache.join(HOOK_SCRIPT_FILE), "tampered\n").unwrap();
+        assert!(!codex_configuration_current(
+            &home,
+            AgentConfigDirectories::default()
+        ));
+        remove_all(
+            &crate::installed_runtime::test_package_lease(),
+            &home,
+            &state,
+            AgentConfigDirectories::default(),
+        )
+        .unwrap();
+        assert!(!package_directory(&home, AgentRuntime::Codex).exists());
+        assert!(!package_directory(&home, AgentRuntime::ClaudeCode).exists());
+        assert!(!codex_home.join("rules/namedrop.rules").exists());
+        assert!(!home.join(".config/namedrop/state-directory").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn the_image_rule_names_the_drive_as_claude_code_does() {
+        for (state, rule) in [
+            (
+                r"C:\Users\alice\nd state",
+                "Read(//c/Users/alice/nd state/channel-images/**)",
+            ),
+            (r"D:\nd", "Read(//d/nd/channel-images/**)"),
+        ] {
+            let rules = claude_allow_rules(Path::new(r"C:\nd.exe"), Path::new(state)).unwrap();
+            assert_eq!(rules.last().unwrap(), rule);
+        }
+        let share = claude_allow_rules(Path::new(r"C:\nd.exe"), Path::new(r"\\host\nd")).unwrap();
+        assert!(share.iter().all(|rule| rule.starts_with("Bash(")));
+    }
+    #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn collaboration_allow_rules_have_the_exact_installed_prefix() {
         let actual =
             claude_allow_rules(Path::new("/opt/namedrop"), Path::new("/opt/state")).unwrap();

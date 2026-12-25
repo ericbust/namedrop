@@ -1,9 +1,20 @@
+#[cfg(unix)]
+pub(crate) use io::stdin as input;
 use namedrop::mux::MuxKind;
+#[cfg(unix)]
 use std::{
-    io::{self, IsTerminal, Read, Write},
+    io::IsTerminal,
     process::{Command, Stdio},
+};
+#[cfg(windows)]
+#[path = "popup_input/windows.rs"]
+mod windows;
+use std::{
+    io::{self, Read, Write},
     sync::OnceLock,
 };
+#[cfg(windows)]
+pub(crate) use windows::{InputMode, input};
 
 /// The host this process draws its one screen for, whose words the screen
 /// uses: a Herdr popup or a Rex layer. Decided once, by the first caller.
@@ -49,12 +60,14 @@ pub(crate) fn wait_for_key() -> Result<(), String> {
 
 pub(crate) fn read_close_key() -> Result<(), String> {
     let _mode = InputMode::enter()?;
-    io::stdin().read_exact(&mut [0]).map_err(|e| e.to_string())
+    input().read_exact(&mut [0]).map_err(|e| e.to_string())
 }
 
 /// Restore the popup's terminal settings on every normal or error return.
+#[cfg(unix)]
 pub(crate) struct InputMode(Option<String>);
 
+#[cfg(unix)]
 impl InputMode {
     pub(crate) fn enter() -> Result<Self, String> {
         Self::configure("1", "0")
@@ -96,6 +109,7 @@ impl InputMode {
     }
 }
 
+#[cfg(unix)]
 impl Drop for InputMode {
     fn drop(&mut self) {
         if let Some(saved) = &self.0 {

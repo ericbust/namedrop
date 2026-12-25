@@ -400,7 +400,7 @@ fn parse_folder(typed: &str, home: Option<&Path>) -> Result<String, ChannelRefus
         Ok(metadata) if !metadata.is_dir() => return Err(ChannelRefusal::FolderIsFile),
         Ok(_) => {}
     }
-    std::fs::canonicalize(&path)
+    crate::platform::fs::canonicalize(&path)
         .ok()
         .and_then(|path| path.into_os_string().into_string().ok())
         .ok_or(ChannelRefusal::FolderMissing)
@@ -438,7 +438,7 @@ impl NewAgent {
 /// Herdr opens in the home folder when it can't use the folder it was given,
 /// and says so only through where the pane is.
 fn opened_in(pane: &NewPane, folder: &str) -> bool {
-    let same = |path: &str| std::fs::canonicalize(path).ok();
+    let same = |path: &str| crate::platform::fs::canonicalize(path).ok();
     pane.cwd
         .as_deref()
         .and_then(same)
@@ -1029,6 +1029,7 @@ mod tests {
     /// A program is typed bare when every shell runs it so, quoted when it
     /// must be, and refused when a shell line cannot hold it.
     #[test]
+    #[cfg(unix)] // builds a path that isn't UTF-8 from bytes
     fn the_claude_program_is_typed_as_a_shell_runs_it_or_refused() {
         use std::os::unix::ffi::OsStrExt;
         assert_eq!(
@@ -1135,6 +1136,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
     fn channel_names_fold_to_a_routable_label_and_folders_must_exist() {
         let home = std::env::temp_dir().join(crate::IdGenerator::next_id(
             &crate::ProcessIds::default(),
@@ -1151,7 +1153,7 @@ mod tests {
                 Some(&home),
             )
         };
-        let canonical = std::fs::canonicalize(home.join("project"))
+        let canonical = crate::platform::fs::canonicalize(home.join("project"))
             .unwrap()
             .display()
             .to_string();
@@ -1166,7 +1168,10 @@ mod tests {
         );
         assert_eq!(
             parse("x", "~").unwrap().folder,
-            std::fs::canonicalize(&home).unwrap().display().to_string()
+            crate::platform::fs::canonicalize(&home)
+                .unwrap()
+                .display()
+                .to_string()
         );
         assert_eq!(
             parse("x", &format!("{}/project/../project", home.display()))

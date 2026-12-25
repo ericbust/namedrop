@@ -1414,7 +1414,7 @@ fn can_reply_holds_below_10_000_kept_replies() {
 /// which A sends again, and stores nothing.
 #[test]
 fn an_accept_that_waits_too_long_for_the_lock_answers_retry() {
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::platform::fs::OpenOptionsExt;
     let b = B::new();
     fs::create_dir_all(b.0.join("relay")).unwrap();
     let held = fs::OpenOptions::new()
@@ -1515,6 +1515,7 @@ fn a_capture_read_again_counts_an_unroutable_reply_once() {
 /// A terminal gets no host notice, and its command runs as the sender
 /// wrote it.
 #[test]
+#[cfg_attr(windows, ignore = "runs a Unix shell command")]
 fn a_terminal_runs_a_self_named_sender_s_command_as_sent() {
     let b = B::new();
     Connection::open(b.0.join("namedrop.sqlite3"))

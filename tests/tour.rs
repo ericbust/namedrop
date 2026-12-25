@@ -6,6 +6,7 @@ use namedrop::mux::{
     AgentIdentity, AgentKind, AgentState, Effect, MuxError, PopupSpec, SessionClaim,
     fake::{FakeMux, StrictSpace, Takes},
 };
+use namedrop::platform::fs::PermissionsExt;
 use namedrop::tour::{self, PageAction};
 use namedrop::{
     AgentRuntime, AgentSessionId, Clock, DiscoveredPane, DiscoveredWorktree, IdGenerator,
@@ -13,7 +14,6 @@ use namedrop::{
 };
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Barrier,
@@ -222,6 +222,7 @@ fn assert_page_layout() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn shown_marker_is_claimed_exactly_once_and_can_be_reset() {
     let directory = TestDirectory::new();
     let state = Arc::new(directory.path().to_owned());

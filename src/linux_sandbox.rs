@@ -1,13 +1,11 @@
+use crate::platform::{
+    fs::{DirBuilderExt, OpenOptionsExt},
+    process::CommandExt,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{
-            fs::{DirBuilderExt, OpenOptionsExt},
-            process::CommandExt,
-        },
-    },
+    os::fd::{AsRawFd, FromRawFd},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -119,7 +117,7 @@ pub fn native_codex(entrypoint: &Path) -> Result<PathBuf, String> {
                         .join(triple)
                         .join(directory)
                         .join("codex");
-                    if let Ok(candidate) = candidate.canonicalize()
+                    if let Ok(candidate) = crate::platform::fs::canonicalize(&candidate)
                         && static_elf(&candidate).unwrap_or(false)
                     {
                         return Ok(candidate);
@@ -134,7 +132,7 @@ pub fn native_codex(entrypoint: &Path) -> Result<PathBuf, String> {
 fn allow(ruleset: &File, path: &Path, access: u64) -> io::Result<()> {
     let path = match OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+        .custom_flags(libc::O_PATH | crate::platform::fs::O_CLOEXEC)
         .open(path)
     {
         Ok(path) => path,
@@ -171,7 +169,7 @@ fn prepare_home(home: &Path) -> io::Result<PathBuf> {
         .recursive(true)
         .mode(0o700)
         .create(home)?;
-    let home = home.canonicalize()?;
+    let home = crate::platform::fs::canonicalize(home)?;
     for name in RUNTIME_DIRS {
         fs::DirBuilder::new()
             .recursive(true)
@@ -225,7 +223,10 @@ fn allow_installation(ruleset: &File, binary: &Path) -> io::Result<()> {
             continue;
         };
         if !["bin/codex", "codex/codex", "codex"].contains(&entrypoint)
-            || root.join(entrypoint).canonicalize().ok().as_deref() != Some(binary)
+            || crate::platform::fs::canonicalize(root.join(entrypoint))
+                .ok()
+                .as_deref()
+                != Some(binary)
         {
             continue;
         }

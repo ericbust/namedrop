@@ -4,6 +4,9 @@ use super::{
     snapshot::{self, SpaceKey},
     strip_terminal_sequences,
 };
+#[cfg(unix)]
+use crate::platform::fs::OpenOptionsExt;
+use crate::platform::process::CommandExt;
 use crate::{
     StateStore, StoreError, StoreErrorKind,
     mux::{
@@ -15,17 +18,16 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::process::ChildStdout;
 use std::{
     collections::VecDeque,
-    fs::OpenOptions,
     io::{self, Read, Write},
     net::TcpStream,
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::{fs::OpenOptionsExt, process::CommandExt},
-    },
     path::{Component, Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -350,10 +352,18 @@ fn tty_path(value: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Windows panes have no TTY device to ask for a size.
+#[cfg(windows)]
+fn tty_viewport(_path: &Path) -> Option<SourceViewport> {
+    None
+}
+
+#[cfg(unix)]
 fn tty_viewport(path: &Path) -> Option<SourceViewport> {
+    use std::os::fd::AsRawFd;
     let Ok(tty) = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOCTTY | crate::platform::fs::O_NONBLOCK)
         .open(path)
     else {
         return None;
@@ -390,7 +400,7 @@ fn shell_tty(pid: u64, budget: Duration) -> Option<PathBuf> {
 }
 
 fn source_tty(mux: &dyn MuxConnector, binding: &LiveBinding, budget: Duration) -> Option<PathBuf> {
-    if budget.is_zero() {
+    if cfg!(windows) || budget.is_zero() {
         return None;
     }
     let started = Instant::now();
@@ -574,10 +584,15 @@ fn continuity(
     crate::lower_hex(&hash.finalize())
 }
 
+#[cfg(unix)]
+type ObserverStdout = ChildStdout;
+#[cfg(windows)]
+type ObserverStdout = win_pipe::PipeReader;
+
 struct Observer {
     guard: Child,
     liveness: Option<ChildStdin>,
-    stdout: ChildStdout,
+    stdout: ObserverStdout,
 }
 impl Observer {
     /// Herdr only. A Rex pane's data stream is a Ghostty snapshot and raw
@@ -612,7 +627,7 @@ impl Observer {
         if let Some(cols) = viewport.cols {
             command.arg("--cols").arg(cols.to_string());
         }
-        let mut guard = command
+        command
             .env("HERDR_SOCKET_PATH", &binding.namespace.session_socket_id)
             .env_remove("HERDR_PANE_ID")
             .env_remove("HERDR_WORKSPACE_ID")
@@ -620,28 +635,44 @@ impl Observer {
             .env_remove("HERDR_PLUGIN_STATE_DIR")
             .process_group(0)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let liveness = guard.stdin.take();
-        let stdout = guard
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("missing observer pipe"))?;
-        let mut observer = Self {
-            guard,
-            liveness,
-            stdout,
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        let mut observer = {
+            let mut guard = command.stdout(Stdio::piped()).spawn()?;
+            let liveness = guard.stdin.take();
+            let stdout = guard
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("missing observer pipe"))?;
+            Self {
+                guard,
+                liveness,
+                stdout,
+            }
         };
-        if let Err(error) = nonblocking(observer.stdout.as_raw_fd()) {
+        #[cfg(unix)]
+        if let Err(error) = nonblocking(&observer.stdout) {
             observer.stop();
             return Err(error);
         }
+        #[cfg(windows)]
+        let observer = {
+            let (stdout, child_stdout) = win_pipe::PipeReader::pair()?;
+            let mut guard = command.stdout(child_stdout).spawn()?;
+            let liveness = guard.stdin.take();
+            Self {
+                guard,
+                liveness,
+                stdout,
+            }
+        };
         Ok(observer)
     }
     fn stop(&mut self) {
         // EOF reaches the guard even on dashboard SIGKILL. It kills/reaps its
         // separate observer group. We then reap the guard, without PTY signals.
+        #[cfg(windows)]
+        self.stdout.close();
         self.liveness.take();
         let _ = self.guard.wait();
     }
@@ -759,7 +790,493 @@ impl Observation {
     }
 }
 
-fn nonblocking(fd: RawFd) -> io::Result<()> {
+/// Overlapped local byte-mode pipe reader for the observer's stdout on Windows.
+/// Keeps its `OVERLAPPED` structure and read buffer heap-pinned so pending
+/// kernel reads stay valid across moves and are always cancelled cleanly on
+/// close, cancellation, or drop.
+#[cfg(windows)]
+mod win_pipe {
+    use std::{
+        ffi::OsStr,
+        fs::{File, OpenOptions},
+        io,
+        os::windows::{
+            ffi::OsStrExt,
+            fs::OpenOptionsExt as _,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        },
+        process::Stdio,
+        sync::atomic::{AtomicU64, Ordering},
+        time::Duration,
+    };
+    use windows_sys::Win32::{
+        Foundation::{
+            ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
+            HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        },
+        Storage::FileSystem::{
+            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND, ReadFile,
+            SECURITY_IDENTIFICATION,
+        },
+        System::{
+            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+            Pipes::{
+                CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+                PIPE_WAIT,
+            },
+            Threading::{
+                CreateEventW, INFINITE, ResetEvent, WaitForMultipleObjects, WaitForSingleObject,
+            },
+        },
+    };
+
+    const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+    const READ_CHUNK: usize = 16384;
+
+    pub(super) enum WaitState {
+        Ready,
+        TimedOut,
+        Cancelled,
+    }
+
+    pub(super) fn wait_ms(duration: Duration) -> u32 {
+        if duration.is_zero() {
+            return 0;
+        }
+        let ms = duration.as_millis().saturating_add(u128::from(
+            !duration.subsec_nanos().is_multiple_of(1_000_000),
+        ));
+        u32::try_from(ms).unwrap_or(INFINITE - 1).min(INFINITE - 1)
+    }
+
+    fn create_manual_reset_event() -> io::Result<OwnedHandle> {
+        // SAFETY: creating an unnamed, unsignaled manual-reset event takes no borrowed pointers.
+        let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `CreateEventW` returned a fresh handle owned only by us.
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+
+    pub(super) struct PipeReader {
+        handle: Option<OwnedHandle>,
+        event: OwnedHandle,
+        overlapped: Box<OVERLAPPED>,
+        buf: Box<[u8; READ_CHUNK]>,
+        pos: usize,
+        len: usize,
+        pending: bool,
+        eof: bool,
+    }
+
+    impl PipeReader {
+        pub(super) fn pair() -> io::Result<(Self, Stdio)> {
+            let (reader, writer) = Self::pair_with_file()?;
+            Ok((reader, Stdio::from(writer)))
+        }
+
+        pub(super) fn pair_with_file() -> io::Result<(Self, File)> {
+            static NEXT_PIPE: AtomicU64 = AtomicU64::new(0);
+            let mut nonce = [0_u8; 16];
+            crate::platform::fill_random(&mut nonce)?;
+            let name = format!(
+                r"\\.\pipe\namedrop-live-peek-{}-{}-{}",
+                std::process::id(),
+                NEXT_PIPE.fetch_add(1, Ordering::Relaxed),
+                crate::lower_hex(&nonce),
+            );
+            let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain([0]).collect();
+            // SAFETY: `wide` is NUL-terminated; creates a private single-instance
+            // inbound local byte-mode pipe for overlapped reads, rejecting remote clients.
+            let raw = unsafe {
+                CreateNamedPipeW(
+                    wide.as_ptr(),
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    0,
+                    PIPE_BUFFER_BYTES,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if raw == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `CreateNamedPipeW` returned a fresh server pipe handle owned only by us.
+            let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // Open the sole synchronous client write end immediately so no other
+            // process can connect and the child sees a standard blocking stdout handle.
+            let mut options = OpenOptions::new();
+            options
+                .security_qos_flags(SECURITY_IDENTIFICATION)
+                .share_mode(0)
+                .write(true);
+            let writer = options.open(&name)?;
+            let event = create_manual_reset_event()?;
+            // SAFETY: an all-zero OVERLAPPED is valid; `hEvent` is set before each read.
+            let overlapped = Box::new(unsafe { std::mem::zeroed::<OVERLAPPED>() });
+            let buf = Box::new([0_u8; READ_CHUNK]);
+            Ok((
+                Self {
+                    handle: Some(handle),
+                    event,
+                    overlapped,
+                    buf,
+                    pos: 0,
+                    len: 0,
+                    pending: false,
+                    eof: false,
+                },
+                writer,
+            ))
+        }
+
+        fn drain_buffered(&mut self, out: &mut [u8]) -> usize {
+            let count = out.len().min(self.len - self.pos);
+            out[..count].copy_from_slice(&self.buf[self.pos..self.pos + count]);
+            self.pos += count;
+            if self.pos == self.len {
+                self.pos = 0;
+                self.len = 0;
+            }
+            count
+        }
+
+        fn poll_pending(&mut self) -> io::Result<bool> {
+            if !self.pending {
+                return Ok(self.pos < self.len || self.eof);
+            }
+            let Some(handle) = self.handle.as_ref() else {
+                self.pending = false;
+                self.eof = true;
+                return Ok(true);
+            };
+            let mut transferred = 0_u32;
+            // SAFETY: `handle` is open and `self.overlapped` + `self.buf` belong to
+            // the active in-flight `ReadFile`; `bWait = 0` checks without blocking.
+            let ok = unsafe {
+                GetOverlappedResult(
+                    handle.as_raw_handle(),
+                    &*self.overlapped,
+                    &mut transferred,
+                    0,
+                )
+            };
+            if ok != 0 {
+                self.pending = false;
+                if transferred == 0 {
+                    self.eof = true;
+                } else {
+                    self.pos = 0;
+                    self.len = transferred as usize;
+                }
+                return Ok(true);
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(code) if code == ERROR_IO_INCOMPLETE as i32 => Ok(false),
+                Some(code) if code == ERROR_BROKEN_PIPE as i32 => {
+                    self.pending = false;
+                    self.eof = true;
+                    Ok(true)
+                }
+                Some(code) if code == ERROR_OPERATION_ABORTED as i32 => {
+                    self.pending = false;
+                    Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "observer pipe read cancelled",
+                    ))
+                }
+                _ => {
+                    self.pending = false;
+                    Err(error)
+                }
+            }
+        }
+
+        fn start_read(&mut self) -> io::Result<bool> {
+            debug_assert!(!self.pending && self.pos == self.len && !self.eof);
+            let Some(handle) = self.handle.as_ref() else {
+                self.eof = true;
+                return Ok(true);
+            };
+            // SAFETY: `self.event` is a valid manual-reset event handle owned by `self`.
+            if unsafe { ResetEvent(self.event.as_raw_handle()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: an all-zero OVERLAPPED is valid once `hEvent` is set.
+            *self.overlapped = unsafe { std::mem::zeroed() };
+            self.overlapped.hEvent = self.event.as_raw_handle();
+            // SAFETY: `handle` is open for overlapped I/O, `self.buf` and
+            // `self.overlapped` are heap-pinned for the life of `self`, and any
+            // pending read is cancelled and awaited before `self` drops or
+            // reuses `self.buf` / `self.overlapped`.
+            let ok = unsafe {
+                ReadFile(
+                    handle.as_raw_handle(),
+                    self.buf.as_mut_ptr(),
+                    self.buf.len() as u32,
+                    std::ptr::null_mut(),
+                    &mut *self.overlapped,
+                )
+            };
+            if ok != 0 {
+                let mut transferred = 0_u32;
+                // SAFETY: synchronous completion on overlapped handle; `bWait = 1`
+                // collects the byte count immediately.
+                if unsafe {
+                    GetOverlappedResult(
+                        handle.as_raw_handle(),
+                        &*self.overlapped,
+                        &mut transferred,
+                        1,
+                    )
+                } != 0
+                {
+                    if transferred == 0 {
+                        self.eof = true;
+                    } else {
+                        self.pos = 0;
+                        self.len = transferred as usize;
+                    }
+                    return Ok(true);
+                }
+                let error = io::Error::last_os_error();
+                return if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+                    self.eof = true;
+                    Ok(true)
+                } else {
+                    Err(error)
+                };
+            }
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(code) if code == ERROR_IO_PENDING as i32 => {
+                    self.pending = true;
+                    Ok(false)
+                }
+                Some(code) if code == ERROR_BROKEN_PIPE as i32 => {
+                    self.eof = true;
+                    Ok(true)
+                }
+                _ => Err(error),
+            }
+        }
+
+        pub(super) fn try_read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if out.is_empty() {
+                return Ok(0);
+            }
+            if self.pos < self.len {
+                return Ok(self.drain_buffered(out));
+            }
+            if self.eof {
+                return Ok(0);
+            }
+            if self.pending {
+                if !self.poll_pending()? {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+            } else if !self.start_read()? {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            if self.pos < self.len {
+                Ok(self.drain_buffered(out))
+            } else {
+                Ok(0)
+            }
+        }
+
+        /// Ensures buffered data/EOF is ready (`Ok(true)`) or an overlapped
+        /// read is in flight (`Ok(false)`).
+        pub(super) fn ensure_ready(&mut self) -> io::Result<bool> {
+            if self.pos < self.len || self.eof {
+                return Ok(true);
+            }
+            if self.pending {
+                self.poll_pending()
+            } else {
+                self.start_read()
+            }
+        }
+
+        pub(super) fn wait_event(
+            &mut self,
+            timeout: Duration,
+            cancel: Option<HANDLE>,
+        ) -> io::Result<WaitState> {
+            if self.pos < self.len || self.eof {
+                return Ok(WaitState::Ready);
+            }
+            if !self.pending && self.start_read()? {
+                return Ok(WaitState::Ready);
+            }
+            let ms = wait_ms(timeout);
+            let status = if let Some(cancel_handle) = cancel {
+                let handles = [cancel_handle, self.event.as_raw_handle()];
+                // SAFETY: `cancel_handle` and `self.event` stay open for the wait.
+                unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, ms) }
+            } else {
+                // SAFETY: `self.event` stays open while `self` is borrowed.
+                unsafe { WaitForSingleObject(self.event.as_raw_handle(), ms) }
+            };
+            match (status, cancel) {
+                (s, Some(_)) if s == WAIT_OBJECT_0 => Ok(WaitState::Cancelled),
+                (s, Some(_)) if s == WAIT_OBJECT_0 + 1 => Ok(WaitState::Ready),
+                (s, None) if s == WAIT_OBJECT_0 => Ok(WaitState::Ready),
+                (s, _) if s == WAIT_TIMEOUT => Ok(WaitState::TimedOut),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+
+        pub(super) fn cancel_pending(&mut self) {
+            if !self.pending {
+                return;
+            }
+            self.pending = false;
+            if let Some(handle) = self.handle.as_ref() {
+                let mut transferred = 0_u32;
+                // SAFETY: `handle` is open and `self.overlapped` + `self.buf` belong
+                // to this pending `ReadFile`; waiting with `bWait = 1` guarantees the
+                // kernel releases both before we touch or free them.
+                let ok = unsafe {
+                    CancelIoEx(handle.as_raw_handle(), &*self.overlapped);
+                    GetOverlappedResult(
+                        handle.as_raw_handle(),
+                        &*self.overlapped,
+                        &mut transferred,
+                        1,
+                    )
+                };
+                if ok != 0 {
+                    if transferred == 0 {
+                        self.eof = true;
+                    } else {
+                        self.pos = 0;
+                        self.len = transferred as usize;
+                    }
+                } else if io::Error::last_os_error().raw_os_error()
+                    == Some(ERROR_BROKEN_PIPE as i32)
+                {
+                    self.eof = true;
+                }
+            }
+        }
+
+        pub(super) fn close(&mut self) {
+            self.cancel_pending();
+            self.handle.take();
+            self.pos = 0;
+            self.len = 0;
+            self.eof = true;
+        }
+    }
+
+    impl io::Read for PipeReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.try_read(buf)
+        }
+    }
+
+    impl Drop for PipeReader {
+        fn drop(&mut self) {
+            self.close();
+        }
+    }
+
+    #[cfg(test)]
+    #[derive(Clone)]
+    pub(super) struct CancelSignal {
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        event: std::sync::Arc<OwnedHandle>,
+    }
+
+    #[cfg(test)]
+    impl CancelSignal {
+        pub(super) fn new() -> io::Result<Self> {
+            Ok(Self {
+                cancelled: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                event: std::sync::Arc::new(create_manual_reset_event()?),
+            })
+        }
+
+        pub(super) fn cancel(&self) {
+            use windows_sys::Win32::System::Threading::SetEvent;
+            self.cancelled.store(true, Ordering::Release);
+            // SAFETY: `self.event` stays open while owned by `self`.
+            unsafe { SetEvent(self.event.as_raw_handle()) };
+        }
+
+        pub(super) fn is_cancelled(&self) -> bool {
+            self.cancelled.load(Ordering::Acquire)
+        }
+
+        fn handle(&self) -> HANDLE {
+            self.event.as_raw_handle()
+        }
+    }
+
+    #[cfg(test)]
+    impl PipeReader {
+        pub(super) fn read_deadline(
+            &mut self,
+            out: &mut [u8],
+            deadline: std::time::Instant,
+            cancel: Option<&CancelSignal>,
+        ) -> io::Result<usize> {
+            if cancel.is_some_and(CancelSignal::is_cancelled) {
+                self.cancel_pending();
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "observer pipe read cancelled",
+                ));
+            }
+            if out.is_empty() {
+                return Ok(0);
+            }
+            loop {
+                match self.try_read(out) {
+                    Ok(n) => return Ok(n),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error),
+                }
+                if cancel.is_some_and(CancelSignal::is_cancelled) {
+                    self.cancel_pending();
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "observer pipe read cancelled",
+                    ));
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                match self.wait_event(remaining, cancel.map(CancelSignal::handle))? {
+                    WaitState::Ready => {}
+                    WaitState::TimedOut => {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(io::ErrorKind::TimedOut.into());
+                        }
+                    }
+                    WaitState::Cancelled => {
+                        self.cancel_pending();
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "observer pipe read cancelled",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn nonblocking(pipe: &ChildStdout) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = pipe.as_raw_fd();
     // SAFETY: fcntl only reads/updates flags on this owned pipe/socket fd.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -839,7 +1356,7 @@ struct Input {
     saw_stdout: bool,
 }
 impl Input {
-    fn next(&mut self, pipe: &mut ChildStdout) -> Result<Option<NativeRecord>, ()> {
+    fn next(&mut self, pipe: &mut ObserverStdout) -> Result<Option<NativeRecord>, ()> {
         if let Some(end) = self.buffer[self.scanned..]
             .iter()
             .position(|b| *b == b'\n')
@@ -993,7 +1510,82 @@ fn disconnected(socket: &TcpStream) -> bool {
     }
 }
 
-fn pause(socket: &TcpStream, pipe: RawFd, writing: bool) -> io::Result<()> {
+#[cfg(windows)]
+fn poll_socket(socket: &TcpStream, writing: bool, timeout: Duration) -> io::Result<bool> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        POLLRDNORM, POLLWRNORM, WSAEINTR, WSAGetLastError, WSAPOLLFD, WSAPoll,
+    };
+    let mut fd = WSAPOLLFD {
+        fd: socket.as_raw_socket() as _,
+        events: (if writing {
+            POLLRDNORM | POLLWRNORM
+        } else {
+            POLLRDNORM
+        }) as _,
+        revents: 0,
+    };
+    let ms = i32::try_from(win_pipe::wait_ms(timeout)).unwrap_or(i32::MAX);
+    // SAFETY: `WSAPoll` borrows the live socket owned by this handler.
+    let ready = unsafe { WSAPoll(&mut fd, 1, ms) };
+    if ready < 0 {
+        // SAFETY: `WSAGetLastError` reads this thread's last WinSock error.
+        let code = unsafe { WSAGetLastError() };
+        if code == WSAEINTR {
+            return Ok(false);
+        }
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    Ok(ready > 0)
+}
+
+#[cfg(windows)]
+fn pause_for(
+    socket: &TcpStream,
+    pipe: Option<&mut ObserverStdout>,
+    writing: bool,
+    timeout: Duration,
+) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    if let Some(pipe) = pipe {
+        if pipe.ensure_ready()? {
+            return Ok(());
+        }
+        if poll_socket(socket, writing, Duration::ZERO)? {
+            return Ok(());
+        }
+        const SLICE: Duration = Duration::from_millis(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(());
+            }
+            match pipe.wait_event(remaining.min(SLICE), None)? {
+                win_pipe::WaitState::Ready | win_pipe::WaitState::Cancelled => return Ok(()),
+                win_pipe::WaitState::TimedOut => {}
+            }
+            if poll_socket(socket, writing, Duration::ZERO)? {
+                return Ok(());
+            }
+        }
+    } else {
+        let _ = poll_socket(socket, writing, timeout)?;
+        Ok(())
+    }
+}
+
+/// Waits up to 25 ms for the socket, or for `pipe` when there is one.
+#[cfg(windows)]
+fn pause(socket: &TcpStream, pipe: Option<&mut ObserverStdout>, writing: bool) -> io::Result<()> {
+    pause_for(socket, pipe, writing, Duration::from_millis(25))
+}
+
+/// Waits up to 25 ms for the socket, or for `pipe` when there is one.
+#[cfg(unix)]
+fn pause(socket: &TcpStream, pipe: Option<&mut ObserverStdout>, writing: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // poll(2) ignores a negative descriptor.
+    let pipe = pipe.map_or(-1, |pipe| pipe.as_raw_fd());
     let mut fds = [
         libc::pollfd {
             fd: socket.as_raw_fd(),
@@ -1217,7 +1809,7 @@ impl LivePeeks {
                     }
                     Ok(None) => {}
                 }
-                pause(&socket, observation.observer.stdout.as_raw_fd(), false)?;
+                pause(&socket, Some(&mut observation.observer.stdout), false)?;
             };
             let rechecked = recorded(&mut store, key, address).and_then(|current| {
                 if current != binding {
@@ -1401,9 +1993,9 @@ impl LivePeeks {
             pause(
                 &socket,
                 if ending {
-                    -1
+                    None
                 } else {
-                    observation.observer.stdout.as_raw_fd()
+                    Some(&mut observation.observer.stdout)
                 },
                 output.pending > 0,
             )?;
@@ -1937,5 +2529,252 @@ mod tests {
             serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap(),
             fixture
         );
+    }
+
+    #[cfg(windows)]
+    mod windows_tests {
+        use super::*;
+        use serde_json::json;
+        use std::net::{Ipv4Addr, TcpListener};
+
+        #[test]
+        fn windows_pipe_nonblocking_reads_buffer_limits_and_eof() {
+            let (mut pipe, mut writer) = win_pipe::PipeReader::pair_with_file().unwrap();
+            let mut small = [0_u8; 5];
+
+            // Empty open pipe returns WouldBlock without blocking.
+            let started = Instant::now();
+            let err = pipe.try_read(&mut small).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+            assert!(started.elapsed() < Duration::from_millis(100));
+
+            // Small-buffer reads drain all bytes in order without loss.
+            writer.write_all(b"alpha-beta-gamma").unwrap();
+            let mut collected = Vec::new();
+            while collected.len() < 16 {
+                match pipe.try_read(&mut small) {
+                    Ok(n) => {
+                        assert!(n > 0 && n <= small.len());
+                        collected.extend_from_slice(&small[..n]);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("unexpected pipe read error: {error}"),
+                }
+            }
+            assert_eq!(collected, b"alpha-beta-gamma");
+            assert_eq!(
+                pipe.try_read(&mut small).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+
+            // Final bytes written just before closing are delivered before EOF.
+            writer.write_all(b"tail").unwrap();
+            drop(writer);
+            let mut tail = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match pipe.try_read(&mut small) {
+                    Ok(0) => break,
+                    Ok(n) => tail.extend_from_slice(&small[..n]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "timed out waiting for EOF");
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(error) => panic!("unexpected pipe read error: {error}"),
+                }
+            }
+            assert_eq!(tail, b"tail");
+            assert_eq!(pipe.try_read(&mut small).unwrap(), 0);
+
+            // End-to-end Input + Normalizer framing with trailing partial record on EOF.
+            let (mut pipe, mut writer) = win_pipe::PipeReader::pair_with_file().unwrap();
+            let frame1 = json!({
+                "type": "terminal.frame",
+                "encoding": "ansi",
+                "full": true,
+                "width": 80,
+                "height": 24,
+                "seq": 1,
+                "bytes": encode(b"\x1b[Hhello")
+            });
+            let frame2 = json!({
+                "type": "terminal.frame",
+                "encoding": "ansi",
+                "full": false,
+                "width": 80,
+                "height": 24,
+                "seq": 2,
+                "bytes": encode(b" world")
+            });
+            writeln!(writer, "{frame1}").unwrap();
+            write!(writer, "{frame2}\r\n{{\"type\":\"partial").unwrap();
+            drop(writer);
+
+            let mut input = Input::default();
+            let mut normalizer = Normalizer::default();
+            let mut paints = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !input.eof {
+                assert!(Instant::now() < deadline, "timed out draining frames");
+                if let Some(record) = input.next(&mut pipe).unwrap() {
+                    if let Some(paint) = normalizer.frame(record).unwrap() {
+                        paints.push(paint);
+                    }
+                } else if !input.eof {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+            assert!(input.saw_stdout);
+            assert!(input.eof);
+            assert_eq!(paints.len(), 2);
+            assert!(paints[0].full);
+            assert_eq!(paints[0].bytes, b"\x1b[Hhello");
+            assert!(!paints[1].full);
+            assert_eq!(paints[1].bytes, b" world");
+            // Trailing partial line is discarded cleanly on EOF without error.
+            assert!(input.next(&mut pipe).unwrap().is_none());
+        }
+
+        #[test]
+        fn windows_pipe_deadline_reads_timeout_data_eof_and_cancellation() {
+            // 1. Deadline expires with TimedOut and preserves subsequent writes.
+            let (mut pipe, mut writer) = win_pipe::PipeReader::pair_with_file().unwrap();
+            let mut buf = [0_u8; 64];
+            let started = Instant::now();
+            let err = pipe
+                .read_deadline(&mut buf, started + Duration::from_millis(70), None)
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+            assert!(started.elapsed() >= Duration::from_millis(50));
+            assert!(started.elapsed() < Duration::from_secs(1));
+
+            let sender = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                writer.write_all(b"after-timeout").unwrap();
+                writer
+            });
+            let started = Instant::now();
+            let n = pipe
+                .read_deadline(&mut buf, started + Duration::from_secs(2), None)
+                .unwrap();
+            assert_eq!(&buf[..n], b"after-timeout");
+            assert!(started.elapsed() < Duration::from_secs(1));
+            let writer = sender.join().unwrap();
+
+            // 2. Deadline read wakes promptly on EOF.
+            let closer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                drop(writer);
+            });
+            let started = Instant::now();
+            assert_eq!(
+                pipe.read_deadline(&mut buf, started + Duration::from_secs(2), None)
+                    .unwrap(),
+                0
+            );
+            assert!(started.elapsed() < Duration::from_secs(1));
+            closer.join().unwrap();
+
+            // 3. Cancellation aborts a waiting deadline read promptly.
+            let (mut pipe, _writer_kept_open) = win_pipe::PipeReader::pair_with_file().unwrap();
+            let cancel = win_pipe::CancelSignal::new().unwrap();
+            let trigger = cancel.clone();
+            let canceller = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                trigger.cancel();
+                Instant::now()
+            });
+            let err = pipe
+                .read_deadline(
+                    &mut buf,
+                    Instant::now() + Duration::from_secs(5),
+                    Some(&cancel),
+                )
+                .unwrap_err();
+            let cancelled_at = canceller.join().unwrap();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert!(cancelled_at.elapsed() < Duration::from_millis(500));
+
+            // 4. Pre-cancelled signal returns Interrupted immediately.
+            let started = Instant::now();
+            let err = pipe
+                .read_deadline(&mut buf, started + Duration::from_secs(5), Some(&cancel))
+                .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert!(started.elapsed() < Duration::from_millis(50));
+
+            // 5. Dropping a PipeReader with an in-flight read cancels cleanly.
+            let (mut pipe, _writer_kept_open) = win_pipe::PipeReader::pair_with_file().unwrap();
+            assert_eq!(
+                pipe.try_read(&mut buf).unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+            let started = Instant::now();
+            drop(pipe);
+            assert!(started.elapsed() < Duration::from_millis(200));
+        }
+
+        #[test]
+        fn windows_pause_wakes_on_pipe_data_pipe_eof_socket_write_and_disconnect() {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let client = TcpStream::connect(addr).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            server.set_nonblocking(true).unwrap();
+
+            // 1. Wakes promptly on pipe data.
+            let (mut pipe, mut writer) = win_pipe::PipeReader::pair_with_file().unwrap();
+            let sender = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                writer.write_all(b"!").unwrap();
+                writer
+            });
+            let started = Instant::now();
+            pause_for(&server, Some(&mut pipe), false, Duration::from_secs(2)).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            let mut byte = [0_u8; 1];
+            assert_eq!(pipe.try_read(&mut byte).unwrap(), 1);
+            assert_eq!(&byte, b"!");
+            let writer = sender.join().unwrap();
+
+            // 2. Wakes promptly on pipe EOF.
+            let closer = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                drop(writer);
+            });
+            let started = Instant::now();
+            pause_for(&server, Some(&mut pipe), false, Duration::from_secs(2)).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(pipe.try_read(&mut byte).unwrap(), 0);
+            closer.join().unwrap();
+
+            // 3. Wakes immediately when draining pending socket output.
+            let started = Instant::now();
+            pause_for(&server, None, true, Duration::from_secs(2)).unwrap();
+            assert!(started.elapsed() < Duration::from_millis(200));
+
+            // 4. Wakes promptly on client disconnect while pipe stays quiet, and
+            // preserves restoring blocking mode on the socket.
+            let (mut quiet_pipe, _writer_kept_open) =
+                win_pipe::PipeReader::pair_with_file().unwrap();
+            let dropper = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(40));
+                drop(client);
+            });
+            let started = Instant::now();
+            pause_for(
+                &server,
+                Some(&mut quiet_pipe),
+                false,
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(disconnected(&server));
+            server.set_nonblocking(false).unwrap();
+            dropper.join().unwrap();
+        }
     }
 }

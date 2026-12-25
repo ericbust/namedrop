@@ -182,10 +182,7 @@ print(json.dumps({'result':result}))
                 self.root.display()
             ))
         })
-        .chain([json!(format!(
-            "Read(/{}/channel-images/**)",
-            self.root.display()
-        ))])
+        .chain([json!(image_rule(&self.root))])
         .collect()
     }
     fn bootstrap_rule_for(&self, executable: &Path) -> Value {
@@ -252,6 +249,7 @@ impl IdGenerator for Ids {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn activation_preserves_settings_and_adds_managed_command_permissions() {
     let f = Fixture::new();
     fs::write(f.settings(), r#"{"model":"user-model","permissions":{"deny":["Bash(rm *)"],"allow":["Read","Bash(echo *)",42]},"env":{"USER_KEY":"value"}}"#).unwrap();
@@ -288,10 +286,7 @@ fn activation_preserves_settings_and_adds_managed_command_permissions() {
             ))
         })
         // Codex reads a file anywhere; only Claude Code needs the image directory allowed.
-        .chain([json!(format!(
-            "Read(/{}/channel-images/**)",
-            f.root.display()
-        ))])
+        .chain([json!(image_rule(&f.root))])
         .collect();
     assert_eq!(&allow[3..], expected);
     assert!(!allow.iter().any(|entry| {
@@ -307,7 +302,7 @@ fn reactivation_is_idempotent_and_deactivation_keeps_identical_user_rules() {
     install_integration_package(
         &f.home,
         AgentRuntime::ClaudeCode,
-        &fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
+        &namedrop::platform::fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
         &f.root,
     )
     .unwrap();
@@ -342,6 +337,7 @@ fn reactivation_is_idempotent_and_deactivation_keeps_identical_user_rules() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn runtime_path_change_removes_old_managed_rules_only() {
     let f = Fixture::new();
     fs::write(
@@ -376,6 +372,7 @@ fn runtime_path_change_removes_old_managed_rules_only() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn unsafe_settings_are_skipped_untouched_without_failing_activation() {
     for invalid in [
         "{ invalid JSON",
@@ -399,6 +396,7 @@ fn unsafe_settings_are_skipped_untouched_without_failing_activation() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_reports_missing_claude_rules_with_activation_repair_without_writing() {
     let f = Fixture::new();
     f.activate();
@@ -421,7 +419,7 @@ fn doctor_reports_missing_claude_rules_with_activation_repair_without_writing() 
     assert_eq!(
         serialized["repair"]["command"],
         json!([
-            fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
+            namedrop::platform::fs::canonicalize(crate::binary::namedrop_path()).unwrap(),
             "--plugin-state",
             f.root,
             "activate",
@@ -479,10 +477,13 @@ fn deactivation_preserves_a_user_added_duplicate_and_unrelated_entries() {
 
 #[test]
 fn settings_symlinks_and_invalid_ownership_are_refused_untouched() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let f = Fixture::new();
     let target = f.root.join("user-settings.json");
     fs::write(&target, "{}\n").unwrap();
-    std::os::unix::fs::symlink(&target, f.settings()).unwrap();
+    namedrop::platform::fs::symlink(&target, f.settings()).unwrap();
     let result = f.activate();
     assert_eq!(result["activated"], true);
     assert_eq!(fs::read_to_string(&target).unwrap(), "{}\n");
@@ -506,18 +507,21 @@ fn settings_symlinks_and_invalid_ownership_are_refused_untouched() {
 /// link, into the default account's `~/.claude`.
 #[test]
 fn settings_linked_inside_home_are_written_through_and_the_link_is_kept() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for linked_directory in [false, true] {
         let mut f = Fixture::new();
         let real = f.home.join(".claude/settings.json");
         fs::write(&real, json!({"permissions":{"allow":["Read"]}}).to_string()).unwrap();
         let link = if linked_directory {
             f.claude = f.home.join("linked-account");
-            std::os::unix::fs::symlink(f.home.join(".claude"), &f.claude).unwrap();
+            namedrop::platform::fs::symlink(f.home.join(".claude"), &f.claude).unwrap();
             f.claude.clone()
         } else {
             f.claude = f.home.join(".config/accounts/personal");
             fs::create_dir_all(&f.claude).unwrap();
-            std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+            namedrop::platform::fs::symlink(&real, f.settings()).unwrap();
             f.settings()
         };
         let link_target = fs::read_link(&link).unwrap();
@@ -555,6 +559,9 @@ fn settings_linked_inside_home_are_written_through_and_the_link_is_kept() {
 /// into `~/.claude` and replaced by a link to it.
 #[test]
 fn a_settings_file_replaced_by_a_link_after_activation_is_refreshed_through_it() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let mut f = Fixture::new();
     f.claude = f.home.join(".config/accounts/personal");
     fs::create_dir_all(&f.claude).unwrap();
@@ -566,7 +573,7 @@ fn a_settings_file_replaced_by_a_link_after_activation_is_refreshed_through_it()
     f.activate();
     let real = f.home.join(".claude/settings.json");
     fs::rename(f.settings(), &real).unwrap();
-    std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+    namedrop::platform::fs::symlink(&real, f.settings()).unwrap();
     let result = f.activate();
     let permissions = &result["integration_packages"]["claude-code"]["permissions"];
     assert_eq!(permissions["current"], true, "{result}");
@@ -583,6 +590,9 @@ fn a_settings_file_replaced_by_a_link_after_activation_is_refreshed_through_it()
 /// was moved into `~/.claude` and replaced by a link to it.
 #[test]
 fn deactivation_removes_rules_through_a_link_that_replaced_the_recorded_file() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let mut f = Fixture::new();
     f.claude = f.home.join(".config/accounts/personal");
     fs::create_dir_all(&f.claude).unwrap();
@@ -594,7 +604,7 @@ fn deactivation_removes_rules_through_a_link_that_replaced_the_recorded_file() {
     f.activate();
     let real = f.home.join(".claude/settings.json");
     fs::rename(f.settings(), &real).unwrap();
-    std::os::unix::fs::symlink(&real, f.settings()).unwrap();
+    namedrop::platform::fs::symlink(&real, f.settings()).unwrap();
     let report = f.run_for("workspace-1", "deactivate", json!({}));
     assert_eq!(report["claude_permissions"]["removed"], true, "{report}");
     assert_eq!(f.read()["permissions"]["allow"], json!(["Read"]));
@@ -606,10 +616,13 @@ fn deactivation_removes_rules_through_a_link_that_replaced_the_recorded_file() {
 /// `~/.claude` directly, the other links its settings there.
 #[test]
 fn a_direct_and_a_linked_account_through_a_linked_home_share_one_file() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for linked_first in [false, true] {
         let mut f = Fixture::new();
         let linked_home = f.root.join("linked-home");
-        std::os::unix::fs::symlink(&f.home, &linked_home).unwrap();
+        namedrop::platform::fs::symlink(&f.home, &linked_home).unwrap();
         f.home = linked_home;
         let direct = f.home.join(".claude");
         let personal = f.home.join(".config/accounts/personal");
@@ -619,8 +632,11 @@ fn a_direct_and_a_linked_account_through_a_linked_home_share_one_file() {
             json!({"permissions":{"allow":["Read"]}}).to_string(),
         )
         .unwrap();
-        std::os::unix::fs::symlink(direct.join("settings.json"), personal.join("settings.json"))
-            .unwrap();
+        namedrop::platform::fs::symlink(
+            direct.join("settings.json"),
+            personal.join("settings.json"),
+        )
+        .unwrap();
         let order = if linked_first {
             [personal.clone(), direct.clone()]
         } else {
@@ -666,9 +682,12 @@ fn a_direct_and_a_linked_account_through_a_linked_home_share_one_file() {
 /// it for the same file.
 #[test]
 fn a_record_that_names_the_file_through_a_linked_home_still_matches() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let mut f = Fixture::new();
     let linked_home = f.root.join("linked-home");
-    std::os::unix::fs::symlink(&f.home, &linked_home).unwrap();
+    namedrop::platform::fs::symlink(&f.home, &linked_home).unwrap();
     f.home = linked_home;
     f.claude = f.home.join(".claude");
     fs::write(
@@ -699,6 +718,9 @@ fn a_record_that_names_the_file_through_a_linked_home_still_matches() {
 
 #[test]
 fn settings_links_outside_home_dangling_or_to_a_directory_are_refused_untouched() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for case in ["directory outside HOME", "dangling", "to a directory"] {
         let mut f = Fixture::new();
         let link = match case {
@@ -707,17 +729,17 @@ fn settings_links_outside_home_dangling_or_to_a_directory_are_refused_untouched(
                 fs::create_dir(&outside).unwrap();
                 fs::write(outside.join("settings.json"), "{}\n").unwrap();
                 f.claude = f.home.join("linked-account");
-                std::os::unix::fs::symlink(&outside, &f.claude).unwrap();
+                namedrop::platform::fs::symlink(&outside, &f.claude).unwrap();
                 f.claude.clone()
             }
             "dangling" => {
-                std::os::unix::fs::symlink(f.home.join(".claude/missing.json"), f.settings())
+                namedrop::platform::fs::symlink(f.home.join(".claude/missing.json"), f.settings())
                     .unwrap();
                 f.settings()
             }
             _ => {
                 fs::create_dir(f.home.join(".claude/a-directory")).unwrap();
-                std::os::unix::fs::symlink(f.home.join(".claude/a-directory"), f.settings())
+                namedrop::platform::fs::symlink(f.home.join(".claude/a-directory"), f.settings())
                     .unwrap();
                 f.settings()
             }
@@ -768,6 +790,7 @@ fn deactivation_does_not_recreate_settings_or_allow_removed_by_the_user() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn doctor_reports_stale_owned_claude_entries() {
     let f = Fixture::new();
     f.activate();
@@ -806,6 +829,7 @@ fn deactivating_one_of_two_worktrees_keeps_shared_permissions() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_pending_rename_is_recovered_without_orphaning_added_rules() {
     let f = Fixture::new();
     f.activate();
@@ -836,6 +860,7 @@ fn deactivation_reports_no_removal_when_no_owned_rules_exist() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn generated_rules_match_fixed_literals_and_exclude_every_management_write() {
     let f = Fixture::new();
     install_integration_package(
@@ -936,6 +961,7 @@ fn input_file_errors_never_echo_unknown_keys_or_values() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn an_inherited_claude_config_directory_is_not_used_by_in_process_helpers() {
     const CHILD: &str = "NAMEDROP_REVIEW_CONFIG_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -1238,6 +1264,7 @@ fn assert_permission_fallback(f: &Fixture, activation: &Value) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn reactivation_upgrades_a_skill_with_allowed_tools_and_preserves_rule_ownership() {
     for registration_is_user_owned in [false, true] {
         let f = Fixture::new();
@@ -1302,6 +1329,7 @@ fn reactivation_upgrades_a_skill_with_allowed_tools_and_preserves_rule_ownership
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn reactivation_removes_an_owned_environment_bootstrap_rule() {
     let f = Fixture::new();
     f.activate();
@@ -1365,4 +1393,17 @@ fn registration_flags_override_every_inherited_transport_value() {
         json!({"HERDR_PLUGIN_STATE_DIR":f.root,"HERDR_SOCKET_PATH":"socket-a","HERDR_WORKSPACE_ID":"workspace-1","HERDR_PANE_ID":"pane-1"})
     );
     assert!(!f.root.join("wrong-state").exists());
+}
+
+/// The rule that lets Claude Code read `state`'s channel images. Claude Code
+/// writes a Windows path as `/c/...` in a rule.
+fn image_rule(state: &Path) -> String {
+    let state = state.display().to_string();
+    let state = match state.split_once(":\\") {
+        Some((drive, rest)) if cfg!(windows) => {
+            format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))
+        }
+        _ => state,
+    };
+    format!("Read(/{state}/channel-images/**)")
 }

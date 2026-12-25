@@ -2,6 +2,7 @@
 mod binary;
 
 #[test]
+#[cfg_attr(windows, ignore = "the Unix updater requires Python fcntl")]
 fn herdr_update_counts_registered_app_sessions() {
     let out = binary::command("python3")
         .arg("-I")
@@ -20,6 +21,7 @@ fn herdr_update_counts_registered_app_sessions() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn herdr_runtime_activation_contracts() {
     let out = binary::command("python3")
         .arg("-I")

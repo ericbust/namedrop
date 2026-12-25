@@ -2,6 +2,7 @@
 #[path = "support/cleanup.rs"]
 mod cleanup;
 
+use namedrop::platform::fs::OpenOptionsExt;
 use namedrop::{
     mux::{
         fake::{FakeMux, SentInput},
@@ -12,7 +13,6 @@ use namedrop::{
 use std::{
     fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     sync::{
         Arc, Mutex,

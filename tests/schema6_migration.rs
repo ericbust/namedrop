@@ -5,6 +5,7 @@ mod binary;
 mod cleanup;
 
 #[test]
+#[cfg_attr(windows, ignore = "its Python fixture uses Unix-only modules or paths")]
 fn populated_schema_six_histories_migrate_through_the_cli_without_losing_values() {
     let output = crate::binary::command("python3")
         .env("NAMEDROP_TEST_BINARY", crate::binary::namedrop_path())

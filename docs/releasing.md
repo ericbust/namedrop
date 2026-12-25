@@ -1,6 +1,6 @@
 # Build a release
 
-Start from a reviewed commit. Build each archive on the machine it's for: `aarch64-apple-darwin` on an Apple silicon Mac, and `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` on GNU/Linux of that architecture. The packager runs the executable to check its version, so it refuses one built for another platform. Each release attaches the Linux aarch64 archive, but [compatibility](compatibility.md) lists it as untested by hand until someone tests it.
+Start from a reviewed commit. Build each archive on the machine it's for: `aarch64-apple-darwin` on an Apple silicon Mac, `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu` on GNU/Linux of that architecture, and `x86_64-pc-windows-msvc` on x86_64 Windows. The packager runs the executable to check its version, so it refuses one built for another platform. Each release attaches the Linux aarch64 archive, but [compatibility](compatibility.md) lists it as untested by hand until someone tests it.
 
 Set the same version in `Cargo.toml`, `herdr-plugin.toml` and `Cargo.lock`, and check them with `sh scripts/release.sh version`. The packager also refuses a mismatch between the manifests and the built executable's `--version`. Nothing checks versions written in prose. Search `README.md`, `CONTRIBUTING.md`, `docs/*.md`, and `experimental/channels/README.md` for old archive names, versions, and installation instructions. Channels ships as Beta in the normal installation on `main`. Keep `--ref experimental` only for trying upcoming features. When promoting an experimental series, replace its changelog sections with one stable release section for people upgrading from the last stable release.
 
@@ -12,7 +12,9 @@ CARGO_TARGET_DIR=target/crate-checks cargo package --locked --allow-dirty
 
 Use `--allow-dirty` only while you review locally. Release from a clean checkout. The separate target directory keeps packaged-source fingerprints out of your normal builds.
 
-Build the archive for this machine (`--target` names it explicitly):
+The Windows release job builds `namedrop-<version>-x86_64-pc-windows-msvc.zip` and a matching `.zip.sha256` sidecar. Both files must be present for the Windows updater to offer the release. See [Windows build and verification](windows.md) for the PowerShell commands.
+
+On macOS and Linux, build the archive for this machine (`--target` names it explicitly):
 
 ```sh
 sh scripts/package-release.sh
@@ -93,3 +95,20 @@ Keep `scripts/run.sh` byte for byte the same. Every installed updater calls an u
 Run `cargo test --locked --test seamless_updates` and `cargo test --locked --test update`, which runs `tests/update_lifecycle.py`. The first one runs `tests/live_schema.py`, which tests upgrades from releases that use the command gate on every platform, from older releases without it on macOS only, and on Linux checks that a release without the gate is refused and left unchanged.
 
 On macOS or Linux with native Herdr and permission to inspect processes, run `cargo build --locked`, then `python3 tests/seamless_native.py` once with `NAMEDROP_TEST_SHELL=bash` and once with `zsh`. It uses its own HOME, state, socket, local Git origin and a simulated agent, and makes no model calls. It must keep the session identity, send a real delivery and reply across the checkout swap, and refuse a branch that moved before the swap. By default both sides of the swap are copies of the same build. To test an upgrade from the last release, build that release and pass its executable as `NAMEDROP_TEST_PREVIOUS_BINARY`. Checking that real agents load the new hooks is a separate manual step.
+
+### Windows graphical setup
+
+Build the ordinary ZIP and the private setup payload in separate directories. The latter launches Herdr actions through the bundled interpreter and must never be distributed alone. The Windows release job pins the embedded Python archive by SHA-256. Keep its license with the runtime. From PowerShell on an x64 Windows build host with Python 3.11 or later and .NET Framework 4.8, run the following after building the release binary.
+
+~~~powershell
+python -B scripts/package_windows.py --for-setup --output target/setup-zip
+$archive = (Get-ChildItem target/setup-zip/*.zip).FullName
+$runtime = 'python-3.13.17-embed-amd64.zip'
+Invoke-WebRequest "https://www.python.org/ftp/python/3.13.17/$runtime" -OutFile "target/$runtime"
+python -B scripts/build_windows_setup.py --archive $archive --runtime "target/$runtime" --runtime-sha256 9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38 --output target/setup-dist
+python -B tests/setup_windows.py target/setup-dist/Namedrop-Setup.exe
+~~~
+
+The smoke test uses an isolated directory and a JSON substitute for Installed Apps. It never registers live hosts. The generated EXE is unsigned. To sign with a certificate in the user store, pass --signtool with the absolute Windows SDK tool path and --certificate with the certificate thumbprint. Setup verifies the signature before hashing. For unattended installation use --silent --install. No host is selected by default. Use --silent --uninstall for removal.
+
+To prepare a WinGet draft, run `python -B scripts/winget_manifest.py target/setup-dist/Namedrop-Setup.exe` in the matching release checkout. Validate the generated YAML using `winget validate --manifest <path>`. The URL will work only once the exact binary is published. This does not submit a package.

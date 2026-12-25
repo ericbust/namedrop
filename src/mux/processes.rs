@@ -19,7 +19,9 @@ pub(crate) enum LocalRead {
 pub(crate) struct LocalProc {
     /// `<pid>@<start>`, which a reused pid never repeats.
     pub incarnation: Incarnation,
-    pub group: u32,
+    /// Unix process group ID, or `None` on systems without Unix process group
+    /// semantics (such as Windows).
+    pub group: Option<u32>,
 }
 
 pub(crate) trait LocalProcesses: Send + Sync {
@@ -30,16 +32,23 @@ pub(crate) trait LocalProcesses: Send + Sync {
     fn list_group(&self, group: u32) -> Option<Vec<u32>>;
     /// The parent, read with the short call that also reads root's
     /// processes, such as the `login` under a Rex block's shell.
+    /// On Windows only tests use it: `own_ancestors` reads every parent from
+    /// one listing.
+    #[cfg_attr(windows, allow(dead_code))]
     fn parent(&self, pid: u32) -> Option<u32>;
     /// The executable, with symlinks resolved.
     fn executable(&self, pid: u32) -> Option<std::path::PathBuf>;
 }
 
 /// The ancestors of `pid`, its parent first, as far as they can be read.
+#[cfg(any(not(windows), test))]
 pub(crate) fn ancestors(local: &dyn LocalProcesses, pid: u32) -> Vec<u32> {
+    walk(pid, &|pid| local.parent(pid))
+}
+
+fn walk(mut pid: u32, parent: &dyn Fn(u32) -> Option<u32>) -> Vec<u32> {
     let mut ancestors = Vec::new();
-    let mut pid = pid;
-    while let Some(parent) = local.parent(pid) {
+    while let Some(parent) = parent(pid) {
         if ancestors.len() == 64 || ancestors.contains(&parent) {
             break;
         }
@@ -47,6 +56,67 @@ pub(crate) fn ancestors(local: &dyn LocalProcesses, pid: u32) -> Vec<u32> {
         pid = parent;
     }
     ancestors
+}
+
+/// This process's ancestors, its parent first. On Windows they can hold a
+/// `GAP`.
+pub(crate) fn own_ancestors() -> Vec<u32> {
+    #[cfg(windows)]
+    return across_console(
+        std::process::id(),
+        &crate::platform::console_processes(),
+        &crate::platform::verified_parents(),
+    );
+    #[cfg(not(windows))]
+    ancestors(&ThisMachine, std::process::id())
+}
+
+/// Stands in a chain of ancestors for the processes that exited out of it. No
+/// process has this pid, because Windows pids are multiples of four. So it
+/// reads as gone and has no executable, and the rules that bind an agent
+/// session refuse to look past it for the agent.
+#[cfg(any(windows, test))]
+pub(crate) const GAP: u32 = u32::MAX;
+
+/// The ancestors of `pid`, one of the processes on `console`, across the gap
+/// that Git Bash leaves.
+///
+/// When Git Bash starts one of its own programs, such as `sh` or `timeout`,
+/// the process that was the parent exits, and Windows forgets who started it.
+/// The program keeps its console, though, and every process on a console
+/// descends from the one that opened it. So when the chain ends on the
+/// console, it goes on after a `GAP` with the ancestors that all the chains
+/// leading off the console share. What only some of them have, such as an
+/// agent beside `pid`, says nothing about `pid` and is left out.
+#[cfg(any(windows, test))]
+fn across_console(pid: u32, console: &[u32], parent: &dyn Fn(u32) -> Option<u32>) -> Vec<u32> {
+    let mut own = walk(pid, parent);
+    if !console.contains(own.last().unwrap_or(&pid)) {
+        return own;
+    }
+    let shared = console
+        .iter()
+        .map(|member| {
+            let mut chain = walk(*member, parent);
+            chain.insert(0, *member);
+            chain
+        })
+        .filter(|chain| chain.last().is_some_and(|top| !console.contains(top)))
+        .reduce(|shared, chain| {
+            let common = shared
+                .iter()
+                .rev()
+                .zip(chain.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            shared[shared.len() - common..].to_vec()
+        })
+        .unwrap_or_default();
+    if !shared.is_empty() {
+        own.push(GAP);
+        own.extend(shared);
+    }
+    own
 }
 
 /// The live members of a process group: each listed pid passes through
@@ -68,10 +138,30 @@ pub(crate) fn is_shell(executable: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            matches!(
-                name,
-                "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "busybox"
-            )
+            #[cfg(windows)]
+            {
+                let lower = name.to_ascii_lowercase();
+                let stem = lower.strip_suffix(".exe").unwrap_or(lower.as_str());
+                matches!(
+                    stem,
+                    "sh" | "bash"
+                        | "zsh"
+                        | "dash"
+                        | "ksh"
+                        | "fish"
+                        | "busybox"
+                        | "cmd"
+                        | "powershell"
+                        | "pwsh"
+                )
+            }
+            #[cfg(not(windows))]
+            {
+                matches!(
+                    name,
+                    "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "busybox"
+                )
+            }
         })
 }
 
@@ -111,7 +201,7 @@ mod platform {
                 let start = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
                 LocalRead::Alive(LocalProc {
                     incarnation: Incarnation(format!("{pid}@{start}")),
-                    group: info.pbi_pgid,
+                    group: Some(info.pbi_pgid),
                 })
             }
             None if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) => {
@@ -224,7 +314,7 @@ mod platform {
             Ok(stat) => match boot_id() {
                 Some(boot) => LocalRead::Alive(LocalProc {
                     incarnation: Incarnation(format!("{pid}@{boot}:{}", stat.start_ticks)),
-                    group: stat.group,
+                    group: Some(stat.group),
                 }),
                 None => LocalRead::Unreadable,
             },
@@ -261,9 +351,41 @@ mod platform {
     }
 }
 
+#[cfg(windows)]
+mod platform {
+    use super::{LocalProc, LocalRead};
+    use crate::{mux::Incarnation, platform::ProcessStart};
+
+    pub(super) fn read(pid: u32) -> LocalRead {
+        match crate::platform::live_process_started(pid) {
+            ProcessStart::Alive(created) => LocalRead::Alive(LocalProc {
+                incarnation: Incarnation(format!("{pid}@{created}")),
+                group: None,
+            }),
+            ProcessStart::Gone => LocalRead::Gone,
+            ProcessStart::Unreadable => LocalRead::Unreadable,
+        }
+    }
+
+    #[allow(dead_code)] // as `LocalProcesses::parent`
+    pub(super) fn parent(pid: u32) -> Option<u32> {
+        crate::platform::verified_parent(pid)
+    }
+
+    /// Windows has no Unix process group semantics, so group listing stays
+    /// unsupported.
+    pub(super) fn group(_group: u32) -> Option<Vec<u32>> {
+        None
+    }
+
+    pub(super) fn executable(pid: u32) -> Option<std::path::PathBuf> {
+        crate::platform::process_executable(pid)
+    }
+}
+
 /// Other systems are read by calls this code does not make, so no process
 /// there reads as alive, and no Rex block there is typed into.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod platform {
     use super::LocalRead;
 
@@ -289,7 +411,7 @@ mod tests;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn opens(pid: u32, path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    use crate::platform::fs::MetadataExt;
     #[repr(C)]
     struct FileInfo {
         flags: u32,
@@ -351,6 +473,7 @@ pub(crate) fn opens(pid: u32, path: &Path) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn opens(pid: u32, path: &Path) -> bool {
     std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
         fds.flatten()

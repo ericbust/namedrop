@@ -388,6 +388,7 @@ fn register(address_id: &str, runtime: &LifecycleRuntime<'_, FakeMux, FixedClock
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn terminal_command_returns_exit_output_once_and_waits_for_shell() {
     let directory = TestDirectory::new();
     setup(&directory);
@@ -456,6 +457,7 @@ fn terminal_command_returns_exit_output_once_and_waits_for_shell() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_terminal_runner_refuses_a_pane_herdr_names_no_shell_for() {
     let directory = TestDirectory::new();
     setup(&directory);
@@ -564,6 +566,7 @@ fn joined_results_do_not_block_a_source_converted_to_terminal() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn terminal_results_do_not_block_a_source_converted_to_terminal() {
     let directory = TestDirectory::new();
     setup(&directory);
@@ -1134,6 +1137,7 @@ fn preview_shows_expanded_live_recipients_and_redacted_context_without_mutation(
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn returned_reviews_report_fresh_stale_and_unknown_against_the_captured_files() {
     let directory = TestDirectory::new();
     init_git_repo(&directory);
@@ -1506,6 +1510,9 @@ fn freshness_does_not_run_git_filesystem_monitor_hooks() {
 
 #[test]
 fn freshness_keeps_unknown_evidence_when_a_reviewed_descendant_becomes_protected() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let directory = TestDirectory::new();
     fs::write(
         directory.repo.join("src/sibling.txt"),
@@ -1521,7 +1528,7 @@ fn freshness_keeps_unknown_evidence_when_a_reviewed_descendant_becomes_protected
     let reviewer = runtime(&directory, &herdr, &ids, "pane-reviewer");
     let input = returned_path_review(&source, &reviewer, &herdr, "src");
     fs::remove_file(directory.repo.join("src/notes.txt")).unwrap();
-    std::os::unix::fs::symlink(
+    namedrop::platform::fs::symlink(
         directory.root.join("outside.txt"),
         directory.repo.join("src/notes.txt"),
     )
@@ -1537,6 +1544,7 @@ fn freshness_keeps_unknown_evidence_when_a_reviewed_descendant_becomes_protected
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn freshness_normalizes_valid_relative_evidence_paths() {
     for path in ["./src/notes.txt", "src//./notes.txt", "./src/", "./"] {
         let directory = TestDirectory::new();
@@ -1670,6 +1678,7 @@ fn text_that_addresses_nobody_is_left_untouched_by_the_hook() {
 /// answers a confident `fresh` about a tree the Space does not have, which is
 /// exactly the false-fresh the review-freshness contract forbids.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn freshness_judges_the_spaces_worktree_not_the_calling_directory() {
     let directory = TestDirectory::new();
     init_git_repo(&directory);
@@ -1721,6 +1730,7 @@ fn freshness_judges_the_spaces_worktree_not_the_calling_directory() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn legacy_reviews_follow_the_space_and_bound_reviews_keep_their_checkout() {
     let directory = TestDirectory::new();
     init_git_repo(&directory);
@@ -1780,6 +1790,7 @@ fn legacy_reviews_follow_the_space_and_bound_reviews_keep_their_checkout() {
 /// directory the send is issued from, and the pin ref belongs to the Space's
 /// repository and to no other.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn context_capture_pins_the_spaces_worktree_not_the_calling_directory() {
     let directory = TestDirectory::new();
     init_git_repo(&directory);
@@ -2094,15 +2105,15 @@ fn checkout_summary(checkout: &std::path::Path) -> serde_json::Value {
     serde_json::json!({
         "state": "bound",
         "selection": "explicit",
-        "root": checkout.canonicalize().unwrap(),
+        "root": namedrop::platform::fs::canonicalize(checkout).unwrap(),
         "label": checkout.file_name().unwrap().to_str().unwrap(),
         "layout": "linked",
     })
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn reviews_of_an_explicit_checkout_are_judged_in_that_checkout() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = TestDirectory::new();
     init_git_repo(&directory);
     setup(&directory);
@@ -2138,14 +2149,14 @@ fn reviews_of_an_explicit_checkout_are_judged_in_that_checkout() {
     assert_eq!(recipient()["freshness"]["status"], "fresh");
 
     let notes = worker.join("src/notes.txt");
-    fs::set_permissions(&notes, fs::Permissions::from_mode(0o755)).unwrap();
+    namedrop::platform::fs::set_mode(&notes, 0o755).unwrap();
     let freshness = recipient()["freshness"].clone();
     assert_eq!(freshness["status"], "stale");
     assert_eq!(
         freshness["changed_paths"],
         serde_json::json!(["src/notes.txt"])
     );
-    fs::set_permissions(&notes, fs::Permissions::from_mode(0o644)).unwrap();
+    namedrop::platform::fs::set_mode(&notes, 0o644).unwrap();
     assert_eq!(recipient()["freshness"]["status"], "fresh");
 
     fs::write(&notes, "changed after review\n").unwrap();
@@ -2171,6 +2182,7 @@ fn reviews_of_an_explicit_checkout_are_judged_in_that_checkout() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_review_whose_checkout_is_gone_or_replaced_is_unknown() {
     let directory = TestDirectory::new();
     init_git_repo(&directory);

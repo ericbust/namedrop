@@ -268,16 +268,37 @@ fn caller_host(principal: &Value) -> Option<&str> {
         .filter(|node| principal["kind"] == "tailscale" && super::valid_label(node))
 }
 
-/// Whether B relays for `principal`: a peer with B's own uid, a tailnet
-/// principal, which Rex admits only for the device owner unless the owner
-/// widened it, and an anonymous one only while `<state>/relay/allow-anonymous`
-/// exists, which only the stand-in creates.
+#[cfg(windows)]
+fn is_local_windows_peer(principal: &Value) -> bool {
+    let Some(object) = principal.as_object() else {
+        return false;
+    };
+    if object.get("kind").and_then(Value::as_str) != Some("windows_peer") {
+        return false;
+    }
+    if object.get("transport").and_then(Value::as_str) != Some("named_pipe") {
+        return false;
+    }
+    object
+        .get("sid")
+        .and_then(Value::as_str)
+        .is_some_and(crate::platform::same_account_sid)
+}
+
+/// Whether B relays for `principal`: on Unix a peer with B's own uid, on
+/// Windows a local `named_pipe` `windows_peer` whose SID matches this process
+/// token's user, a tailnet principal, which Rex admits only for the device
+/// owner unless the owner widened it, and an anonymous one only while
+/// `<state>/relay/allow-anonymous` exists, which only the stand-in creates.
 fn admit(state: &Path, principal: &Value) -> Result<(), String> {
     match principal["kind"].as_str() {
+        #[cfg(unix)]
         // SAFETY: `getuid` has no preconditions.
-        Some("peer") if principal["uid"].as_u64() == Some(u64::from(unsafe { libc::getuid() })) => {
+        Some("peer") if principal["uid"].as_u64() == Some(u64::from(crate::platform::uid())) => {
             Ok(())
         }
+        #[cfg(windows)]
+        Some("windows_peer") if is_local_windows_peer(principal) => Ok(()),
         Some("tailscale") => Ok(()),
         Some("anonymous") if state.join("relay/allow-anonymous").exists() => Ok(()),
         Some(kind) => Err(format!(

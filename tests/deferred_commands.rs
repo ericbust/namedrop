@@ -977,7 +977,7 @@ fn producer_reads_existing_state_without_writes_or_directory_creation() {
     fs::create_dir(&runtime).unwrap();
     let command_lock = runtime.join("commands.lock");
     fs::write(&command_lock, "").unwrap();
-    fs::set_permissions(&command_lock, fs::Permissions::from_mode(0o400)).unwrap();
+    namedrop::platform::fs::set_mode(&command_lock, 0o400).unwrap();
     let database = fixture.directory.path().join("namedrop.sqlite3");
     let before = fs::read(&database).unwrap();
     let mut entries_before: Vec<_> = fs::read_dir(fixture.directory.path())
@@ -985,8 +985,8 @@ fn producer_reads_existing_state_without_writes_or_directory_creation() {
         .map(|e| e.unwrap().file_name())
         .collect();
     entries_before.sort();
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o400)).unwrap();
-    fs::set_permissions(fixture.directory.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    namedrop::platform::fs::set_mode(&database, 0o400).unwrap();
+    namedrop::platform::fs::set_mode(fixture.directory.path(), 0o500).unwrap();
     let output =
         fixture.sandbox_command_with_read_only_state(&["send"], send("read-only", "second"), true);
     let db_mode = fs::metadata(&database).unwrap().permissions().mode() & 0o777;
@@ -995,8 +995,8 @@ fn producer_reads_existing_state_without_writes_or_directory_creation() {
         .permissions()
         .mode()
         & 0o777;
-    fs::set_permissions(fixture.directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
+    namedrop::platform::fs::set_mode(fixture.directory.path(), 0o700).unwrap();
+    namedrop::platform::fs::set_mode(&database, 0o600).unwrap();
     let result = response(output);
     assert_eq!(result["data"]["state"], "pending");
     assert_eq!(db_mode, 0o400);
@@ -1032,7 +1032,7 @@ fn invalid_pending_markers_never_execute_and_other_commands_drain() {
             let path = CString::new(marker.as_os_str().as_bytes()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
         } else {
-            std::os::unix::fs::symlink(
+            namedrop::platform::fs::symlink(
                 fixture.spool().join(format!("{key}.request.json")),
                 &marker,
             )

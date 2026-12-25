@@ -1,9 +1,9 @@
 //! Shared shortcut installation for activation and the explicit repair command.
 use crate::mux::{Applied, Effect, MuxAct, MuxKind};
+use crate::platform::fs::OpenOptionsExt;
 use std::{
     env, fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
@@ -14,31 +14,31 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 const SHORTCUTS: [(&str, &str, &str, &str); 5] = [
     (
         "prefix+shift+s",
-        "namedrop.agent-status",
+        crate::platform::herdr_entry!("namedrop.agent-status"),
         "Agent status",
         "show this agent's status",
     ),
     (
         "prefix+shift+i",
-        "namedrop.name-agent",
+        crate::platform::herdr_entry!("namedrop.name-agent"),
         "Name this pane",
         "name this pane",
     ),
     (
         "prefix+shift+m",
-        "namedrop.manage-addresses",
+        crate::platform::herdr_entry!("namedrop.manage-addresses"),
         "Manage names",
         "manage Namedrop names and agents",
     ),
     (
         "prefix+shift+h",
-        "namedrop.doctor",
+        crate::platform::herdr_entry!("namedrop.doctor"),
         "Doctor",
         "open Namedrop Doctor",
     ),
     (
         "prefix+shift+o",
-        "namedrop.tour",
+        crate::platform::herdr_entry!("namedrop.tour"),
         "Tour",
         "open the Namedrop tour",
     ),
@@ -263,7 +263,10 @@ mod tests {
             if custom {
                 fs::write(
                     &config,
-                    "[[keys.command]]\nkey = \"prefix+alt+o\"\ntype = \"plugin_action\"\ncommand = \"namedrop.tour\"\n",
+                    format!(
+                        "[[keys.command]]\nkey = \"prefix+alt+o\"\ntype = \"plugin_action\"\ncommand = \"{}\"\n",
+                        crate::platform::herdr_entry!("namedrop.tour")
+                    ),
                 )
                 .unwrap();
             }
@@ -278,17 +281,29 @@ mod tests {
             assert_eq!(commands.len(), 5);
 
             for (key, action) in [
-                ("prefix+shift+s", "namedrop.agent-status"),
-                ("prefix+shift+i", "namedrop.name-agent"),
-                ("prefix+shift+m", "namedrop.manage-addresses"),
-                ("prefix+shift+h", "namedrop.doctor"),
-                (tour_key, "namedrop.tour"),
+                (
+                    "prefix+shift+s",
+                    crate::platform::herdr_entry!("namedrop.agent-status"),
+                ),
+                (
+                    "prefix+shift+i",
+                    crate::platform::herdr_entry!("namedrop.name-agent"),
+                ),
+                (
+                    "prefix+shift+m",
+                    crate::platform::herdr_entry!("namedrop.manage-addresses"),
+                ),
+                (
+                    "prefix+shift+h",
+                    crate::platform::herdr_entry!("namedrop.doctor"),
+                ),
+                (tour_key, crate::platform::herdr_entry!("namedrop.tour")),
             ] {
                 let binding = bindings.iter().find(|b| b["action"] == action).unwrap();
                 assert_eq!(binding["key"], key);
                 assert_eq!(
                     binding["status"],
-                    if custom && action == "namedrop.tour" {
+                    if custom && action == crate::platform::herdr_entry!("namedrop.tour") {
                         "already_configured"
                     } else {
                         "installed"

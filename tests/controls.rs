@@ -1601,13 +1601,10 @@ fn ambiguous_binding_recovery_opens_one_attention_item_until_an_explicit_rebind(
 
 #[test]
 fn thread_stop_waits_out_a_live_peek_input_that_holds_the_pane_lock() {
+    use namedrop::platform::fs::OpenOptionsExt;
     use namedrop::{DeliveryAttemptId, DeliveryState, LeaseDraft, PaneBindingId};
     use sha2::{Digest, Sha256};
     use std::{
-        os::{
-            fd::AsRawFd,
-            unix::fs::{OpenOptionsExt, PermissionsExt},
-        },
         sync::mpsc,
         thread,
         time::{Duration, Instant},
@@ -1676,7 +1673,7 @@ fn thread_stop_waits_out_a_live_peek_input_that_holds_the_pane_lock() {
     let hold = Duration::from_millis(2500);
     let locks = directory.path().join("pane-effects");
     fs::create_dir_all(&locks).unwrap();
-    fs::set_permissions(&locks, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&locks, 0o700).unwrap();
     let key = namedrop::lower_hex(&Sha256::digest(
         serde_json::to_vec(&("socket-a", "pane-recipient")).unwrap(),
     ));
@@ -1690,11 +1687,7 @@ fn thread_stop_waits_out_a_live_peek_input_that_holds_the_pane_lock() {
         .unwrap();
     let (held, holding) = mpsc::channel();
     let input = thread::spawn(move || {
-        // SAFETY: flock borrows the descriptor this thread owns.
-        assert_eq!(
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        lock.try_lock().unwrap();
         held.send(()).unwrap();
         thread::sleep(hold);
     });

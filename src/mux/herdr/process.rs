@@ -208,6 +208,7 @@ esac
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "runs a Unix shell command")]
     fn bounded_reads_enforce_output_deadline_and_cancellation() {
         let shell = Process {
             binary: "/bin/sh".to_owned(),

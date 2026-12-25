@@ -1,0 +1,6 @@
+# Namedrop builds text files into its binary and runs shell scripts, so text
+# keeps LF line endings in every checkout, Windows included.
+* text=auto eol=lf
+
+# Terminal captures are compared byte for byte, carriage returns included.
+*.ansi -text

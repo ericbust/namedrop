@@ -717,6 +717,7 @@ fn run_fake_case(case: &str, directory: &Path) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "runs a Unix shell command")]
 fn fake_cli_routes_with_isolation_receipts_and_deadline() {
     if let Ok(case) = env::var("TEST_ROUTER_CASE") {
         if case == "eval" {

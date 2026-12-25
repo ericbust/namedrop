@@ -43,6 +43,8 @@ WRITERS={
     'src/install/claude_permissions.rs::recover':['activate','deactivate','event','hook'],
     'src/install/claude_permissions.rs::discard_pending':['activate','deactivate','event','hook'],
     'src/locator.rs::write_install_record':['activate','name','event','hook'],
+    # Windows only, where `namedrop install` runs without scripts/install.sh.
+    'src/rex_ui/windows.rs::ensure_standalone_owner':['src/rex_ui/windows.rs unit test'],
     'src/rex_ui.rs::refresh':['activate','name','event','hook'],
 }
 def balanced(text,start):

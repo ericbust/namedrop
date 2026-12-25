@@ -12,6 +12,8 @@ mod executable;
 mod bash_rules;
 use bash_rules::bash_rule_matches;
 
+#[cfg(unix)]
+use namedrop::platform::fs::PermissionsExt;
 use namedrop::{
     ActorKind, AgentRuntime, AgentSessionId, AttachedContext, AttentionItemDraft, AttentionItemId,
     AttentionSourceKind, CONTEXT_DELIVERY_OPERATIONS, Clock, ContextGrantId, ContextRequest,
@@ -32,7 +34,6 @@ use namedrop::{
 use std::{
     fs,
     ops::Deref,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -601,8 +602,8 @@ fn registration_input_from_prompt(prompt: &str) -> serde_json::Value {
 }
 
 fn registration_pane_lock(directory: &TestDirectory) -> fs::File {
+    use namedrop::platform::fs::{DirBuilderExt, OpenOptionsExt};
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
     let effects = directory.path().join("pane-effects");
     fs::DirBuilder::new().mode(0o700).create(&effects).unwrap();
@@ -620,6 +621,7 @@ fn registration_pane_lock(directory: &TestDirectory) -> fs::File {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn registration_explains_unsafe_lock_permissions_without_internal_terms() {
     let directory = TestDirectory::new();
     setup_registered_address(&directory);
@@ -644,8 +646,7 @@ fn registration_explains_unsafe_lock_permissions_without_internal_terms() {
     )
     .unwrap();
     let lock = registration_pane_lock(&directory);
-    lock.set_permissions(fs::Permissions::from_mode(0o666))
-        .unwrap();
+    namedrop::platform::fs::set_file_mode(&lock, 0o666).unwrap();
 
     let error = execute_lifecycle_operation(
         "event.agent-status-changed",
@@ -663,8 +664,6 @@ fn registration_explains_unsafe_lock_permissions_without_internal_terms() {
 
 #[test]
 fn registration_gate_timeout_keeps_the_same_challenge_retryable() {
-    use std::os::fd::AsRawFd;
-
     let directory = TestDirectory::new();
     setup_registered_address(&directory);
     let herdr = ProductionHerdr::default();
@@ -688,10 +687,7 @@ fn registration_gate_timeout_keeps_the_same_challenge_retryable() {
     )
     .unwrap();
     let lock = registration_pane_lock(&directory);
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-        0
-    );
+    lock.try_lock().unwrap();
 
     let error = execute_lifecycle_operation(
         "event.agent-status-changed",
@@ -760,7 +756,7 @@ fn registration_gate_timeout_keeps_the_same_challenge_retryable() {
 
 #[test]
 fn registration_final_discovery_failure_keeps_the_challenge_retryable() {
-    use std::{os::fd::AsRawFd, sync::atomic::AtomicBool};
+    use std::sync::atomic::AtomicBool;
 
     let directory = TestDirectory::new();
     setup_registered_address(&directory);
@@ -769,18 +765,15 @@ fn registration_final_discovery_failure_keeps_the_challenge_retryable() {
     let fail = AtomicBool::new(true);
     herdr.on_command(move |_, command| {
         if command.listing == Some(Listing::PanesOf) && fail.load(Ordering::Relaxed) {
-            let acquired = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if acquired == 0 {
-                assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
-            } else {
-                assert_eq!(
-                    std::io::Error::last_os_error().raw_os_error(),
-                    Some(libc::EWOULDBLOCK)
-                );
-                fail.store(false, Ordering::Relaxed);
-                return Err(MuxError::Unavailable(
-                    "injected discovery failure while holding pane gate".to_owned(),
-                ));
+            match lock.try_lock() {
+                Ok(()) => lock.unlock().unwrap(),
+                Err(error) => {
+                    assert!(matches!(error, fs::TryLockError::WouldBlock), "{error:?}");
+                    fail.store(false, Ordering::Relaxed);
+                    return Err(MuxError::Unavailable(
+                        "injected discovery failure while holding pane gate".to_owned(),
+                    ));
+                }
             }
         }
         Ok(())
@@ -940,7 +933,8 @@ fn production_onboarding_challenges_registers_and_drains_queued_work() {
         .split_once("then stop this turn: ")
         .unwrap()
         .1;
-    let executable = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let executable =
+        namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     let expected_prefix = format!(
         "'{}' --plugin-state '{}' register ",
         executable.display(),
@@ -959,7 +953,8 @@ fn production_onboarding_challenges_registers_and_drains_queued_work() {
         "Codex challenge has no managed prefix: {challenge_command}"
     );
 
-    let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let executable =
+        namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     assert!(executable.is_file());
     assert!(!executable.starts_with("/repo"));
     assert!(
@@ -1520,7 +1515,8 @@ fn production_onboarding_recognizes_claude_code_sessions() {
         "{prompt}"
     );
 
-    let executable = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let executable =
+        namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     let prefix = format!(
         "'{}' --plugin-state '{}' register",
         executable.display(),
@@ -1561,6 +1557,7 @@ fn production_onboarding_recognizes_claude_code_sessions() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn generated_skill_command_forms_are_covered_by_managed_settings() {
     let directory = TestDirectory::new();
     let executable = directory.path().join("runtime with spaces/namedrop");
@@ -1603,7 +1600,7 @@ fn generated_skill_command_forms_are_covered_by_managed_settings() {
             .iter()
             .filter(|rule| !rule.starts_with("Bash("))
             .collect::<Vec<_>>(),
-        [&format!("Read(/{}/channel-images/**)", state.display())],
+        [&image_rule(&state)],
         "the one other rule lets Claude Code open an image sent from Channels"
     );
     for rule in permissions.iter().filter(|rule| rule.starts_with("Bash(")) {
@@ -1666,7 +1663,7 @@ fn generated_skill_command_forms_are_covered_by_managed_settings() {
         ));
     }
     // Codex reads a file anywhere; only Claude Code needs the image directory allowed.
-    expected_permissions.push(format!("Read(/{}/channel-images/**)", state.display()));
+    expected_permissions.push(image_rule(&state));
     assert_eq!(permissions, expected_permissions);
     // Check every automatically permitted command named in the generated text.
     // User-requested management writes and doctor still require host approval.
@@ -2984,7 +2981,8 @@ fn registration_returns_the_full_generic_catalog_tool_block() {
     )
     .unwrap();
 
-    let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let executable =
+        namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     assert_eq!(
         registration["tool"]["executable"],
         executable.to_string_lossy().as_ref()
@@ -3343,42 +3341,76 @@ fn assert_installed_package(home_directory: &Path, runtime: AgentRuntime) {
         let command = hooks["hooks"][event][0]["hooks"][0]["command"]
             .as_str()
             .unwrap();
-        assert!(command.contains(&format!("/scripts/{script}")));
+        let expected_script = if cfg!(windows) {
+            format!("scripts/{script}.ps1")
+        } else {
+            format!("/scripts/{script}")
+        };
+        assert!(command.contains(&expected_script), "{command}");
         assert_eq!(hooks["hooks"][event][0]["hooks"][0]["timeout"], 10);
         assert!(hooks["hooks"][event][0]["hooks"][0].get("async").is_none());
     }
     let stop = &hooks["hooks"]["Stop"][0]["hooks"][0];
-    assert!(stop["command"].as_str().unwrap().contains("/scripts/stop"));
-    assert_eq!(stop["timeout"], 1);
+    let expected_stop = if cfg!(windows) {
+        "scripts/stop.ps1"
+    } else {
+        "/scripts/stop"
+    };
+    assert!(stop["command"].as_str().unwrap().contains(expected_stop));
+    // PowerShell alone takes about half a second to start.
+    assert_eq!(stop["timeout"], if cfg!(windows) { 5 } else { 1 });
     assert!(stop.get("async").is_none());
-    let subagent = directory.join("scripts/subagent");
+    let subagent = crate::binary::hook_script(&directory, "subagent");
+    #[cfg(unix)]
     assert!(fs::metadata(&subagent).unwrap().permissions().mode() & 0o100 != 0);
+    #[cfg(windows)]
+    assert!(fs::metadata(&subagent).unwrap().is_file());
     let subagent = fs::read_to_string(subagent).unwrap();
     assert!(subagent.contains(&format!("hook subagent --runtime {}", runtime.as_str())));
+    #[cfg(unix)]
     assert!(subagent.contains(">/dev/null 2>&1\nexit 0"));
-    let script = directory.join("scripts/user-prompt-submit");
+    #[cfg(windows)]
+    assert!(subagent.contains("RedirectStandardError = $true") && subagent.contains("exit 0"));
+    let script = crate::binary::hook_script(&directory, "user-prompt-submit");
+    #[cfg(unix)]
     assert!(
         fs::metadata(&script).unwrap().permissions().mode() & 0o111 != 0,
         "{} hook wrapper is not executable",
         runtime.as_str()
     );
+    #[cfg(windows)]
+    assert!(fs::metadata(&script).unwrap().is_file());
     let script = fs::read_to_string(script).unwrap();
     assert!(script.contains("hook user-prompt-submit --state-directory"));
     assert!(
         !script.contains("mailbox-wake"),
         "the hook starts its own wake"
     );
+    #[cfg(unix)]
     assert!(script.contains("#!/bin/sh"));
-    let session_start = directory.join("scripts/session-start");
+    #[cfg(windows)]
+    assert!(script.contains("ProcessStartInfo"));
+    let session_start = crate::binary::hook_script(&directory, "session-start");
+    #[cfg(unix)]
     assert!(
         fs::metadata(&session_start).unwrap().permissions().mode() & 0o111 != 0,
         "{} session-start wrapper is not executable",
         runtime.as_str()
     );
+    #[cfg(windows)]
+    assert!(fs::metadata(&session_start).unwrap().is_file());
     let session_start = fs::read_to_string(session_start).unwrap();
     assert!(session_start.contains("hook session-start --state-directory"));
-    assert!(session_start.contains("#!/bin/sh"));
-    assert!(script.contains("2>/dev/null) || exit 0"));
+    #[cfg(unix)]
+    {
+        assert!(session_start.contains("#!/bin/sh"));
+        assert!(script.contains("2>/dev/null) || exit 0"));
+    }
+    #[cfg(windows)]
+    {
+        assert!(session_start.contains("ProcessStartInfo"));
+        assert!(script.contains("catch {\n  exit 0\n}"));
+    }
     let marketplace: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(directory.join(".agents/plugins/marketplace.json")).unwrap(),
     )
@@ -3416,7 +3448,7 @@ fn installed_names(directory: &Path) -> Vec<String> {
 /// Identity, size, and modification time of every installed file, so a repeated
 /// lifecycle event that rewrote an unchanged package would be visible.
 fn package_fingerprint(home_directory: &Path) -> Vec<(String, u64, u64, std::time::SystemTime)> {
-    use std::os::unix::fs::MetadataExt;
+    use namedrop::platform::fs::MetadataExt;
     [AgentRuntime::Codex, AgentRuntime::ClaudeCode]
         .into_iter()
         .flat_map(|runtime| {
@@ -3451,7 +3483,7 @@ fn package_fingerprint(home_directory: &Path) -> Vec<(String, u64, u64, std::tim
 }
 
 fn file_fingerprint(path: &Path) -> (String, u64, std::time::SystemTime) {
-    use std::os::unix::fs::MetadataExt;
+    use namedrop::platform::fs::MetadataExt;
     let metadata = fs::symlink_metadata(path).unwrap();
     (
         fs::read_to_string(path).unwrap(),
@@ -3477,6 +3509,10 @@ fn status_event(agent: &str) -> serde_json::Value {
 /// packages, and each runtime's registration challenge is dispatched only after
 /// both packages exist on disk.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn activation_installs_both_shared_packages_before_challenging_either_runtime() {
     let directory = TestDirectory::new();
     let herdr = ProductionHerdr::probing_home(directory.home());
@@ -3498,11 +3534,13 @@ fn activation_installs_both_shared_packages_before_challenging_either_runtime() 
 
     assert_installed_package(directory.home(), AgentRuntime::Codex);
     assert_installed_package(directory.home(), AgentRuntime::ClaudeCode);
-    let executable = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let executable =
+        namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     for agent_runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
-        let script = fs::read_to_string(
-            package_directory(directory.home(), agent_runtime).join("scripts/user-prompt-submit"),
-        )
+        let script = fs::read_to_string(crate::binary::hook_script(
+            &package_directory(directory.home(), agent_runtime),
+            "user-prompt-submit",
+        ))
         .unwrap();
         assert!(script.contains(executable.to_str().unwrap()), "{script}");
         assert!(
@@ -3554,6 +3592,10 @@ fn activation_installs_both_shared_packages_before_challenging_either_runtime() 
 /// Installation is idempotent: repeated activation, reconciliation, and status
 /// events leave every installed file byte-for-byte, inode-for-inode identical.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn repeated_lifecycle_events_never_rewrite_an_unchanged_package() {
     let directory = TestDirectory::new();
     let herdr = ProductionHerdr::default();
@@ -3598,6 +3640,10 @@ fn repeated_lifecycle_events_never_rewrite_an_unchanged_package() {
 /// A plugin-owned package from a previous version is replaced with the current
 /// one; nothing else in either user skill root is touched.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn a_previous_version_package_is_replaced_without_touching_unrelated_files() {
     let directory = TestDirectory::new();
     let stale = package_directory(directory.home(), AgentRuntime::ClaudeCode);
@@ -3656,6 +3702,10 @@ fn a_previous_version_package_is_replaced_without_touching_unrelated_files() {
 /// target, and the unowned files are left byte-for-byte alone. Removing the
 /// conflict resolves the Attention Item and onboarding resumes.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn an_unowned_package_blocks_its_runtime_until_a_later_refresh_succeeds() {
     let directory = TestDirectory::new();
     let conflict = package_directory(directory.home(), AgentRuntime::ClaudeCode);
@@ -3834,6 +3884,7 @@ fn naming_reports_its_failed_runtime_without_claiming_readiness() {
 
 /// A non-directory target is refused without being followed or modified.
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn a_non_directory_target_is_refused_without_modification() {
     let directory = TestDirectory::new();
     let target = package_directory(directory.home(), AgentRuntime::Codex);
@@ -3860,6 +3911,9 @@ fn a_non_directory_target_is_refused_without_modification() {
 /// so nothing is written through it.
 #[test]
 fn a_symbolic_link_target_is_refused_without_following_it() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for linked_component in ["skills", "namedrop"] {
         let directory = TestDirectory::new();
         let elsewhere = directory
@@ -3874,12 +3928,12 @@ fn a_symbolic_link_target_is_refused_without_following_it() {
             _ => package.clone(),
         };
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        namedrop::platform::fs::symlink(&elsewhere, &link).unwrap();
 
         let error = install_integration_package(
             directory.home(),
             AgentRuntime::ClaudeCode,
-            Path::new("/test/namedrop"),
+            &directory.path().join("namedrop"),
             directory.path(),
         )
         .unwrap_err();
@@ -3899,6 +3953,7 @@ fn a_symbolic_link_target_is_refused_without_following_it() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn a_symbolic_link_inside_an_owned_plugin_is_refused_without_following_it() {
     let directory = TestDirectory::new();
     let package = install_integration_package(
@@ -3914,7 +3969,7 @@ fn a_symbolic_link_inside_an_owned_plugin_is_refused_without_following_it() {
     let sentinel = elsewhere.join("sentinel");
     fs::write(&sentinel, "do not modify\n").unwrap();
     fs::remove_dir_all(package.join("hooks")).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, package.join("hooks")).unwrap();
+    namedrop::platform::fs::symlink(&elsewhere, package.join("hooks")).unwrap();
 
     let error = install_integration_package(
         directory.home(),
@@ -3937,11 +3992,27 @@ fn a_symbolic_link_inside_an_owned_plugin_is_refused_without_following_it() {
 fn installed_hook_wrapper_emits_only_the_confirmed_block_result() {
     let directory = TestDirectory::new();
     let executable = directory.path().join("hook-result");
+    let block = r#"{"decision":"block","reason":"Collaboration message sent."}"#;
     // A background mailbox wake may still be executing the previous fake.
-    let install_fake = |body: &str| {
-        executable::write_executable(&executable, format!("#!/bin/sh\n{body}\n"));
+    let install_fake = |stdout: &str, code: i32| {
+        #[cfg(unix)]
+        executable::write_executable(
+            &executable,
+            format!(
+                "#!/bin/sh\nprintf '%s' '{}'\nexit {code}\n",
+                stdout.replace('\'', "'\"'\"'")
+            ),
+        );
+        #[cfg(windows)]
+        executable::write_executable(
+            &executable,
+            format!(
+                "#!/usr/bin/env python3\nimport sys\nsys.stdout.buffer.write({:?}.encode('utf-8'))\nsys.exit({code})\n",
+                stdout
+            ),
+        );
     };
-    install_fake(r#"printf '%s' '{"decision":"block","reason":"Collaboration message sent."}'"#);
+    install_fake(block, 0);
     let package = install_integration_package(
         directory.home(),
         AgentRuntime::Codex,
@@ -3949,26 +4020,21 @@ fn installed_hook_wrapper_emits_only_the_confirmed_block_result() {
         directory.path(),
     )
     .unwrap();
-    let wrapper = package.join("scripts/user-prompt-submit");
-    let run = || crate::binary::command(&wrapper).output().unwrap();
+    let wrapper = crate::binary::hook_script(&package, "user-prompt-submit");
+    let run = || crate::binary::hook_command(&wrapper).output().unwrap();
 
     let output = run();
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        r#"{"decision":"block","reason":"Collaboration message sent."}"#
-    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), block);
     assert!(output.stderr.is_empty());
 
-    install_fake("printf '%s' 'unexpected output'");
+    install_fake("unexpected output", 0);
     let output = run();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
 
-    install_fake(
-        r#"printf '%s' '{"decision":"block","reason":"Collaboration message sent."}'; exit 1"#,
-    );
+    install_fake(block, 1);
     let output = run();
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty(), "{output:?}");
@@ -3987,10 +4053,7 @@ fn only_the_claude_hook_wrapper_forwards_authenticated_delivery_context() {
         }
     })
     .to_string();
-    executable::write_executable(
-        &executable,
-        format!("#!/bin/sh\nprintf '%s' '{}'\n", delivery_output),
-    );
+    executable::write_stdout_executable(&executable, &delivery_output);
 
     let claude = install_integration_package(
         directory.home(),
@@ -3999,9 +4062,10 @@ fn only_the_claude_hook_wrapper_forwards_authenticated_delivery_context() {
         directory.path(),
     )
     .unwrap();
-    let claude_output = crate::binary::command(claude.join("scripts/user-prompt-submit"))
-        .output()
-        .unwrap();
+    let claude_output =
+        crate::binary::hook_command(crate::binary::hook_script(&claude, "user-prompt-submit"))
+            .output()
+            .unwrap();
     assert_eq!(claude_output.status.code(), Some(0), "{claude_output:?}");
     assert_eq!(
         String::from_utf8(claude_output.stdout).unwrap(),
@@ -4015,9 +4079,10 @@ fn only_the_claude_hook_wrapper_forwards_authenticated_delivery_context() {
         directory.path(),
     )
     .unwrap();
-    let codex_output = crate::binary::command(codex.join("scripts/user-prompt-submit"))
-        .output()
-        .unwrap();
+    let codex_output =
+        crate::binary::hook_command(crate::binary::hook_script(&codex, "user-prompt-submit"))
+            .output()
+            .unwrap();
     assert_eq!(codex_output.status.code(), Some(0), "{codex_output:?}");
     assert!(codex_output.stdout.is_empty(), "{codex_output:?}");
 }
@@ -4030,11 +4095,20 @@ fn installed_hook_wrapper_passes_the_result_through_and_wakes_nothing_itself() {
     let directory = TestDirectory::new();
     let executable = directory.path().join("hook-result");
     let command_log = directory.path().join("hook-commands");
+    #[cfg(unix)]
     executable::write_executable(
         &executable,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$1 $2\" in\n  'hook user-prompt-submit') printf '%s' '{{\"decision\":\"block\",\"reason\":\"Collaboration message sent.\"}}' ;;\nesac\n",
             command_log.display()
+        ),
+    );
+    #[cfg(windows)]
+    executable::write_executable(
+        &executable,
+        format!(
+            "#!/usr/bin/env python3\nimport sys\nwith open({:?}, 'a', encoding='utf-8', newline='\\n') as log:\n    log.write(' '.join(sys.argv[1:]) + '\\n')\nif sys.argv[1:3] == ['hook', 'user-prompt-submit']:\n    sys.stdout.buffer.write(b'{{\"decision\":\"block\",\"reason\":\"Collaboration message sent.\"}}')\n",
+            command_log.to_string_lossy()
         ),
     );
     let package = install_integration_package(
@@ -4044,9 +4118,10 @@ fn installed_hook_wrapper_passes_the_result_through_and_wakes_nothing_itself() {
         directory.path(),
     )
     .unwrap();
-    let output = crate::binary::command(package.join("scripts/user-prompt-submit"))
-        .output()
-        .unwrap();
+    let output =
+        crate::binary::hook_command(crate::binary::hook_script(&package, "user-prompt-submit"))
+            .output()
+            .unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
@@ -4088,16 +4163,13 @@ fn both_installed_hooks_forward_only_known_safe_failed_handoff_guidance() {
         .unwrap();
         for (guidance, forward) in cases {
             let output=serde_json::json!({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":guidance}}).to_string();
-            executable::write_executable(
-                &executable,
-                format!(
-                    "#!/bin/sh\nprintf '%s' '{}'\n",
-                    output.replace('\'', "'\"'\"'")
-                ),
-            );
-            let result = crate::binary::command(package.join("scripts/user-prompt-submit"))
-                .output()
-                .unwrap();
+            executable::write_stdout_executable(&executable, &output);
+            let result = crate::binary::hook_command(crate::binary::hook_script(
+                &package,
+                "user-prompt-submit",
+            ))
+            .output()
+            .unwrap();
             assert!(result.status.success());
             assert_eq!(
                 String::from_utf8(result.stdout).unwrap(),
@@ -4112,9 +4184,9 @@ fn both_installed_hooks_forward_only_known_safe_failed_handoff_guidance() {
 fn installed_hook_manifest_launches_from_the_codex_plugin_root() {
     let directory = TestDirectory::new();
     let executable = directory.path().join("hook-result");
-    executable::write_executable(
+    executable::write_stdout_executable(
         &executable,
-        "#!/bin/sh\nprintf '%s' '{\"decision\":\"block\",\"reason\":\"Collaboration message sent.\"}'\n",
+        r#"{"decision":"block","reason":"Collaboration message sent."}"#,
     );
     let package = install_integration_package(
         directory.home(),
@@ -4134,8 +4206,7 @@ fn installed_hook_manifest_launches_from_the_codex_plugin_root() {
         ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"),
         ("CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"),
     ] {
-        let output = crate::binary::command("/bin/sh")
-            .args(["-c", command])
+        let output = crate::binary::hook_manifest_command(command)
             .env_remove(absent_variable)
             .env(root_variable, &package)
             .output()
@@ -4149,8 +4220,7 @@ fn installed_hook_manifest_launches_from_the_codex_plugin_root() {
         assert!(output.stderr.is_empty(), "{output:?}");
     }
 
-    let output = crate::binary::command("/bin/sh")
-        .args(["-c", command])
+    let output = crate::binary::hook_manifest_command(command)
         .env_remove("PLUGIN_ROOT")
         .env_remove("CLAUDE_PLUGIN_ROOT")
         .output()
@@ -4168,10 +4238,18 @@ fn installed_subagent_wrapper_swallows_all_output_and_failures() {
     let directory = TestDirectory::new();
     let executable = directory.path().join("hook-result");
     for code in [0, 23] {
+        #[cfg(unix)]
         executable::write_executable(
             &executable,
             format!(
                 "#!/bin/sh\nprintf 'untrusted context'\nprintf 'untrusted error' >&2\nexit {code}\n"
+            ),
+        );
+        #[cfg(windows)]
+        executable::write_executable(
+            &executable,
+            format!(
+                "#!/usr/bin/env python3\nimport sys\nsys.stdout.write('untrusted context')\nsys.stderr.write('untrusted error')\nsys.exit({code})\n"
             ),
         );
         for runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
@@ -4182,8 +4260,23 @@ fn installed_subagent_wrapper_swallows_all_output_and_failures() {
                 directory.path(),
             )
             .unwrap();
-            let output = crate::binary::command(package.join("scripts/subagent"))
-                .env_clear()
+            let mut cmd =
+                crate::binary::hook_command(crate::binary::hook_script(&package, "subagent"));
+            #[cfg(unix)]
+            cmd.env_clear();
+            #[cfg(windows)]
+            {
+                let system_root = std::env::var_os("SystemRoot");
+                let path = std::env::var_os("PATH");
+                cmd.env_clear();
+                if let Some(system_root) = system_root {
+                    cmd.env("SystemRoot", system_root);
+                }
+                if let Some(path) = path {
+                    cmd.env("PATH", path);
+                }
+            }
+            let output = cmd
                 .env("HOME", directory.home())
                 .env("XDG_CONFIG_HOME", directory.home().join(".config"))
                 .output()
@@ -4200,13 +4293,13 @@ fn installed_subagent_wrapper_swallows_all_output_and_failures() {
 /// runtime, queued work stays queued, one durable Attention Item names the failed
 /// target, and a later successful refresh resolves it.
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn an_unwritable_skill_root_blocks_its_runtime_and_recovers() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = TestDirectory::new();
     let target = package_directory(directory.home(), AgentRuntime::Codex);
     let unwritable = directory.home().join(".agents");
     fs::create_dir_all(&unwritable).unwrap();
-    fs::set_permissions(&unwritable, fs::Permissions::from_mode(0o500)).unwrap();
+    namedrop::platform::fs::set_mode(&unwritable, 0o500).unwrap();
     let error = install_integration_package(
         directory.home(),
         AgentRuntime::Codex,
@@ -4289,7 +4382,7 @@ fn an_unwritable_skill_root_blocks_its_runtime_and_recovers() {
         attention[0].summary
     );
 
-    fs::set_permissions(&unwritable, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&unwritable, 0o700).unwrap();
     execute_lifecycle_operation("reconcile", serde_json::json!({}), &recipient).unwrap();
 
     assert_installed_package(directory.home(), AgentRuntime::Codex);
@@ -4320,6 +4413,10 @@ fn an_unwritable_skill_root_blocks_its_runtime_and_recovers() {
 /// receiving queued work: the work stays queued behind one durable Attention
 /// Item, and a later successful refresh resolves it and resumes delivery.
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn a_registered_runtime_stops_delivering_while_its_package_refresh_fails() {
     let directory = TestDirectory::new();
     let herdr = ProductionHerdr::default();
@@ -4550,6 +4647,7 @@ fn a_failed_package_leaves_the_other_runtime_delivering() {
 /// session register, and the installed descriptor must be the packaged catalog.
 /// Both sides are derived from the installed package, never restated here.
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn installed_instructions_describe_every_registered_capability() {
     let directory = TestDirectory::new();
     for runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
@@ -4833,7 +4931,7 @@ fn installed_packages_quote_an_executable_and_state_path_containing_spaces() {
     )
     .unwrap();
     let block = r#"{"decision":"block","reason":"Collaboration message sent."}"#;
-    executable::write_executable(&executable, format!("#!/bin/sh\nprintf '%s' '{block}'\n"));
+    executable::write_stdout_executable(&executable, block);
     let quoted = |path: &Path| format!("'{}'", path.display());
 
     for agent_runtime in [AgentRuntime::Codex, AgentRuntime::ClaudeCode] {
@@ -4847,13 +4945,12 @@ fn installed_packages_quote_an_executable_and_state_path_containing_spaces() {
                 "{agent_runtime:?} instructions omit {expected}"
             );
         }
-        let wrapper = fs::read_to_string(package.join("scripts/user-prompt-submit")).unwrap();
+        let wrapper_path = crate::binary::hook_script(&package, "user-prompt-submit");
+        let wrapper = fs::read_to_string(&wrapper_path).unwrap();
         assert!(wrapper.contains(&quoted(&state)), "{wrapper}");
         // Executing the generated wrapper proves the quoting resolves, rather
         // than only that the path text appears in it.
-        let hook = crate::binary::command(package.join("scripts/user-prompt-submit"))
-            .output()
-            .unwrap();
+        let hook = crate::binary::hook_command(&wrapper_path).output().unwrap();
         assert!(hook.status.success(), "{agent_runtime:?}: {hook:?}");
         assert_eq!(String::from_utf8_lossy(&hook.stdout), block);
     }
@@ -4911,4 +5008,17 @@ fn managed_claude_rules_reject_environment_injection() {
             "managed rule permits LD_PRELOAD injection: {rule}"
         );
     }
+}
+
+/// The rule that lets Claude Code read `state`'s channel images. Claude Code
+/// writes a Windows path as `/c/...` in a rule.
+fn image_rule(state: &Path) -> String {
+    let state = state.display().to_string();
+    let state = match state.split_once(":\\") {
+        Some((drive, rest)) if cfg!(windows) => {
+            format!("/{}/{}", drive.to_lowercase(), rest.replace('\\', "/"))
+        }
+        _ => state,
+    };
+    format!("Read(/{state}/channel-images/**)")
 }

@@ -6,13 +6,13 @@
 //! claim nothing is automatic: the delivery stays pending and recoverable.
 use crate::integration::DeliveryKind;
 use crate::locator::Locator;
+use crate::platform::fs::OpenOptionsExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Seek, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
@@ -317,7 +317,7 @@ pub fn notice_opens_turn(path: &Path, prompt_id: &str, prompt: &str) -> bool {
     };
     let Ok(mut file) = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(path)
     else {
         return false;
@@ -808,7 +808,7 @@ fn stopped_at(directory: &Path, turn: &HostTurn) -> Option<u64> {
     let mut text = String::new();
     fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(directory.join("stops").join(turn.as_str()))
         .ok()?
         .take(32)
@@ -831,7 +831,7 @@ pub fn mark_stopped(state: &Path, socket: &str, session: &str, turn: &HostTurn, 
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(&next)
         .and_then(|mut file| file.write_all(now_ms.to_string().as_bytes()));
     if written.is_ok() {
@@ -842,7 +842,7 @@ pub fn mark_stopped(state: &Path, socket: &str, session: &str, turn: &HostTurn, 
 fn read_claims(directory: &Path) -> Vec<Claim> {
     let Ok(file) = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(directory.join("claims.json"))
     else {
         return Vec::new();
@@ -995,7 +995,7 @@ impl Claims {
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
             .open(directory.join("lock"))
             .ok()?;
         let until = Instant::now() + wait;
@@ -1143,7 +1143,7 @@ impl Claims {
         let mut bytes = Vec::new();
         fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
             .open(self.directory.join("turns").join(turn.as_str()))
             .ok()?
             .take(256)
@@ -1173,7 +1173,7 @@ impl Claims {
                 .create(true)
                 .truncate(true)
                 .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
                 .open(&next)?
                 .write_all(&serde_json::to_vec(&seen)?)
         });
@@ -1228,7 +1228,7 @@ impl Claims {
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
             .open(&next)
             .and_then(|mut file| {
                 file.write_all(&serde_json::to_vec_pretty(&self.claims)?)?;
@@ -1696,7 +1696,7 @@ pub fn names_notice(path: &Path, tasks: &[String], limit: u64, budget: Duration)
     let overlap = needles.iter().map(String::len).max().unwrap_or(0) as u64;
     let mut file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(crate::platform::fs::O_NOFOLLOW | crate::platform::fs::O_NONBLOCK)
         .open(path)
         .ok()?;
     let metadata = file.metadata().ok()?;

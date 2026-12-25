@@ -543,7 +543,7 @@ fn a_new_channel_is_a_new_workspace_with_namedrop_active_and_in_the_index() {
     let server = Server::start(&f);
     let response = server.create_channel("w1", "  Proto Chan ", "~/project/");
     assert_eq!(response.status, 201, "{}", response.body);
-    let folder = fs::canonicalize(f.root.join("home/project")).unwrap();
+    let folder = namedrop::platform::fs::canonicalize(f.root.join("home/project")).unwrap();
     assert_eq!(
         response.json(),
         json!({"key": key("w4"), "workspace_id": "w4", "label": "Proto Chan"})
@@ -764,7 +764,7 @@ fn a_channel_whose_activation_fails_is_closed_again() {
         response.error(),
         "Namedrop couldn't activate in the new workspace, so it was closed again. Try again."
     );
-    let folder = fs::canonicalize(f.root.join("home/project")).unwrap();
+    let folder = namedrop::platform::fs::canonicalize(f.root.join("home/project")).unwrap();
     assert_eq!(
         creations(&f),
         [
@@ -867,6 +867,7 @@ fn a_new_agent_gets_its_own_tab_its_name_and_only_the_plain_command() {
 /// so it uses the account the program selects. A setting that cannot be
 /// used refuses before any tab opens, rather than typing `claude`.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn a_new_claude_agent_starts_the_program_claude_command_names() {
     let f = fixture();
     let server = Server::start(&f);
@@ -1147,7 +1148,7 @@ fn coder(name: &str) -> Value {
 fn a_channel_keeps_the_folder_it_was_created_in_wherever_its_first_pane_goes() {
     let f = fixture();
     let server = Server::start(&f);
-    let project = fs::canonicalize(f.root.join("home/project")).unwrap();
+    let project = namedrop::platform::fs::canonicalize(f.root.join("home/project")).unwrap();
     let response = server.create_channel("w1", "Proto", "~/project");
     assert_eq!(response.status, 201, "{}", response.body);
     move_first_pane(&f, "w4", &f.root.join("elsewhere"));

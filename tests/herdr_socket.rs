@@ -230,12 +230,13 @@ fn the_socket_flag_wins_over_the_inherited_one_for_every_command() {
 /// The wake hook finds its space from its directory, and a `NAMEDROP_SPACE_ID`
 /// it inherited under Herdr names none.
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_mailbox_wake_hook_finds_its_space_on_the_inherited_socket() {
     for neutral in [None, Some("w9")] {
         let f = Fixture::new();
         let checkout = f.0.join("checkout");
         fs::create_dir(&checkout).unwrap();
-        let checkout = checkout.canonicalize().unwrap();
+        let checkout = namedrop::platform::fs::canonicalize(&checkout).unwrap();
         let mut command = f.namedrop(Some("/run/inherited.sock"));
         if let Some(space) = neutral {
             command.env("NAMEDROP_SPACE_ID", space);
@@ -504,11 +505,12 @@ fn without_a_state_directory_a_command_refuses_inside_herdr_and_out() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn the_mailbox_wake_hook_runs_herdr_on_a_neutral_endpoint() {
     let f = Fixture::new();
     let checkout = f.0.join("checkout");
     fs::create_dir(&checkout).unwrap();
-    let checkout = checkout.canonicalize().unwrap();
+    let checkout = namedrop::platform::fs::canonicalize(&checkout).unwrap();
     let output = f
         .namedrop(None)
         .env("NAMEDROP_ENDPOINT", "/run/neutral.sock")

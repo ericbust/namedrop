@@ -1,8 +1,8 @@
 use super::*;
+use crate::platform::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
-    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::PathBuf,
 };
 
@@ -189,7 +189,7 @@ fn compare_file(
             fs::read_link(root.join(path))
                 .map_err(|e| e.to_string())?
                 .as_os_str()
-                .as_bytes()
+                .as_encoded_bytes()
                 .to_vec(),
             false,
         )
@@ -232,7 +232,7 @@ fn compare_file(
 }
 
 fn git_bytes(root: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut child = Command::new("git")
+    let mut child = super::git_command()
         .arg("-C")
         .arg(root)
         .args(["-c", "core.fsmonitor=false"])

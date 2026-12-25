@@ -866,6 +866,14 @@ impl Fixture {
     }
 }
 
+/// Windows lists no other process's environment, so there no worker is
+/// found, and a test's workers run until they exit by themselves.
+#[cfg(windows)]
+fn fixture_workers(_state: &std::path::Path) -> Vec<i32> {
+    Vec::new()
+}
+
+#[cfg(unix)]
 fn fixture_workers(state: &std::path::Path) -> Vec<i32> {
     let output = std::process::Command::new("ps")
         .args(["axeww", "-o", "pid=,args="])
@@ -896,6 +904,7 @@ pub fn stop_workers(state: &std::path::Path) {
     loop {
         let workers = fixture_workers(state);
         known.extend(&workers);
+        #[cfg(unix)]
         for pid in &known {
             unsafe { libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG) };
         }
@@ -908,7 +917,7 @@ pub fn stop_workers(state: &std::path::Path) {
         );
         if Instant::now() >= deadline {
             for pid in &workers {
-                unsafe { libc::kill(*pid, libc::SIGKILL) };
+                namedrop::platform::kill(*pid as u32);
             }
         }
         let _ = fs::remove_dir_all(&queue);

@@ -92,12 +92,13 @@ else
 fi
 "#,
         );
+        // Windows truncates no file through a handle that only appends.
+        fs::write(root.join("server.log"), "").unwrap();
         let log = fs::File::options()
             .create(true)
             .append(true)
             .open(root.join("server.log"))
             .unwrap();
-        log.set_len(0).unwrap();
         let child = crate::binary::namedrop()
             .arg("--plugin-state")
             .arg(root.join("state"))
@@ -653,6 +654,9 @@ fn discovery_logs_failures_and_recovery_once_per_socket_state_change() {
 
 #[test]
 fn slow_discovery_gives_every_socket_a_full_turn() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let directory = TestDirectory::new();
     let seconds = include_str!("../src/dashboard/hub.rs")
         .split_once("const HERDR_TIMEOUT: Duration = Duration::from_secs(")
@@ -673,7 +677,7 @@ fn slow_discovery_gives_every_socket_a_full_turn() {
     }
     let log_path = directory.path().join("server.log");
     // Keep the fake Herdr's call records in order with the hub's failure reports.
-    std::os::unix::fs::symlink(&log_path, directory.path().join("calls")).unwrap();
+    namedrop::platform::fs::symlink(&log_path, directory.path().join("calls")).unwrap();
     let server = Server::start(directory.path(), &[]);
     let mut all = server.events("/api/events");
     let mut seen = HashSet::new();
@@ -1073,6 +1077,7 @@ fn ready_lists_exactly_the_three_initial_space_keys_once() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "checks Unix process groups with ps")]
 fn dropping_server_waits_for_an_active_herdr_read() {
     let directory = TestDirectory::new();
     activate(&directory.path().join("state"), "a");
@@ -1085,7 +1090,7 @@ fn dropping_server_waits_for_an_active_herdr_read() {
     eventually(|| {
         pid = fs::read_to_string(&active)
             .ok()
-            .and_then(|value| value.parse::<libc::pid_t>().ok());
+            .and_then(|value| value.parse::<i32>().ok());
         pid.is_some()
     });
     let pid = pid.unwrap();

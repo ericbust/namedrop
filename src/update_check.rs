@@ -1,9 +1,9 @@
+use crate::platform::{fs::OpenOptionsExt, process::CommandExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     env, fs,
     io::{Read, Write},
-    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
@@ -11,7 +11,13 @@ use std::{
 
 const DAY_MS: u64 = 86_400_000;
 const MAX_JSON_BYTES: u64 = 65_536;
-pub(crate) const UPDATE_COMMAND: &str = "herdr plugin action invoke update --plugin namedrop";
+#[cfg(windows)]
+pub(crate) const UPDATE_COMMAND: &str =
+    "herdr plugin action invoke update-windows --plugin namedrop";
+#[cfg(not(windows))]
+pub(crate) const UPDATE_COMMAND: &str = UNIX_UPDATE_COMMAND;
+#[cfg(any(not(windows), test))]
+pub(crate) const UNIX_UPDATE_COMMAND: &str = "herdr plugin action invoke update --plugin namedrop";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -342,10 +348,12 @@ pub(crate) struct AvailableUpdate {
 impl AvailableUpdate {
     pub fn instruction(&self) -> String {
         if self.standalone {
-            format!(
-                "download Namedrop {} and run sh scripts/install.sh",
-                self.version
-            )
+            let installer = if cfg!(windows) {
+                "python scripts/update_windows.py --dest $PWD"
+            } else {
+                "sh scripts/install.sh"
+            };
+            format!("download Namedrop {} and run {installer}", self.version)
         } else {
             UPDATE_COMMAND.to_owned()
         }
@@ -372,10 +380,36 @@ pub(crate) fn available(state: &Path) -> Option<AvailableUpdate> {
 #[doc(hidden)]
 pub fn start(state: &Path, now: u64) -> Option<Child> {
     let path = due(state, now)?;
-    Command::new("python3")
+    #[cfg(not(windows))]
+    let mut probe = Command::new("python3");
+    #[cfg(windows)]
+    let mut probe = {
+        let exe = env::current_exe().ok()?;
+        let root = exe.parent()?.parent()?;
+        if root.join("Namedrop-Setup.exe").is_file() {
+            Command::new(root.join("python/python.exe"))
+        } else {
+            Command::new("python")
+        }
+    };
+    #[cfg(windows)]
+    probe.args(["-I", "-B"]);
+    probe
         .args(["-c", include_str!("../scripts/check-update.py")])
         .arg(state)
-        .arg(path)
+        .arg(path);
+    #[cfg(windows)]
+    {
+        let exe = env::current_exe().ok()?;
+        let root = exe.parent()?.parent()?;
+        if !root.join(".namedrop-install.json").is_file()
+            || !root.join("scripts/update_windows.py").is_file()
+        {
+            return None;
+        }
+        probe.arg(root);
+    }
+    probe
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -403,7 +437,7 @@ fn due(state: &Path, now: u64) -> Option<PathBuf> {
 /// install runs no `xcode-select` (round A's review, F4).
 pub(crate) fn start_standalone(state: &Path, now: u64) -> Option<Child> {
     if !standalone(state)
-        || !state.join("runtime/source.json").is_file()
+        || (!cfg!(windows) && !state.join("runtime/source.json").is_file())
         || due(state, now).is_none()
         || apple_python_stub()
     {
@@ -418,7 +452,7 @@ pub(crate) fn start_standalone(state: &Path, now: u64) -> Option<Child> {
 /// The stub is the `python3` that `start` would run when it is the first on
 /// PATH and `xcode-select -p`, found as the check finds it, fails.
 fn apple_python_stub() -> bool {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::platform::fs::PermissionsExt;
     if !cfg!(target_os = "macos") {
         return false;
     }
@@ -431,7 +465,7 @@ fn apple_python_stub() -> bool {
                 metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
             })
         });
-    first.and_then(|python| fs::canonicalize(python).ok())
+    first.and_then(|python| crate::platform::fs::canonicalize(python).ok())
         == Some(PathBuf::from("/usr/bin/python3"))
         && !Command::new("xcode-select")
             .arg("-p")

@@ -49,6 +49,14 @@ pub fn namedrop() -> Command {
 /// script, a copy of the binary, the test's own re-exec), isolated as
 /// [`isolated`] says.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
+    // Windows has no `/usr/bin/python3`, and its `python3` may be only a
+    // Store alias; the `python` on `PATH` stands in.
+    #[cfg(windows)]
+    let program = if program.as_ref() == "/usr/bin/python3" || program.as_ref() == "python3" {
+        OsStr::new("python")
+    } else {
+        program.as_ref()
+    };
     let mut command = Command::new(program);
     isolated(&mut command);
     command
@@ -61,6 +69,16 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 pub fn isolated(command: &mut Command) -> &mut Command {
     for name in HOST_CLAIMS.into_iter().chain(CONFIG_ROOTS) {
         command.env_remove(name);
+    }
+    // A test's fake `tailscale` is the only one it may reach: the real one
+    // changes this machine's tailnet. Unix tests keep the fake first on a
+    // PATH they set; Windows also drops the real one from the PATH it
+    // inherits.
+    #[cfg(windows)]
+    if let Some(path) = std::env::var_os("PATH") {
+        let kept = std::env::split_paths(&path)
+            .filter(|directory| !directory.join("tailscale.exe").exists());
+        command.env("PATH", std::env::join_paths(kept).unwrap());
     }
     command.env("HOME", scratch_home())
 }
@@ -76,11 +94,9 @@ pub fn scratch_home() -> PathBuf {
             let exited = entry
                 .file_name()
                 .to_str()
-                .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+                .and_then(|pid| pid.parse::<u32>().ok())
                 .is_some_and(|pid| {
-                    let probed = unsafe { libc::kill(pid, 0) };
-                    probed == -1
-                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                    namedrop::platform::liveness(pid) == namedrop::platform::Liveness::Gone
                 });
             if exited {
                 let _ = fs::remove_dir_all(entry.path());
@@ -90,4 +106,72 @@ pub fn scratch_home() -> PathBuf {
     let thread = std::thread::current();
     door.join(std::process::id().to_string())
         .join(thread.name().unwrap_or("unnamed"))
+}
+
+/// The id of a Herdr plugin action or pane on this system: each Windows entry
+/// in `herdr-plugin.toml` adds `-windows` to its id.
+pub fn herdr_entry(id: &str) -> String {
+    if cfg!(windows) {
+        format!("{id}-windows")
+    } else {
+        id.to_owned()
+    }
+}
+
+/// The installed hook wrapper script path for `name` (such as
+/// `"user-prompt-submit"` or `"session-start"`) inside `package`.
+pub fn hook_script(package: &std::path::Path, name: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        package.join(format!("scripts/{name}"))
+    }
+    #[cfg(windows)]
+    {
+        package.join(format!("scripts/{name}.ps1"))
+    }
+}
+
+/// Runs an installed hook wrapper script, isolated as [`isolated`] says.
+pub fn hook_command(script: impl AsRef<std::path::Path>) -> Command {
+    #[cfg(unix)]
+    {
+        command(script.as_ref())
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = command("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(script.as_ref());
+        cmd
+    }
+}
+
+/// Runs a `hooks/hooks.json` command string through the host shell on this
+/// platform, isolated as [`isolated`] says.
+pub fn hook_manifest_command(manifest_command: &str) -> Command {
+    #[cfg(unix)]
+    {
+        let mut cmd = command("/bin/sh");
+        cmd.args(["-c", manifest_command]);
+        cmd
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = command("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            manifest_command,
+        ]);
+        cmd
+    }
 }

@@ -298,6 +298,7 @@ fn a_missing_space_is_gone_and_an_unheld_checkout_is_unavailable() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn reads_of_screens_processes_tabs_and_the_integration_root_agree() {
     let read = |mux: &dyn Subject, _: &FakeMux| {
         let request = ScreenRequest {
@@ -580,6 +581,7 @@ fn stamps_unlisted_spaces_hidden_panes_and_missing_session_fields_agree() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn reshaping_the_world_mid_test_agrees() {
     let found = agree(reshaped, |mux, world| {
         world.show_pane("pane-hidden");

@@ -19,7 +19,11 @@ use std::{
 
 pub(super) const PEER: u32 = 4680;
 pub(super) const HOST: &str = "0e9d6c1f-4a3b-4a52-9c85-2f6d3f6f2f10";
+/// The scripted server's address: a Unix socket, or a named pipe on Windows.
+#[cfg(unix)]
 pub(super) const SOCKET: &str = "/tmp/r.sock";
+#[cfg(windows)]
+pub(super) const SOCKET: &str = r"\\.\pipe\r.sock";
 
 /// One request a scripted server received.
 pub(super) struct Request {
@@ -220,7 +224,7 @@ impl Local {
             pid,
             LocalRead::Alive(LocalProc {
                 incarnation: Incarnation(format!("{pid}@{start}")),
-                group,
+                group: Some(group),
             }),
         );
         self.groups
@@ -229,6 +233,16 @@ impl Local {
             .entry(group)
             .or_default()
             .push(pid);
+    }
+
+    pub fn alive_without_group(&self, pid: u32, start: u64) {
+        self.reads.lock().unwrap().insert(
+            pid,
+            LocalRead::Alive(LocalProc {
+                incarnation: Incarnation(format!("{pid}@{start}")),
+                group: None,
+            }),
+        );
     }
 
     pub fn set(&self, pid: u32, read: LocalRead) {
@@ -320,7 +334,7 @@ pub(super) fn status(pid: u32) -> Value {
         "pid": pid,
         "host_id": HOST,
         "listeners": [{"endpoint": format!("unix://{SOCKET}"), "addresses": [SOCKET],
-                       "transport": "unix", "primary": true}],
+                       "transport": super::local::LOCAL_TRANSPORT, "primary": true}],
     })
 }
 
@@ -642,7 +656,7 @@ fn shell_of_finds_a_shell_only_below_login_or_as_an_interactive_child() {
         let process: ProcessReply = serde_json::from_value(fixture["process"].clone()).unwrap();
         let foreground = process.foreground.as_ref().unwrap().pid;
         let group = match local.read(foreground) {
-            LocalRead::Alive(foreground) => foreground.group,
+            LocalRead::Alive(foreground) => foreground.group.unwrap(),
             other => panic!("{other:?}"),
         };
         shell_of(&process, members(&local, group).as_deref())
@@ -664,6 +678,122 @@ fn a_shell_whose_ancestors_rex_left_out_is_not_found() {
     let mut process: ProcessReply = serde_json::from_value(fixture["process"].clone()).unwrap();
     process.ancestors = None;
     assert_eq!(shell_of(&process, Some(&[75319])), None);
+    process.ancestors = Some(vec![]);
+    assert_eq!(shell_of(&process, None), None);
+}
+
+#[test]
+fn without_process_groups_only_exact_direct_non_shell_foreground_speaks_for_the_block() {
+    let mut direct = fixture("stale-before");
+    direct["process"]["foreground"]["name"] = json!("claude.exe");
+    direct["process"]["foreground"]["path"] =
+        json!(r"C:\Users\me\AppData\Local\Programs\claude\claude.exe");
+    direct["program_status"]["records"][0]["owner"]["name"] = json!("claude.exe");
+    let local = Local::default();
+    local.alive_without_group(75361, 75_361_000);
+    local.alive_without_group(75362, 75_362_000);
+
+    let exact = binding("75361@75361000", "75361@75361000", "claude-code");
+    assert_eq!(
+        observe(&direct, Some(&exact), &local, Some(HOST)),
+        claude(reported(), "idle")
+    );
+    assert_eq!(
+        observe(&direct, None, &local, Some(HOST)),
+        claude(
+            SessionClaim::Unreported {
+                incarnation: Incarnation("75361@75361000".into()),
+            },
+            "idle"
+        )
+    );
+
+    // Without Unix group semantics, a binding naming any other PID (such as a
+    // descendant behind a launcher) must fail closed.
+    let descendant = binding("75361@75361000", "75362@75362000", "claude-code");
+    assert_eq!(
+        observe(&direct, Some(&descendant), &local, Some(HOST)),
+        free(),
+        "descendant binding must fail closed without a proven process group"
+    );
+    let mut no_record = direct.clone();
+    no_record["program_status"] = json!({"records": []});
+    assert_eq!(
+        observe(&no_record, Some(&descendant), &local, Some(HOST)),
+        free(),
+        "descendant binding without a record must also fail closed"
+    );
+    assert_eq!(
+        observe(&no_record, Some(&exact), &local, Some(HOST)),
+        PaneAgent {
+            agent: Some(AgentIdentity {
+                kind: AgentKind::Unreported,
+                label: None,
+                session: reported(),
+            }),
+            state: None,
+            reports_session: true,
+        }
+    );
+
+    // A shell foreground without Unix process group semantics must never speak
+    // as an agent, even with a matching status record or binding.
+    let mut shell_fg = fixture("stale-before");
+    let (shell_name, shell_path) = if cfg!(windows) {
+        ("cmd.exe", r"C:\Windows\System32\cmd.exe")
+    } else {
+        ("bash", "/bin/bash")
+    };
+    shell_fg["process"]["foreground"]["name"] = json!(shell_name);
+    shell_fg["process"]["foreground"]["path"] = json!(shell_path);
+    shell_fg["program_status"]["records"][0]["owner"]["name"] = json!(shell_name);
+    assert_eq!(observe(&shell_fg, None, &local, Some(HOST)), free());
+    assert_eq!(observe(&shell_fg, Some(&exact), &local, Some(HOST)), free());
+    let mut shell_no_record = shell_fg.clone();
+    shell_no_record["program_status"] = json!({"records": []});
+    assert_eq!(
+        observe(&shell_no_record, Some(&exact), &local, Some(HOST)),
+        free()
+    );
+}
+
+#[test]
+fn a_groupless_shell_block_never_reports_a_shell_or_foreground_group() {
+    let state = State::new();
+    let cmd_block = json!({
+        "program_status": {"records": []},
+        "process": {
+            "child": {"pid": 5000, "name": "cmd.exe", "path": r"C:\Windows\System32\cmd.exe"},
+            "foreground": {"pid": 5000, "name": "cmd.exe", "path": r"C:\Windows\System32\cmd.exe"},
+            "ancestors": []
+        }
+    });
+    let local = Local::default();
+    local.alive_without_group(5000, 5_000_000);
+    let rex_cmd = rex(one_block(cmd_block), &state, local);
+    assert_eq!(
+        rex_cmd.process(&PaneId::new("block:b")).unwrap(),
+        PaneProcess::default()
+    );
+    assert!(!crate::terminal::shell_is_available(&rex_cmd, "block:b"));
+
+    let busy_cmd_block = json!({
+        "program_status": {"records": []},
+        "process": {
+            "child": {"pid": 5000, "name": "cmd.exe", "path": r"C:\Windows\System32\cmd.exe"},
+            "foreground": {"pid": 5001, "name": "python.exe", "path": r"C:\Python312\python.exe"},
+            "ancestors": [{"pid": 5000, "name": "cmd.exe", "path": r"C:\Windows\System32\cmd.exe"}]
+        }
+    });
+    let local = Local::default();
+    local.alive_without_group(5000, 5_000_000);
+    local.alive_without_group(5001, 5_001_000);
+    let rex_busy = rex(one_block(busy_cmd_block), &state, local);
+    assert_eq!(
+        rex_busy.process(&PaneId::new("block:b")).unwrap(),
+        PaneProcess::default()
+    );
+    assert!(!crate::terminal::shell_is_available(&rex_busy, "block:b"));
 }
 
 #[test]
@@ -1256,6 +1386,7 @@ fn rex_has_no_integration_root() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn a_socket_now_served_by_a_server_with_another_endpoint_is_refused() {
     let state = State::new();
     let fixture = fixture("idle-login");

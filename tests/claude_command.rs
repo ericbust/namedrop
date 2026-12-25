@@ -108,6 +108,7 @@ impl Fixture {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn claude_command_picks_the_program_for_namedrops_own_claude_calls() {
     let f = Fixture::new();
     let herdr = f.herdr_settings();
@@ -121,7 +122,7 @@ fn claude_command_picks_the_program_for_namedrops_own_claude_calls() {
     fs::create_dir_all(&local_bin).unwrap();
     let native_claude = f.root.0.join("elsewhere/native-claude");
     fake(&native_claude, &f.record);
-    std::os::unix::fs::symlink(&native_claude, local_bin.join("claude")).unwrap();
+    namedrop::platform::fs::symlink(&native_claude, local_bin.join("claude")).unwrap();
     let owner_path = f.state.join("runtime/owner");
     fs::create_dir_all(owner_path.parent().unwrap()).unwrap();
     let full_path = env::var_os("PATH").unwrap();
@@ -296,7 +297,7 @@ fn claude_command_picks_the_program_for_namedrops_own_claude_calls() {
     // file it is.
     for link in [&herdr, &standalone] {
         let _ = fs::remove_file(link);
-        std::os::unix::fs::symlink(f.root.0.join("nowhere.json"), link).unwrap();
+        namedrop::platform::fs::symlink(f.root.0.join("nowhere.json"), link).unwrap();
         let (result, ran) = f.suggest();
         let error = result.expect_err("a dangling settings link");
         assert!(
@@ -311,7 +312,7 @@ fn claude_command_picks_the_program_for_namedrops_own_claude_calls() {
     let herdr_config = f.root.0.join("home/.config/herdr");
     let moved = f.root.0.join("herdr-config-moved");
     fs::rename(&herdr_config, &moved).unwrap();
-    std::os::unix::fs::symlink(f.root.0.join("gone-dotfiles"), &herdr_config).unwrap();
+    namedrop::platform::fs::symlink(f.root.0.join("gone-dotfiles"), &herdr_config).unwrap();
     let (result, ran) = f.suggest();
     let error = result.expect_err("a dangling directory link above the settings file");
     assert!(

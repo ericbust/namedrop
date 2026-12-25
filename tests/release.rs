@@ -1,3 +1,7 @@
+// Release packaging runs Unix shell scripts; the Windows installer is not
+// built yet (docs/windows.md).
+#![cfg(unix)]
+
 #[path = "support/binary.rs"]
 mod binary;
 
@@ -162,7 +166,7 @@ printf '%s\n' "$*" >> "${{NAMEDROP_TEST_ENTRYPOINT_LOG:-/dev/null}}"
                 checkout.join("scripts").join(script),
             );
         }
-        let checkout = checkout.canonicalize().unwrap();
+        let checkout = namedrop::platform::fs::canonicalize(&checkout).unwrap();
         self.script("cargo", CARGO);
         let mut command = crate::binary::command("/bin/sh");
         command
@@ -682,6 +686,8 @@ fn release_name(target: &str) -> String {
 }
 
 /// Every Herdr entrypoint a manifest declares, as `kind:id` with its command.
+/// The macOS and Linux entrypoints: release archives are for one of those,
+/// and drop the Windows entries.
 fn manifest_entrypoints(manifest: &toml_edit::DocumentMut) -> Vec<(String, Vec<String>)> {
     let mut declared = Vec::new();
     for kind in ["startup", "actions", "events", "panes"] {
@@ -691,6 +697,13 @@ fn manifest_entrypoints(manifest: &toml_edit::DocumentMut) -> Vec<(String, Vec<S
             .as_array_of_tables()
             .unwrap();
         for entry in tables {
+            if let Some(platforms) = entry.get("platforms").and_then(|value| value.as_array())
+                && !platforms
+                    .iter()
+                    .any(|platform| matches!(platform.as_str(), Some("macos" | "linux")))
+            {
+                continue;
+            }
             let id = entry
                 .get("id")
                 .or_else(|| entry.get("on"))
@@ -801,6 +814,14 @@ fn the_archive_bundles_every_declared_entrypoint_including_the_naming_popup() {
         distributed.get("build").is_none(),
         "the distributed manifest still requires a source build"
     );
+    for kind in ["startup", "actions", "events", "panes"] {
+        for entry in distributed[kind].as_array_of_tables().unwrap() {
+            assert!(
+                entry.get("platforms").is_none(),
+                "the archive keeps an entry's platforms: {entry}"
+            );
+        }
+    }
     let source =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("herdr-plugin.toml"))
             .unwrap()
@@ -976,7 +997,7 @@ fn the_archive_installs_without_cargo_detects_tampering_and_is_never_overwritten
         "the prebuilt package invoked Cargo: {calls}"
     );
     // Herdr links the physical installation directory the helper resolved.
-    let linked = package.canonicalize().unwrap();
+    let linked = namedrop::platform::fs::canonicalize(&package).unwrap();
     assert!(calls.contains(&format!("plugin\nlink\n{}\n--enabled\n", linked.display())));
 
     assert!(sha256_check(&package, "SHA256SUMS"));
@@ -1004,7 +1025,7 @@ fn the_archive_installs_from_a_directory_containing_spaces() {
         !calls.contains("cargo-build"),
         "the prebuilt package invoked Cargo: {calls}"
     );
-    let linked = package.canonicalize().unwrap();
+    let linked = namedrop::platform::fs::canonicalize(&package).unwrap();
     assert!(
         linked.to_str().unwrap().contains(' '),
         "the resolved installation path lost its spaces"
@@ -1065,7 +1086,7 @@ fn linux_archives_name_their_target_declare_linux_and_install_without_cargo() {
         assert!(!calls.contains("cargo-build"), "{calls}");
         assert!(calls.contains(&format!(
             "plugin\nlink\n{}\n--enabled\n",
-            package.canonicalize().unwrap().display()
+            namedrop::platform::fs::canonicalize(&package).unwrap().display()
         )));
     }
     let fixture = Fixture::new();
@@ -1145,7 +1166,7 @@ fn packaging_rejects_foreign_architecture_unexecutable_input_and_a_version_misma
     fixture.reports(TARGETS[0].1);
     let unusable = fixture.0.join("not executable");
     fs::write(&unusable, "#!/bin/sh\n").unwrap();
-    fs::set_permissions(&unusable, fs::Permissions::from_mode(0o644)).unwrap();
+    namedrop::platform::fs::set_mode(&unusable, 0o644).unwrap();
     for candidate in [unusable, fixture.0.join("absent namedrop")] {
         let refused = fixture.package_release(TARGETS[0].0, &candidate, &dist);
         assert_eq!(refused.status.code(), Some(65));

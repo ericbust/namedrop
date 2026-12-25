@@ -17,16 +17,15 @@ fn assert_legacy_embedded_page(body: &[u8]) {
 mod support;
 
 use executable::{copy_executable, write_executable};
+use namedrop::platform::fs::symlink;
 use serde_json::Value;
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::fs::{PermissionsExt, symlink},
-    },
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{Arc, Barrier},
@@ -212,6 +211,19 @@ fn channels_and_legacy_alias_keep_json_and_text_output() {
 }
 
 impl Drop for Dashboard {
+    /// Windows reads no other process's command line, so there the server
+    /// stopped is the one `server.json` names.
+    #[cfg(windows)]
+    fn drop(&mut self) {
+        let record = fs::read(self.state().join("dashboard/server.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        if let Some(pid) = record.and_then(|record| record["pid"].as_u64()) {
+            namedrop::platform::kill(pid as u32);
+        }
+    }
+
+    #[cfg(unix)]
     fn drop(&mut self) {
         let pattern = format!("{} dashboard-server", self.state().display());
         let _ = Command::new("pkill").args(["-f", &pattern]).status();
@@ -476,6 +488,7 @@ fn embedded_paths(directory: &Path, root: &Path, found: &mut Vec<String>) {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn every_built_in_file_kept_for_good_has_a_digest_in_its_name() {
     let dashboard = Dashboard::new();
     dashboard.open(None);
@@ -498,6 +511,7 @@ fn every_built_in_file_kept_for_good_has_a_digest_in_its_name() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn directory_assets_have_correct_types_and_are_read_fresh() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -552,6 +566,8 @@ fn directory_assets_have_correct_types_and_are_read_fresh() {
     assert_eq!(dashboard.get("/", true).body, b"fresh index");
 }
 
+// Windows has no FIFOs.
+#[cfg(unix)]
 #[test]
 fn directory_requests_reject_traversal_symlinks_and_nonregular_files() {
     let dashboard = Dashboard::new();
@@ -595,6 +611,10 @@ fn directory_requests_reject_traversal_symlinks_and_nonregular_files() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn invalid_ui_directories_name_the_rejected_path() {
     let dashboard = Dashboard::new();
     let file = dashboard.root().join("file");
@@ -614,6 +634,9 @@ fn invalid_ui_directories_name_the_rejected_path() {
 
 #[test]
 fn server_reuse_requires_the_same_canonical_ui_setting() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     for custom_first in [false, true] {
         let dashboard = Dashboard::new();
         let a = dashboard.ui("a");
@@ -641,10 +664,10 @@ fn server_reuse_requires_the_same_canonical_ui_setting() {
             assert!(!output.status.success());
             let diagnostic = String::from_utf8_lossy(&output.stdout);
             assert!(
-                diagnostic.contains(if custom_first {
-                    a.to_str().unwrap()
+                diagnostic.contains(&if custom_first {
+                    in_json(&a)
                 } else {
-                    "embedded"
+                    "embedded".to_owned()
                 }),
                 "{diagnostic}"
             );
@@ -658,6 +681,7 @@ fn server_reuse_requires_the_same_canonical_ui_setting() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn with_tailscale_access_on_another_ui_restarts_the_server_and_a_killed_server_returns_with_it() {
     let dashboard = Dashboard::new();
     let custom = dashboard.ui("custom");
@@ -688,7 +712,10 @@ fn with_tailscale_access_on_another_ui_restarts_the_server_and_a_killed_server_r
     assert_eq!(second["port"], first["port"], "the handler's port is kept");
     assert_eq!(
         second["ui"]["Directory"],
-        fs::canonicalize(&custom).unwrap().to_str().unwrap()
+        namedrop::platform::fs::canonicalize(&custom)
+            .unwrap()
+            .to_str()
+            .unwrap()
     );
     assert_eq!(dashboard.get("/", true).body, b"<h1>custom</h1>");
     assert_eq!(
@@ -746,6 +773,7 @@ fn connect_ok(port: u16) -> bool {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn concurrent_first_opens_choose_one_ui_and_reject_the_other() {
     let dashboard = Dashboard::new();
     let a = dashboard.ui("a");
@@ -775,7 +803,7 @@ fn concurrent_first_opens_choose_one_ui_and_reject_the_other() {
         "{results:?}"
     );
     let winner = if results[0].status.success() { &a } else { &b };
-    let canonical_winner = winner.canonicalize().unwrap();
+    let canonical_winner = namedrop::platform::fs::canonicalize(winner).unwrap();
     let loser = results
         .iter()
         .find(|output| !output.status.success())
@@ -792,6 +820,8 @@ fn concurrent_first_opens_choose_one_ui_and_reject_the_other() {
     assert_eq!(dashboard.open(Some(winner))["server"], "running");
 }
 
+// Leaks a descriptor into the server through `pre_exec`.
+#[cfg(unix)]
 #[test]
 fn the_started_server_keeps_no_descriptor_its_caller_leaked() {
     use std::os::unix::process::CommandExt;
@@ -837,6 +867,10 @@ fn the_started_server_keeps_no_descriptor_its_caller_leaked() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn upgrade_handoff_keeps_directory_port_and_browser_session() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -880,6 +914,10 @@ fn upgrade_handoff_keeps_directory_port_and_browser_session() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn launcher_started_server_hands_off_after_current_switches() {
     let dashboard = Dashboard::new();
     let runtime = dashboard.state().join("runtime");
@@ -921,7 +959,7 @@ fn launcher_started_server_hands_off_after_current_switches() {
     };
     assert_eq!(
         first["executable"],
-        fs::canonicalize(old.join("namedrop"))
+        namedrop::platform::fs::canonicalize(old.join("namedrop"))
             .unwrap()
             .to_str()
             .unwrap()
@@ -962,7 +1000,7 @@ fn launcher_started_server_hands_off_after_current_switches() {
     .expect("upgrade publishes a successor");
     assert_eq!(
         successor["executable"],
-        fs::canonicalize(new.join("namedrop"))
+        namedrop::platform::fs::canonicalize(new.join("namedrop"))
             .unwrap()
             .to_str()
             .unwrap()
@@ -977,13 +1015,13 @@ fn launcher_started_server_hands_off_after_current_switches() {
 #[cfg(target_os = "macos")]
 #[test]
 fn channels_server_keeps_serving_when_state_uses_the_data_volume_alias() {
-    use std::os::unix::fs::MetadataExt;
+    use namedrop::platform::fs::MetadataExt;
 
     let dashboard = Dashboard::new();
     let runtime = dashboard.state().join("runtime");
     let release = PathBuf::from("releases").join("a".repeat(64));
     fs::create_dir_all(runtime.join(&release)).unwrap();
-    let state = fs::canonicalize(dashboard.state()).unwrap();
+    let state = namedrop::platform::fs::canonicalize(dashboard.state()).unwrap();
     let alias = Path::new("/System/Volumes/Data").join(state.strip_prefix("/").unwrap());
     if !alias.is_dir() {
         return;
@@ -1006,8 +1044,12 @@ fn channels_server_keeps_serving_when_state_uses_the_data_volume_alias() {
     write_executable(runtime.join("namedrop"), launcher);
     symlink(&release, runtime.join("current")).unwrap();
 
-    let selected = fs::canonicalize(alias.join("runtime/current/namedrop")).unwrap();
-    assert_ne!(selected, fs::canonicalize(&image).unwrap());
+    let selected =
+        namedrop::platform::fs::canonicalize(alias.join("runtime/current/namedrop")).unwrap();
+    assert_ne!(
+        selected,
+        namedrop::platform::fs::canonicalize(&image).unwrap()
+    );
     let selected = fs::metadata(selected).unwrap();
     let image = fs::metadata(image).unwrap();
     assert_eq!((selected.dev(), selected.ino()), (image.dev(), image.ino()));
@@ -1074,6 +1116,13 @@ fn old_embedded_metadata_defaults_to_embedded_and_stale_metadata_does_not_choose
     assert_eq!(stale.get("/", true).body, INDEX_HTML);
 }
 
+/// The real path as JSON output spells it, with a Windows path's `\` escaped.
+fn in_json(path: &Path) -> String {
+    let path = namedrop::platform::fs::canonicalize(path).unwrap();
+    let quoted = serde_json::to_string(&path).unwrap();
+    quoted.trim_matches('"').to_owned()
+}
+
 fn select_doctor_runtime(dashboard: &Dashboard, executable: &Path) -> PathBuf {
     let runtime = dashboard.state().join("runtime");
     let release = executable.parent().unwrap();
@@ -1081,7 +1130,7 @@ fn select_doctor_runtime(dashboard: &Dashboard, executable: &Path) -> PathBuf {
     let staged = runtime.join("next");
     symlink(release, &staged).unwrap();
     fs::rename(staged, runtime.join("current")).unwrap();
-    fs::canonicalize(runtime.join("current/namedrop")).unwrap()
+    namedrop::platform::fs::canonicalize(runtime.join("current/namedrop")).unwrap()
 }
 
 fn doctor_channels_runtime(dashboard: &Dashboard) -> Option<Value> {
@@ -1114,6 +1163,10 @@ fn record_previous_doctor_server(dashboard: &Dashboard, pid: u32, port: u16) -> 
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_ignores_a_restarting_server() {
     let dashboard = Dashboard::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1154,6 +1207,10 @@ fn doctor_channels_runtime_ignores_a_restarting_server() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_ignores_a_record_with_a_dead_pid_and_unheld_lock() {
     let dashboard = Dashboard::new();
     let mut exited = binary::command("true").spawn().unwrap();
@@ -1170,6 +1227,10 @@ fn doctor_channels_runtime_ignores_a_record_with_a_dead_pid_and_unheld_lock() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_times_out_waiting_for_a_server_that_does_not_answer() {
     let dashboard = Dashboard::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1192,6 +1253,10 @@ fn doctor_channels_runtime_times_out_waiting_for_a_server_that_does_not_answer()
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_warns_after_current_switches() {
     let dashboard = Dashboard::new();
     let running = select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
@@ -1225,6 +1290,10 @@ fn doctor_channels_runtime_warns_after_current_switches() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_accepts_the_current_server() {
     let dashboard = Dashboard::new();
     let installed = select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
@@ -1245,6 +1314,10 @@ fn doctor_channels_runtime_accepts_the_current_server() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_ignores_an_absent_server() {
     let dashboard = Dashboard::new();
     let installed = select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
@@ -1277,6 +1350,10 @@ fn doctor_channels_runtime_ignores_an_absent_server() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn doctor_channels_runtime_handles_old_server_records() {
     let dashboard = Dashboard::new();
     select_doctor_runtime(&dashboard, Path::new(binary::namedrop_path()));
@@ -1306,6 +1383,7 @@ fn doctor_channels_runtime_handles_old_server_records() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn fix_forward_recreated_and_renamed_ui_directory_serves_current_files() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -1368,6 +1446,10 @@ fn selected_startup_fixture(dashboard: &Dashboard, startup: &str) {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_forward_handoff_refuses_a_competing_embedded_ui() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -1412,7 +1494,7 @@ fn fix_forward_handoff_refuses_a_competing_embedded_ui() {
             "embedded caller took over the custom UI: {output:?}"
         );
         let diagnostic = String::from_utf8_lossy(&output.stdout);
-        assert!(diagnostic.contains(ui.to_str().unwrap()), "{diagnostic}");
+        assert!(diagnostic.contains(&in_json(&ui)), "{diagnostic}");
         assert!(diagnostic.contains("restarting"), "{diagnostic}");
         assert!(diagnostic.contains("retry"), "{diagnostic}");
         thread::sleep(Duration::from_millis(200));
@@ -1420,7 +1502,7 @@ fn fix_forward_handoff_refuses_a_competing_embedded_ui() {
     let output = dashboard.command(None).output().unwrap();
     assert!(!output.status.success(), "{output:?}");
     let diagnostic = String::from_utf8_lossy(&output.stdout);
-    assert!(diagnostic.contains(ui.to_str().unwrap()), "{diagnostic}");
+    assert!(diagnostic.contains(&in_json(&ui)), "{diagnostic}");
     let successor = eventually(|| {
         let info = dashboard.info();
         (info["instance"] != first["instance"]).then_some(info)
@@ -1479,9 +1561,9 @@ fn fix_two_search_only_ancestors_allow_a_readable_ui_directory() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("ancestor/dist");
     let ancestor = dashboard.root().join("ancestor");
-    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o311)).unwrap();
+    namedrop::platform::fs::set_mode(&ancestor, 0o311).unwrap();
     let output = dashboard.command(Some(&ui)).output().unwrap();
-    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o755)).unwrap();
+    namedrop::platform::fs::set_mode(&ancestor, 0o755).unwrap();
     assert!(
         output.status.success(),
         "searchable ancestor was refused: {output:?}"
@@ -1492,13 +1574,17 @@ fn fix_two_search_only_ancestors_allow_a_readable_ui_directory() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn fix_two_unsearchable_ui_directory_fails_fast_with_its_path() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("no-search");
-    fs::set_permissions(&ui, fs::Permissions::from_mode(0o444)).unwrap();
+    namedrop::platform::fs::set_mode(&ui, 0o444).unwrap();
     let start = Instant::now();
     let output = dashboard.command(Some(&ui)).output().unwrap();
-    fs::set_permissions(&ui, fs::Permissions::from_mode(0o755)).unwrap();
+    namedrop::platform::fs::set_mode(&ui, 0o755).unwrap();
     assert!(
         !output.status.success(),
         "unsearchable UI was accepted: {output:?}"
@@ -1572,6 +1658,10 @@ fn fix_two_handoff_to_a_release_without_claim_support_stays_running() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_two_handoff_mismatch_says_restarting_instead_of_a_retiring_pid() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -1608,6 +1698,10 @@ fn fix_two_handoff_mismatch_says_restarting_instead_of_a_retiring_pid() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_two_handoff_resolves_and_probes_the_release_after_acquiring_the_runtime_gate() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -1663,6 +1757,10 @@ fn fix_two_handoff_resolves_and_probes_the_release_after_acquiring_the_runtime_g
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_two_probe_failure_does_not_fall_back_to_a_legacy_spawn() {
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
@@ -1734,6 +1832,10 @@ os.execv({target},[{target}]+sys.argv[1:])
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_legacy_stub_rolls_back_embedded_and_custom_ui() {
     for custom in [true, false] {
         let dashboard = Dashboard::new();
@@ -1793,6 +1895,10 @@ fn fix_three_legacy_stub_rolls_back_embedded_and_custom_ui() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_inherited_successor_can_release_its_claim_for_a_legacy_rollback() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -1841,6 +1947,10 @@ fn fix_three_inherited_successor_can_release_its_claim_for_a_legacy_rollback() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_failed_successor_stdout_and_stderr_are_logged() {
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
@@ -1902,6 +2012,10 @@ fn fix_three_real_pre_nd2_rollback_drops_custom_ui() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_package_switch_during_probe_starts_the_probed_executable() {
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
@@ -1994,6 +2108,10 @@ os.execv({target},[{target}]+sys.argv[1:])
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_three_current_successor_stays_pinned_when_its_probe_changes_current() {
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
@@ -2075,6 +2193,7 @@ fn fix_forward_stalled_asset_writer_times_out() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn directory_dot_components_are_private_and_regular_hardlinks_are_public() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -2098,13 +2217,17 @@ fn directory_dot_components_are_private_and_regular_hardlinks_are_public() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Windows has no Unix permission bits (docs/windows.md)"
+)]
 fn directory_validation_names_unreadable_and_non_utf8_paths_without_starting() {
     let dashboard = Dashboard::new();
     let unreadable = dashboard.ui("unreadable");
-    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    namedrop::platform::fs::set_mode(&unreadable, 0o000).unwrap();
     let start = Instant::now();
     let output = dashboard.command(Some(&unreadable)).output().unwrap();
-    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+    namedrop::platform::fs::set_mode(&unreadable, 0o700).unwrap();
     assert!(!output.status.success(), "{output:?}");
     assert!(
         String::from_utf8_lossy(&output.stdout).contains(unreadable.to_str().unwrap()),
@@ -2115,7 +2238,8 @@ fn directory_validation_names_unreadable_and_non_utf8_paths_without_starting() {
         "unreadable path waited for server startup"
     );
 
-    #[cfg(not(target_os = "macos"))]
+    // Windows names every path in UTF-16, so no name is invalid there.
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
@@ -2146,6 +2270,9 @@ fn directory_validation_names_unreadable_and_non_utf8_paths_without_starting() {
 
 #[test]
 fn replaced_ui_ancestor_symlinks_are_not_followed() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("build/dist");
     dashboard.open(Some(&ui));
@@ -2160,7 +2287,7 @@ fn replaced_ui_ancestor_symlinks_are_not_followed() {
     )
     .unwrap();
     dashboard.get("/", true).status(404);
-    fs::remove_file(dashboard.root().join("build")).unwrap();
+    namedrop::platform::testing::remove_directory_link(&dashboard.root().join("build")).unwrap();
     fs::create_dir_all(&ui).unwrap();
     fs::write(ui.join("index.html"), "new ancestor").unwrap();
     assert_eq!(dashboard.get("/", true).body, b"new ancestor");
@@ -2182,6 +2309,10 @@ fn inherited_server(dashboard: &Dashboard) -> Command {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Unix flock inheritance. Windows uses a pipe handshake tested in dashboard_claim_handoff"
+)]
 fn inherited_claim_rejects_foreign_or_separately_locked_descriptors() {
     let dashboard = Dashboard::new();
     let output = inherited_server(&dashboard)
@@ -2216,6 +2347,10 @@ fn inherited_claim_rejects_foreign_or_separately_locked_descriptors() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "Unix flock inheritance. Windows uses a pipe handshake tested in dashboard_claim_handoff"
+)]
 fn inherited_claim_survives_parent_close_and_is_released_after_crash() {
     let dashboard = Dashboard::new();
     fs::create_dir_all(dashboard.state().join("dashboard")).unwrap();
@@ -2254,6 +2389,10 @@ fn inherited_claim_survives_parent_close_and_is_released_after_crash() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn failed_handoff_stops_launcher_helpers_and_releases_the_claim() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -2306,6 +2445,10 @@ fn failed_handoff_stops_launcher_helpers_and_releases_the_claim() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_current_handoff_keeps_server_log_lines_prefixed() {
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);
@@ -2336,6 +2479,10 @@ fn fix_four_current_handoff_keeps_server_log_lines_prefixed() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_b_same_ui_waits_for_a_ready_successor_url() {
     for custom in [false, true] {
         let dashboard = Dashboard::new();
@@ -2405,6 +2552,10 @@ fn fix_four_b_same_ui_waits_for_a_ready_successor_url() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_b_same_ui_times_out_without_a_url_during_a_long_handoff() {
     for custom in [false, true] {
         let dashboard = Dashboard::new();
@@ -2452,6 +2603,10 @@ fn fix_four_b_same_ui_times_out_without_a_url_during_a_long_handoff() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_b_custom_ui_waits_then_refuses_an_embedded_legacy_successor() {
     let dashboard = Dashboard::new();
     let ui = dashboard.ui("dist");
@@ -2522,7 +2677,7 @@ fn fix_four_b_custom_ui_waits_then_refuses_an_embedded_legacy_successor() {
     assert!(
         diagnostic.contains(&format!(
             "before requesting --ui {}",
-            ui.canonicalize().unwrap().display()
+            namedrop::platform::fs::canonicalize(&ui).unwrap().display()
         )),
         "{diagnostic}"
     );
@@ -2540,6 +2695,10 @@ fn fix_four_b_custom_ui_waits_then_refuses_an_embedded_legacy_successor() {
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "needs the Unix runtime/current layout; Windows replaces the program in place (docs/windows.md)"
+)]
 fn fix_four_runtime_update_locks_are_available_during_slow_successor_startup() {
     let dashboard = Dashboard::new();
     let opened = dashboard.open(None);

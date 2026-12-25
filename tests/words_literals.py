@@ -115,7 +115,7 @@ def without_test_items(tokens):
                         break
                 j += 1
             attribute = ' '.join(str(t[1]) for t in tokens[i + 2:j])
-            if attribute in ('cfg ( test )', 'cfg ( feature = test-support )', 'cfg ( any ( test , feature = test-support ) )', 'cfg ( all ( test , feature = test-support ) )'):
+            if attribute in ('cfg ( test )', 'cfg ( feature = test-support )', 'cfg ( any ( test , feature = test-support ) )', 'cfg ( all ( test , feature = test-support ) )', 'cfg ( all ( test , windows ) )', 'cfg ( all ( test , unix ) )'):
                 k, item = j + 1, []
                 while not (is_punct(tokens[k], '{') or is_punct(tokens[k], ';')):
                     item.append(tokens[k])

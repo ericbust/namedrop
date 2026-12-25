@@ -1,7 +1,14 @@
 #[path = "channel_router.rs"]
 pub(crate) mod channel_router;
+#[cfg(windows)]
+#[path = "windows_sandbox.rs"]
+pub(crate) mod windows_sandbox;
 
 use crate::MAX_PERSONA_CHARS;
+use crate::platform::{
+    fs::{DirBuilderExt, OpenOptionsExt},
+    process::CommandExt,
+};
 use crate::runtime::stop_process_group;
 use serde_json::{Map, Value, json};
 use std::{
@@ -10,10 +17,6 @@ use std::{
     ffi::OsString,
     fs,
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -400,13 +403,10 @@ pub(crate) fn locate(name: &str, value: &str) -> Result<PathBuf, String> {
     }
     let path = PathBuf::from(value);
     if path.is_absolute() {
-        return if executable(&path) {
-            Ok(path)
-        } else {
-            Err(format!("{name} {value} is not an executable file"))
-        };
+        return crate::platform::fs::runnable(&path)
+            .ok_or_else(|| format!("{name} {value} is not an executable file"));
     }
-    if value.contains('/') {
+    if value.contains('/') || (cfg!(windows) && (value.contains('\\') || value.contains(':'))) {
         return Err(format!(
             "{name} {value} must be a program name or an absolute path"
         ));
@@ -418,19 +418,31 @@ pub(crate) fn locate(name: &str, value: &str) -> Result<PathBuf, String> {
 fn find_on_path(name: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_absolute() && executable(candidate))
+        .filter(|candidate| candidate.is_absolute())
+        .find_map(|candidate| crate::platform::fs::runnable(&candidate))
 }
 
-fn executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+fn home_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("HOME")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
+    #[cfg(unix)]
+    {
+        env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    }
 }
 
 fn default_model_program(name: &str, home: Option<&Path>) -> Option<PathBuf> {
     find_on_path(name).or_else(|| {
         // App-launched hosts can omit the native installer directory from PATH.
         home.filter(|path| path.is_absolute())
-            .map(|path| path.join(".local/bin").join(name))
-            .filter(|path| executable(path))
+            .and_then(|path| crate::platform::fs::runnable(&path.join(".local/bin").join(name)))
     })
 }
 
@@ -452,6 +464,7 @@ static NEXT_OUTPUT_FILE: AtomicU64 = AtomicU64::new(1);
 
 /// Captures worker output in an unlinked private file so a chatty child cannot
 /// block on a full pipe while we are watching for cancellation.
+#[cfg(unix)]
 fn capture_file() -> Result<fs::File, String> {
     for _ in 0..16 {
         let path = env::temp_dir().join(format!(
@@ -471,6 +484,39 @@ fn capture_file() -> Result<fs::File, String> {
                     .map_err(|error| format!("failed to secure worker output: {error}"))?;
                 return Ok(file);
             }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("failed to capture worker output: {error}")),
+        }
+    }
+    Err("failed to reserve worker output".to_owned())
+}
+
+/// Captures worker output in an exclusive delete-on-close temporary file on
+/// Windows: `share_mode(0)` prevents any other process from opening the file
+/// by path while handles remain open, while duplicated/inherited stdio handles
+/// share the kernel file object and the OS deletes it once all handles close.
+#[cfg(windows)]
+pub(crate) fn capture_file() -> Result<fs::File, String> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    for _ in 0..16 {
+        let path = env::temp_dir().join(format!(
+            ".namedrop-agent-status-{}-{}",
+            std::process::id(),
+            NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::os::windows::fs::OpenOptionsExt::custom_flags(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .share_mode(0),
+            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+        )
+        .open(&path)
+        {
+            Ok(file) => return Ok(file),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("failed to capture worker output: {error}")),
         }
@@ -552,9 +598,11 @@ fn reserve_worker_directory() -> Result<WorkerDirectory, String> {
             // The sandbox matches real paths and a temp root is often a
             // symlink, so the profile must name the resolved directory.
             Ok(()) => {
-                return path.canonicalize().map(WorkerDirectory).map_err(|error| {
-                    format!("failed to resolve the private worker directory: {error}")
-                });
+                return crate::platform::fs::canonicalize(&path)
+                    .map(WorkerDirectory)
+                    .map_err(|error| {
+                        format!("failed to resolve the private worker directory: {error}")
+                    });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
@@ -597,20 +645,48 @@ fn oversized(file: &fs::File) -> bool {
 fn codex_program() -> Result<PathBuf, String> {
     let override_name = env::var("NAMEDROP_AGENT_STATUS_CODEX_BIN").ok();
     let found = match override_name.as_deref() {
-        None => default_model_program("codex", env::var_os("HOME").as_deref().map(Path::new)),
-        Some(name) if Path::new(name).is_absolute() => Some(PathBuf::from(name)),
-        Some(name) => env::var_os("PATH")
-            .map(|path| {
-                env::split_paths(&path)
-                    .map(|directory| directory.join(name))
-                    .find(|entry| entry.is_file())
-            })
-            .unwrap_or_default(),
+        None => {
+            let found = default_model_program("codex", home_directory().as_deref());
+            #[cfg(windows)]
+            let found = found.or_else(|| {
+                let root = home_directory()?;
+                crate::platform::fs::runnable(
+                    &root.join("AppData/Local/Programs/OpenAI/Codex/bin/codex.exe"),
+                )
+            });
+            found
+        }
+        Some(name) if Path::new(name).is_absolute() => {
+            #[cfg(windows)]
+            {
+                crate::platform::fs::runnable(Path::new(name))
+                    .or_else(|| Path::new(name).is_file().then(|| PathBuf::from(name)))
+            }
+            #[cfg(unix)]
+            {
+                Some(PathBuf::from(name))
+            }
+        }
+        Some(name) => {
+            #[cfg(windows)]
+            {
+                find_on_path(name)
+            }
+            #[cfg(unix)]
+            {
+                env::var_os("PATH")
+                    .map(|path| {
+                        env::split_paths(&path)
+                            .map(|directory| directory.join(name))
+                            .find(|entry| entry.is_file())
+                    })
+                    .unwrap_or_default()
+            }
+        }
     };
     let name = override_name.as_deref().unwrap_or("codex");
-    found
-        .ok_or_else(|| format!("{name} is not installed"))?
-        .canonicalize()
+    let found = found.ok_or_else(|| format!("{name} is not installed"))?;
+    crate::platform::fs::canonicalize(&found)
         .map_err(|error| format!("failed to resolve {name}: {error}"))
 }
 
@@ -660,7 +736,7 @@ const CODEX_HOME_READS: [&str; 5] = [
 fn codex_home() -> Result<PathBuf, String> {
     env::var_os("CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+        .or_else(|| home_directory().map(|home| home.join(".codex")))
         .ok_or_else(|| "Codex is unavailable: its credential home cannot be located".to_owned())
 }
 
@@ -668,6 +744,12 @@ fn codex_home() -> Result<PathBuf, String> {
 pub(crate) fn codex_worker_support() -> Result<(), String> {
     crate::linux_sandbox::check_support()?;
     crate::linux_sandbox::native_codex(&codex_program()?).map(|_| ())
+}
+
+#[cfg(windows)]
+pub(crate) fn codex_worker_support() -> Result<(), String> {
+    windows_sandbox::check_support()?;
+    windows_sandbox::native_codex(&codex_program()?).map(|_| ())
 }
 
 #[cfg(target_os = "macos")]
@@ -779,7 +861,7 @@ fn links_on_the_way(path: &Path) -> Vec<PathBuf> {
         walked.push(component);
         if fs::symlink_metadata(&walked).is_ok_and(|meta| meta.file_type().is_symlink()) {
             links.push(walked.clone());
-            match walked.canonicalize() {
+            match crate::platform::fs::canonicalize(&walked) {
                 Ok(real) => walked = real,
                 Err(_) => break,
             }
@@ -794,24 +876,20 @@ struct WorkerPrompt {
     schema: String,
 }
 
+enum WorkerLaunch {
+    Command(Command),
+    #[cfg(windows)]
+    WindowsCodex(windows_sandbox::CodexLaunch),
+}
+
 /// What the worker will run, what it is fed, and where its answer lands.
 struct WorkerPlan {
-    command: Command,
+    launch: WorkerLaunch,
     stdin: String,
     /// Set when the CLI writes its final message to a file instead of stdout.
     result_path: Option<PathBuf>,
     /// The worker's private directory; removing it cleans up every scratch file.
     directory: WorkerDirectory,
-}
-
-impl WorkerPlan {
-    fn result_oversized(&self) -> bool {
-        self.result_path.as_ref().is_some_and(|result| {
-            fs::metadata(result)
-                .map(|meta| meta.len() > MAX_RAW_STDOUT_BYTES as u64)
-                .unwrap_or(false)
-        })
-    }
 }
 
 fn instructions_for_format(prompt: &WorkerPrompt, structured: bool) -> String {
@@ -825,6 +903,68 @@ fn instructions_for_format(prompt: &WorkerPrompt, structured: bool) -> String {
     }
 }
 
+#[cfg(windows)]
+fn codex_plan(
+    prompt: &WorkerPrompt,
+    payload: &str,
+    structured: bool,
+) -> Result<WorkerPlan, String> {
+    let binary = codex_program()?;
+    let codex_home = codex_home()?;
+
+    let directory = reserve_worker_directory()?;
+    let schema_path = reserve_scratch(&directory, "schema.json")?;
+    fs::write(&schema_path, &prompt.schema)
+        .map_err(|error| format!("failed to prepare the worker schema: {error}"))?;
+    let output_path = reserve_scratch(&directory, "message.txt")?;
+
+    let mut args: Vec<OsString> = [
+        "exec",
+        "--json",
+        // No user config, no project rules, no persisted session.
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-s",
+        "read-only",
+        // The startup shell snapshot would otherwise try to spawn a shell.
+        "--disable",
+        "shell_snapshot",
+        "-c",
+        "tools.web_search=false",
+        "-c",
+        "project_doc_max_bytes=0",
+        "-c",
+        "model_reasoning_effort=\"low\"",
+        "--color",
+        "never",
+        "-m",
+        CODEX_MODEL,
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+    if structured {
+        args.push(OsString::from("--output-schema"));
+        args.push(schema_path.into_os_string());
+    }
+    args.push(OsString::from("-o"));
+    args.push(output_path.clone().into_os_string());
+
+    let launch = windows_sandbox::prepare_codex_launch(&binary, &codex_home, args)?;
+    Ok(WorkerPlan {
+        launch: WorkerLaunch::WindowsCodex(launch),
+        stdin: format!(
+            "{}\n\n<data>\n{payload}\n</data>\n",
+            instructions_for_format(prompt, structured)
+        ),
+        result_path: Some(output_path),
+        directory,
+    })
+}
+
+#[cfg(unix)]
 fn codex_plan(
     prompt: &WorkerPrompt,
     payload: &str,
@@ -845,7 +985,7 @@ fn codex_plan(
         // The sandbox matches real paths, so the profile names the real
         // home. A home Codex was given reaches it by that path too, so
         // Codex resolves no link the profile does not name.
-        let codex_home = given.canonicalize().unwrap_or(given);
+        let codex_home = crate::platform::fs::canonicalize(&given).unwrap_or(given);
         let mut command = Command::new(sandbox_binary());
         command
             .args(["-p", &deny_exec_profile(&binary, &directory, &codex_home)?])
@@ -883,7 +1023,7 @@ fn codex_plan(
     command.arg("-o").arg(&output_path);
 
     Ok(WorkerPlan {
-        command,
+        launch: WorkerLaunch::Command(command),
         // Codex takes its whole prompt on stdin, so our instructions and our
         // payload travel together.
         stdin: format!(
@@ -942,7 +1082,7 @@ fn claude_plan(
         command.args(["--json-schema", &prompt.schema]);
     }
     Ok(WorkerPlan {
-        command,
+        launch: WorkerLaunch::Command(command),
         stdin: payload.to_owned(),
         result_path: None,
         directory,
@@ -1001,6 +1141,44 @@ pub fn runs_in_agent_session() -> bool {
         .any(|marker| env::var_os(marker).is_some_and(|value| !value.is_empty()))
 }
 
+enum WorkerChild {
+    Command {
+        child: std::process::Child,
+        #[cfg(windows)]
+        job: Option<windows_sandbox::JobGuard>,
+    },
+    #[cfg(windows)]
+    Sandboxed(windows_sandbox::SandboxedProcess),
+}
+
+impl WorkerChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<bool>> {
+        match self {
+            Self::Command { child, .. } => Ok(child.try_wait()?.map(|status| status.success())),
+            #[cfg(windows)]
+            Self::Sandboxed(sandboxed) => sandboxed.try_wait(),
+        }
+    }
+
+    fn stop(&mut self) {
+        match self {
+            Self::Command {
+                child,
+                #[cfg(windows)]
+                job,
+            } => {
+                #[cfg(windows)]
+                if let Some(job) = job {
+                    job.terminate();
+                }
+                stop_process_group(child);
+            }
+            #[cfg(windows)]
+            Self::Sandboxed(sandboxed) => sandboxed.stop(),
+        }
+    }
+}
+
 fn capture_worker(
     state: &Path,
     host: &str,
@@ -1013,75 +1191,136 @@ fn capture_worker(
     let mut capture = None;
     let mut failure = WorkerFailure::PreparationFailed;
     let result = (|| {
-        let mut plan = match host {
+        let WorkerPlan {
+            launch,
+            stdin,
+            result_path,
+            directory: worker_dir,
+        } = match host {
             "codex" => codex_plan(prompt, payload, structured)?,
             _ => claude_plan(state, prompt, payload, structured)?,
         };
-        let worker_directory = plan.directory.0.clone();
-        let command = &mut plan.command;
-        // The worker runs in its own private directory: no project configuration is
-        // reachable from it, and the sandbox need allow only this one path.
-        command.current_dir(&worker_directory).process_group(0);
-
-        for (key, _) in env::vars_os() {
-            let name = key.to_string_lossy();
-            if name.starts_with("HERDR_")
-                || name.starts_with("NAMEDROP_")
-                || name.starts_with("REX_")
-            {
-                command.env_remove(key);
-            }
-        }
-        // Left in place, the invoking agent's markers would mark the worker
-        // as that agent's child.
-        for key in AGENT_SESSION_MARKERS {
-            command.env_remove(key);
-        }
+        let worker_directory = worker_dir.0.clone();
 
         // The whole prompt is handed over as a file rather than written into a
         // pipe. A pipe's capacity is not a portable guarantee, so a child that
         // never reads its stdin could otherwise block this thread before the
         // cancellation loop had started.
         let input_file = capture_file()?;
-        write_capture(&input_file, plan.stdin.as_bytes())?;
+        write_capture(&input_file, stdin.as_bytes())?;
 
         let stdout = capture_file()?;
         let stderr = capture_file()?;
         capture = Some(stdout.try_clone().map_err(|error| error.to_string())?);
         #[cfg(target_os = "linux")]
-        let _parent_lifetime = protect_worker_group(command)?;
-        let mut child = command
-            .stdin(Stdio::from(input_file))
-            .stdout(Stdio::from(stdout.try_clone().map_err(|error| {
-                format!("failed to capture worker stdout: {error}")
-            })?))
-            .stderr(Stdio::from(stderr.try_clone().map_err(|error| {
-                format!("failed to capture worker stderr: {error}")
-            })?))
-            .spawn()
-            .map_err(|error| format!("failed to run the model worker: {error}"))?;
+        let _parent_lifetime;
+        let mut child = match launch {
+            WorkerLaunch::Command(mut command) => {
+                // The worker runs in its own private directory: no project
+                // configuration is reachable from it, and the sandbox need
+                // allow only this one path.
+                command.current_dir(&worker_directory).process_group(0);
+
+                for (key, _) in env::vars_os() {
+                    #[cfg(windows)]
+                    let strip = windows_sandbox::is_stripped_env_key(&key);
+                    #[cfg(unix)]
+                    let strip = {
+                        let name = key.to_string_lossy();
+                        name.starts_with("HERDR_")
+                            || name.starts_with("NAMEDROP_")
+                            || name.starts_with("REX_")
+                    };
+                    if strip {
+                        command.env_remove(key);
+                    }
+                }
+                // Left in place, the invoking agent's markers would mark the
+                // worker as that agent's child.
+                for key in AGENT_SESSION_MARKERS {
+                    command.env_remove(key);
+                }
+
+                #[cfg(target_os = "linux")]
+                {
+                    _parent_lifetime = protect_worker_group(&mut command)?;
+                }
+                #[cfg_attr(unix, allow(unused_mut))]
+                let mut child = command
+                    .stdin(Stdio::from(input_file))
+                    .stdout(Stdio::from(stdout.try_clone().map_err(|error| {
+                        format!("failed to capture worker stdout: {error}")
+                    })?))
+                    .stderr(Stdio::from(stderr.try_clone().map_err(|error| {
+                        format!("failed to capture worker stderr: {error}")
+                    })?))
+                    .spawn()
+                    .map_err(|error| format!("failed to run the model worker: {error}"))?;
+                #[cfg(windows)]
+                let job = {
+                    use std::os::windows::io::AsRawHandle;
+                    match windows_sandbox::JobGuard::for_process_tree(child.as_raw_handle()) {
+                        Ok(job) => Some(job),
+                        Err(error) => match child.try_wait() {
+                            Ok(Some(_)) => None,
+                            _ => {
+                                stop_process_group(&mut child);
+                                return Err(format!(
+                                    "failed to contain model worker process tree: {error}"
+                                ));
+                            }
+                        },
+                    }
+                };
+                WorkerChild::Command {
+                    child,
+                    #[cfg(windows)]
+                    job,
+                }
+            }
+            #[cfg(windows)]
+            WorkerLaunch::WindowsCodex(launch) => {
+                let sandboxed = windows_sandbox::spawn_codex(
+                    &launch,
+                    &worker_directory,
+                    &input_file,
+                    &stdout,
+                    &stderr,
+                )?;
+                drop(input_file);
+                WorkerChild::Sandboxed(sandboxed)
+            }
+        };
+
+        let result_oversized = || {
+            result_path.as_ref().is_some_and(|result| {
+                fs::metadata(result)
+                    .map(|meta| meta.len() > MAX_RAW_STDOUT_BYTES as u64)
+                    .unwrap_or(false)
+            })
+        };
 
         failure = WorkerFailure::Failed;
         loop {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                stop_process_group(&mut child);
+                child.stop();
                 failure = WorkerFailure::Timeout;
                 return Err("model worker deadline exceeded".to_owned());
             }
             if cancelled.load(Ordering::Relaxed) {
-                stop_process_group(&mut child);
+                child.stop();
                 failure = WorkerFailure::Cancelled;
                 return Err("agent status summary cancelled".to_owned());
             }
-            if oversized(&stdout) || oversized(&stderr) || plan.result_oversized() {
-                stop_process_group(&mut child);
+            if oversized(&stdout) || oversized(&stderr) || result_oversized() {
+                child.stop();
                 failure = WorkerFailure::OutputLimit;
                 return Err("model worker output exceeded its limit".to_owned());
             }
             match child.try_wait() {
-                Ok(Some(status)) => {
-                    stop_process_group(&mut child);
-                    if !status.success() {
+                Ok(Some(success)) => {
+                    child.stop();
+                    if !success {
                         let detail = failure_detail(&read_capture(stderr).unwrap_or_default());
                         return Err(if detail.is_empty() {
                             "the model worker failed".to_owned()
@@ -1093,7 +1332,7 @@ fn capture_worker(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    stop_process_group(&mut child);
+                    child.stop();
                     return Err(format!("failed to wait for the model worker: {error}"));
                 }
             }
@@ -1102,7 +1341,7 @@ fn capture_worker(
 
         failure = WorkerFailure::MissingOutput;
         let raw_stdout = read_capture(stdout)?;
-        let response = match &plan.result_path {
+        let response = match &result_path {
             Some(result) => read_capture(
                 fs::File::open(result)
                     .map_err(|_| "the model worker returned nothing".to_owned())?,
@@ -1657,6 +1896,337 @@ mod response_tests {
                 "description"
             ),
             Err("the model worker response exceeded its limit".to_owned())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locate_rejects_windows_relative_and_drive_relative_paths() {
+        for bad in [r"bin\claude.exe", r"C:claude.exe", r"\claude.exe"] {
+            let error = locate("claude_command", bad).unwrap_err();
+            assert!(
+                error.contains("must be a program name or an absolute path"),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn capture_file_round_trips_and_enforces_size_check() {
+        let file = capture_file().expect("capture_file");
+        write_capture(&file, b"hello worker").expect("write_capture");
+        assert!(!oversized(&file));
+        let clone = file.try_clone().expect("try_clone");
+        assert_eq!(read_capture(clone).unwrap(), "hello worker");
+        drop(file);
+
+        let large = capture_file().expect("large capture_file");
+        let over = vec![b'x'; MAX_RAW_STDOUT_BYTES + 1];
+        write_capture(&large, &over).expect("write oversized");
+        assert!(oversized(&large));
+        assert!(read_capture(large).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_codex_fails_closed_for_script_and_missing_home() {
+        const MODE_ENV: &str = "NAMEDROP_TEST_WIN_CODEX_FAIL_CLOSED_MODE";
+        if let Ok(mode) = env::var(MODE_ENV) {
+            let cancel = AtomicBool::new(false);
+            let snapshot = json!({
+                "origin": {
+                    "workspace_id": "w1",
+                    "pane_id": "w1:p1",
+                    "terminal_id": "t1",
+                    "session_id": "s1",
+                    "host": "codex",
+                    "label": "lead"
+                },
+                "panes": [{
+                    "pane_id": "w1:p1",
+                    "label": "lead",
+                    "excerpt": "working"
+                }],
+                "waits": []
+            });
+            let summary_err =
+                summarize_agent_status(Path::new(r"C:\nonexistent-state"), &snapshot, &cancel)
+                    .expect_err("summary must fail closed");
+            let persona_err = suggest_agent_persona(
+                Path::new(r"C:\nonexistent-state"),
+                "reviewer",
+                "reviews code",
+                "codex",
+                &cancel,
+            )
+            .expect_err("persona must fail closed");
+            match mode.as_str() {
+                "script" => {
+                    assert!(
+                        summary_err.contains("native Windows Codex executable"),
+                        "{summary_err}"
+                    );
+                    assert!(
+                        persona_err.contains("native Windows Codex executable"),
+                        "{persona_err}"
+                    );
+                }
+                "missing-home" => {
+                    assert!(
+                        summary_err.contains("credential home cannot be located"),
+                        "{summary_err}"
+                    );
+                    assert!(
+                        persona_err.contains("credential home cannot be located"),
+                        "{persona_err}"
+                    );
+                }
+                other => panic!("unexpected mode: {other}"),
+            }
+            return;
+        }
+
+        let dir = env::temp_dir().join(format!(
+            "namedrop-win-codex-fail-closed-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("codex.cmd");
+        fs::write(&script, "@echo off\r\necho nope\r\n").unwrap();
+        let home = dir.join("codex-home");
+        fs::create_dir_all(&home).unwrap();
+
+        let script_out = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent_status_model::response_tests::windows_codex_fails_closed_for_script_and_missing_home",
+                "--nocapture",
+            ])
+            .env(MODE_ENV, "script")
+            .env("NAMEDROP_AGENT_STATUS_CODEX_BIN", &script)
+            .env("CODEX_HOME", &home)
+            .output()
+            .expect("run script fail-closed child");
+        assert!(
+            script_out.status.success(),
+            "script fail-closed child failed:\n{}\n{}",
+            String::from_utf8_lossy(&script_out.stdout),
+            String::from_utf8_lossy(&script_out.stderr)
+        );
+
+        let missing_home_out = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent_status_model::response_tests::windows_codex_fails_closed_for_script_and_missing_home",
+                "--nocapture",
+            ])
+            .env(MODE_ENV, "missing-home")
+            .env("NAMEDROP_AGENT_STATUS_CODEX_BIN", &script)
+            .env_remove("CODEX_HOME")
+            .env_remove("HOME")
+            .env_remove("USERPROFILE")
+            .output()
+            .expect("run missing-home fail-closed child");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            missing_home_out.status.success(),
+            "missing-home fail-closed child failed:\n{}\n{}",
+            String::from_utf8_lossy(&missing_home_out.stdout),
+            String::from_utf8_lossy(&missing_home_out.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_codex_summarize_and_suggest_persona_run_contained_end_to_end() {
+        const CHILD_ENV: &str = "NAMEDROP_TEST_WIN_CODEX_E2E_CHILD";
+        if env::var_os(CHILD_ENV).is_some() {
+            let cancel = AtomicBool::new(false);
+            let snapshot = json!({
+                "origin": {
+                    "workspace_id": "w1",
+                    "pane_id": "w1:p1",
+                    "terminal_id": "term-1",
+                    "session_id": "sess-1",
+                    "host": "codex",
+                    "label": "lead"
+                },
+                "panes": [
+                    {
+                        "pane_id": "w1:p1",
+                        "label": "lead",
+                        "excerpt": "running isolated Windows summary"
+                    },
+                    {
+                        "pane_id": "w1:p2",
+                        "label": "peer",
+                        "excerpt": "checking output"
+                    }
+                ],
+                "waits": []
+            });
+            let summary =
+                summarize_agent_status(Path::new(r"C:\nonexistent-state"), &snapshot, &cancel)
+                    .expect("contained Windows Codex summary");
+            assert_eq!(summary["model"], CODEX_MODEL);
+            assert_eq!(
+                summary["origin_description"],
+                "Summarized in Windows sandbox."
+            );
+            assert_eq!(summary["peers"][0]["pane_id"], "w1:p2");
+            assert_eq!(summary["peers"][0]["description"], "Checking peer output.");
+
+            let persona = suggest_agent_persona(
+                Path::new(r"C:\nonexistent-state"),
+                "reviewer",
+                "reviews Windows sandbox isolation",
+                "codex",
+                &cancel,
+            )
+            .expect("contained Windows Codex persona");
+            assert_eq!(persona, "Handles isolated Windows persona checks.");
+            return;
+        }
+
+        let dir = env::temp_dir().join(format!("namedrop-win-codex-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("codex-home")).unwrap();
+        fs::write(dir.join(r"codex-home\auth.json"), "{}").unwrap();
+        fs::write(dir.join(r"codex-home\history.jsonl"), "secret").unwrap();
+        fs::write(dir.join(r"codex-home\AGENTS.md"), "secret rules").unwrap();
+
+        let source = dir.join("fake_codex.rs");
+        fs::write(
+            &source,
+            r##"
+use std::{
+    env, fs,
+    io::{self, Read},
+    path::PathBuf,
+    process::Command,
+};
+
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).expect("stdin");
+    assert!(input.contains("<data>"), "missing data wrapper");
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    for required in [
+        "exec",
+        "--json",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "-s",
+        "read-only",
+        "--disable",
+        "shell_snapshot",
+        "tools.web_search=false",
+        "project_doc_max_bytes=0",
+        "model_reasoning_effort=\"low\"",
+        "--color",
+        "never",
+        "-m",
+        "gpt-5.6-luna",
+        "--output-schema",
+        "-o",
+    ] {
+        assert!(args.iter().any(|arg| arg == required), "missing arg {required}: {args:?}");
+    }
+
+    let mut schema_path = None;
+    let mut output_path = None;
+    for pair in args.windows(2) {
+        if pair[0] == "--output-schema" {
+            schema_path = Some(PathBuf::from(&pair[1]));
+        } else if pair[0] == "-o" {
+            output_path = Some(PathBuf::from(&pair[1]));
+        }
+    }
+    let schema = fs::read_to_string(schema_path.expect("schema path")).expect("read schema");
+    assert!(schema.contains("\"additionalProperties\":false"));
+
+    for stripped in [
+        "HERDR_PANE_ID",
+        "NAMEDROP_STATE_DIR",
+        "REX_SERVER",
+        "CLAUDE_CODE_SESSION_ID",
+    ] {
+        assert!(env::var_os(stripped).is_none(), "{stripped} leaked");
+    }
+
+    let home = PathBuf::from(env::var_os("CODEX_HOME").expect("CODEX_HOME"));
+    assert!(fs::read_dir(&home).is_err(), "CODEX_HOME must not be listable");
+    assert_eq!(
+        fs::read(home.join("history.jsonl")).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs::read(home.join("AGENTS.md")).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        fs::write(home.join("escape.txt"), "x").unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(
+        Command::new("cmd.exe").args(["/C", "exit 0"]).spawn().is_err(),
+        "child command execution must be blocked"
+    );
+
+    let reply = if input.contains("origin_description") {
+        r#"{"origin_description":"Summarized in Windows sandbox.","peers":[{"pane_id":"w1:p2","description":"Checking peer output."}]}"#
+    } else {
+        r#"{"description":"Handles isolated Windows persona checks."}"#
+    };
+    fs::write(output_path.expect("output path"), reply).expect("write reply");
+}
+"##,
+        )
+        .unwrap();
+
+        let rustc = env::var_os("CARGO")
+            .map(|cargo| Path::new(&cargo).with_file_name("rustc.exe"))
+            .filter(|rustc| rustc.exists())
+            .unwrap_or_else(|| PathBuf::from("rustc"));
+        let fake_codex = dir.join("codex.exe");
+        let built = Command::new(rustc)
+            .args(["--edition", "2021", "-O", "-o"])
+            .arg(&fake_codex)
+            .arg(&source)
+            .output()
+            .expect("compile fake Windows codex.exe");
+        assert!(
+            built.status.success(),
+            "failed to compile fake codex.exe: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent_status_model::response_tests::windows_codex_summarize_and_suggest_persona_run_contained_end_to_end",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .env("NAMEDROP_AGENT_STATUS_CODEX_BIN", &fake_codex)
+            .env("CODEX_HOME", dir.join("codex-home"))
+            .env("HERDR_PANE_ID", "w1:p1")
+            .env("NAMEDROP_STATE_DIR", r"C:\fake-state")
+            .env("REX_SERVER", r"npipe:////./pipe/fake")
+            .env("CLAUDE_CODE_SESSION_ID", "parent-session")
+            .output()
+            .expect("run contained Windows Codex e2e child");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "Windows Codex e2e child failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

@@ -80,6 +80,7 @@ fn claude_delivery_guidance_matches_managed_rules_for_every_automatic_operation(
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "runs a Unix shell command")]
 fn delivery_guidance_quotes_shell_sensitive_arguments_and_preserves_safe_tokens() {
     let root =
         std::env::temp_dir().join(format!("namedrop-quoted-guidance-{}", std::process::id()));
@@ -647,6 +648,7 @@ fn an_armed_direct_message_or_channel_rule_never_asks_for_the_bound_reply() {
 /// rendered line, and the unrendered-line sentence. A Herdr endpoint keeps
 /// Herdr's, byte for byte.
 #[test]
+#[cfg_attr(windows, ignore = "its fixtures are Unix absolute paths")]
 fn a_rex_endpoint_s_envelope_and_lines_use_the_neutral_names() {
     let state = Path::new("/state dir");
     let herdr = tool_environment(state, "/tmp/h.sock", "w1", "w1:p1");

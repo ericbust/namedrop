@@ -183,6 +183,7 @@ fn name_is_one_positional_cli_command() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn name_activates_binds_registers_and_labels_the_current_native_pane() {
     let space = lifecycle_space(
         repo_world()
@@ -249,9 +250,7 @@ fn name_activates_binds_registers_and_labels_the_current_native_pane() {
             .alias,
         "reviewer"
     );
-    let expected_spool = directory
-        .path()
-        .canonicalize()
+    let expected_spool = namedrop::platform::fs::canonicalize(directory.path())
         .unwrap()
         .join("deferred-commands");
     let config_path = codex_home.join("config.toml");
@@ -1619,7 +1618,8 @@ fn lifecycle_operations_activate_create_bind_and_list_through_one_contract() {
     );
     let rules = fs::read_to_string(directory.home().join(".codex/rules/namedrop.rules")).unwrap();
     assert_eq!(rules.matches("prefix_rule(").count(), 22);
-    let executable = fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let executable =
+        namedrop::platform::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     for argv in [vec!["address", "list"], vec!["complete", "--no-reply"]] {
         let mut pattern = vec![
             executable.to_string_lossy().into_owned(),
@@ -1751,13 +1751,14 @@ fn lifecycle_operations_mutate_addresses_without_losing_identity() {
     assert_eq!(deactivated["subagent_hooks"]["removed_entries"], 12);
     for agent_runtime in [AgentRuntime::ClaudeCode, AgentRuntime::Codex] {
         let package = package_directory(directory.home(), agent_runtime);
-        assert!(!package.join("scripts/subagent").exists());
-        assert!(package.join("scripts/session-start").exists());
-        assert!(package.join("scripts/user-prompt-submit").exists());
+        assert!(!crate::binary::hook_script(&package, "subagent").exists());
+        assert!(crate::binary::hook_script(&package, "session-start").exists());
+        assert!(crate::binary::hook_script(&package, "user-prompt-submit").exists());
     }
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn strict_inputs_and_activation_confirmation_fail_before_mutation() {
     let space = StrictSpace::new(repo_world().build(), CHECKOUT_LISTINGS, Takes::nothing());
     struct FixedClock;
@@ -3125,6 +3126,7 @@ fn name_refuses_a_retired_or_renamed_away_alias_with_a_clear_message() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "not yet ported to Windows")]
 fn naming_a_codex_pane_the_shared_app_server_serves_gives_its_advice_instead_of_session_setup() {
     let directory = TestDirectory::new();
     let herdr = AgentTabHerdr::new(false, None);
@@ -3179,6 +3181,9 @@ fn naming_a_codex_pane_the_shared_app_server_serves_gives_its_advice_instead_of_
 
 #[test]
 fn trusted_state_worktrees_are_refused_by_activation_naming_and_doctor() {
+    if !namedrop::platform::testing::can_symlink() {
+        return;
+    }
     struct FixedClock;
     impl Clock for FixedClock {
         fn now_unix_ms(&self) -> u64 {
@@ -3209,7 +3214,7 @@ fn trusted_state_worktrees_are_refused_by_activation_naming_and_doctor() {
                 fs::create_dir(&outside).unwrap();
                 if variant == "linked-outside" {
                     let link = directory.path().join("repo-alias");
-                    std::os::unix::fs::symlink(&outside, &link).unwrap();
+                    namedrop::platform::fs::symlink(&outside, &link).unwrap();
                     link
                 } else {
                     outside
@@ -3217,7 +3222,7 @@ fn trusted_state_worktrees_are_refused_by_activation_naming_and_doctor() {
             }
             _ => {
                 let link = directory.path().join("linked-root");
-                std::os::unix::fs::symlink(directory.path(), &link).unwrap();
+                namedrop::platform::fs::symlink(directory.path(), &link).unwrap();
                 link
             }
         };
@@ -3240,7 +3245,7 @@ fn trusted_state_worktrees_are_refused_by_activation_naming_and_doctor() {
         space.answer("pane-1", InputOutcome::Delivered);
         let state = if variant == "linked-outside" {
             let alias = directory.path().join("state-parent-alias");
-            std::os::unix::fs::symlink(directory.path(), &alias).unwrap();
+            namedrop::platform::fs::symlink(directory.path(), &alias).unwrap();
             alias.join("state")
         } else {
             state
@@ -3267,8 +3272,7 @@ fn trusted_state_worktrees_are_refused_by_activation_naming_and_doctor() {
             .unwrap();
             assert_eq!(
                 result["codex_sandbox"]["writable_root"],
-                state
-                    .canonicalize()
+                namedrop::platform::fs::canonicalize(&state)
                     .unwrap()
                     .join("deferred-commands")
                     .to_str()

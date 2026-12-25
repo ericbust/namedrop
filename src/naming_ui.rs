@@ -1,5 +1,5 @@
 //! Terminal popups; operations own naming rules and health diagnostics.
-use super::popup_input::InputMode;
+use super::popup_input::{InputMode, input};
 use super::*;
 use crate::{
     agent_status_ui::sanitize,
@@ -291,7 +291,7 @@ fn doctor_prompt(runtime: &Runtime<'_>, terminal: &str, session: &str) -> Result
                             ));
                             io::stdout().flush().map_err(|e| e.to_string())?;
                             let mut key = [0];
-                            io::stdin().read(&mut key).map_err(|e| e.to_string())?;
+                            input().read(&mut key).map_err(|e| e.to_string())?;
                             return Ok(());
                         }
                         Err(error) => {
@@ -1102,7 +1102,7 @@ enum EditorKey {
 /// again by the operation that stores it.
 fn editor_key(interactive: bool) -> Result<EditorKey, String> {
     let mut byte = [0];
-    if io::stdin().read(&mut byte).map_err(|e| e.to_string())? == 0 {
+    if input().read(&mut byte).map_err(|e| e.to_string())? == 0 {
         return Ok(if interactive {
             EditorKey::Idle
         } else {
@@ -1116,14 +1116,14 @@ fn editor_key(interactive: bool) -> Result<EditorKey, String> {
         0x1b => {
             // Arrow keys arrive as an escape sequence. The poll returns no
             // further byte for a bare Esc rather than waiting for one.
-            if io::stdin().read(&mut byte).map_err(|e| e.to_string())? == 0 {
+            if input().read(&mut byte).map_err(|e| e.to_string())? == 0 {
                 return Ok(EditorKey::Cancel);
             }
             if !matches!(byte[0], b'[' | b'O') {
                 return Ok(EditorKey::Other);
             }
             let mut length = 0;
-            while io::stdin().read(&mut byte).map_err(|e| e.to_string())? != 0 {
+            while input().read(&mut byte).map_err(|e| e.to_string())? != 0 {
                 length += 1;
                 if (0x40..=0x7e).contains(&byte[0]) || length == 16 {
                     break;
@@ -1195,7 +1195,7 @@ fn menu_key() -> Result<MenuKey, String> {
     io::stdout().flush().map_err(|e| e.to_string())?;
     let _mode = InputMode::enter()?;
     let mut byte = [0];
-    if io::stdin().read(&mut byte).map_err(|e| e.to_string())? == 0 {
+    if input().read(&mut byte).map_err(|e| e.to_string())? == 0 {
         return Ok(MenuKey::Close);
     }
     Ok(match byte[0] {
@@ -1204,23 +1204,15 @@ fn menu_key() -> Result<MenuKey, String> {
         0x1b => {
             // Arrow keys start with Esc. Allow 100 ms for the rest, while a
             // standalone Esc closes without waiting for another key.
-            if io::stdin().is_terminal()
-                && !Command::new("/bin/stty")
-                    .args(["min", "0", "time", "1"])
-                    .status()
-                    .map_err(|e| e.to_string())?
-                    .success()
-            {
-                return Err("Could not read menu keys".to_owned());
-            }
-            if io::stdin().read(&mut byte).map_err(|e| e.to_string())? == 0 {
+            let _tail = InputMode::polling()?;
+            if input().read(&mut byte).map_err(|e| e.to_string())? == 0 {
                 return Ok(MenuKey::Close);
             }
             if !matches!(byte[0], b'[' | b'O') {
                 return Ok(MenuKey::Other);
             }
             let mut sequence = Vec::new();
-            while io::stdin().read(&mut byte).map_err(|e| e.to_string())? != 0 {
+            while input().read(&mut byte).map_err(|e| e.to_string())? != 0 {
                 sequence.push(byte[0]);
                 if (0x40..=0x7e).contains(&byte[0]) {
                     break;
@@ -1253,7 +1245,7 @@ fn prompt_line(label: &str) -> Result<Option<String>, String> {
         }
         io::stdout().flush().map_err(|e| e.to_string())?;
         let mut byte = [0];
-        if io::stdin().read(&mut byte).map_err(|e| e.to_string())? == 0 {
+        if input().read(&mut byte).map_err(|e| e.to_string())? == 0 {
             return Ok(None);
         }
         match byte[0] {
